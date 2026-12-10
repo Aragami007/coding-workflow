@@ -11,3 +11,12 @@ The implementation makes these assumptions; each is the first thing to check if 
 | 4 | Hook input fields | `cwd`, `tool_input.file_path`, `tool_input.command` | add `cat > /tmp/hook.json` as a hook |
 | 5 | Plugin hooks coexist with the Codex plugin's Stop hook | yes | install both, end a turn |
 | 6 | `/sandbox` confines Codex to the worktree but allows OpenAI and `~/.codex` | untested | see `/sandbox` |
+
+## Findings from the first live run (toy repo, `/code:build 001`, headless)
+
+- Hooks load and run in a real session: claim, file list, `check: pass`, phases and ruff on edit all reached the state file. Q4 answered: `cwd` and `tool_input.file_path` are present.
+- `Read(./.venv/**)` and lockfile deny rules also block `uv` inside the sandbox. Removed from the template (the read-guard hook covers Claude's own reads). Fixed in 0.1.1.
+- A fresh worktree has no `.venv`; `cw start` now runs `uv sync` outside the sandbox. Fixed in 0.1.1.
+- **Open (Q6):** the sandbox blocks writes to `~/.codex` (Codex review never ran), writes to uv's cache, and the SSH key (`git push`). The template needs a sandbox allowlist for these; the settings schema for it has not been checked.
+- The Codex review step fell back to the `reviewer` agent, so it was not cross-vendor. Cross-vendor review is unproven until the sandbox allows `~/.codex`.
+- Not run: Codex as builder, `gh pr create`, `cw clean`, `cw watch` live.
