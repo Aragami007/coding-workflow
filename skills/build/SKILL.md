@@ -14,7 +14,7 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
    - `codex`: run `/codex:rescue --background` with the brief = the ticket file plus "read ${CLAUDE_PLUGIN_ROOT}/skills/ponytail/SKILL.md first". Record the job ID with `cw status set NNN codex_job=<id>`. Only its terse report enters this context.
 4. **Checks.** `./check fast` after each edit (the hook does it). `./check full` must pass (the Stop hook enforces it). `phase=checks`.
 5. **Scope.** `git diff --name-only <start>` must sit inside `May edit` (plus the ticket file and `GLOSSARY.md`). Anything else goes back to the builder.
-6. **Review with the other vendor.** `phase=review`. Done when the review output comes from the vendor that did not build.
+6. **Review with the other vendor.** `phase=review`. The advisor's check before completion is not this review. Step 6 is done only when the review output comes from the vendor that did not build.
    - Claude built: `/codex:review --base <start>`.
    - Codex built: spawn the `reviewer` agent with the ticket path and the diff.
    - Review cannot run (quota, sandbox, error): run `cw status set NNN phase=blocked-review`, print the error and stop. The user decides.

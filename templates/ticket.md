@@ -1,6 +1,7 @@
 # NNN: <title>
 Blocked by: none
 Builder: claude
+Effort: medium
 ## Data shape
 
 ## Delivers

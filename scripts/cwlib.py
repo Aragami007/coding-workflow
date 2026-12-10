@@ -86,3 +86,21 @@ def allowed(rel, patterns, n, root):
 
 def now():
     return int(time.time())
+
+
+def advisor_calls(path):
+    """Count advisor calls in a transcript: distinct server_tool_use blocks named advisor. See docs/spikes.md."""
+    ids = set()
+    try:
+        for line in open(path):
+            if '"server_tool_use"' not in line:
+                continue
+            try:
+                content = json.loads(line).get("message", {}).get("content", [])
+            except ValueError:
+                continue
+            ids |= {b.get("id") for b in content if isinstance(b, dict)
+                    and b.get("type") == "server_tool_use" and b.get("name") == "advisor"}
+    except (OSError, TypeError):
+        return 0
+    return len(ids)
