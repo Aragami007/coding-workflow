@@ -39,6 +39,7 @@ o=$(printf '{"cwd":"%s","tool_input":{"command":"ls"}}' "$W" | $H pre-bash); [ -
 rm -r "$W/.claude"
 # scope backstop at stop
 git -C "$W" checkout -q -- .
+printf '#!/usr/bin/env bash\nexit 0\n' > "$W/check"; git -C "$W" commit -qam "stub check"   # no uv needed
 S=$(git -C "$W" rev-parse HEAD)
 (cd "$W" && python3 - "$P/scripts" "$S" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L
