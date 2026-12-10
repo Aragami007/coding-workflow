@@ -1,10 +1,10 @@
 # Phase 0 spikes
 
-Status: Q4 answered for PreToolUse only; Q1 answered for review only; Q6 partly answered; Q2, Q3 and Q5 still open. Findings from the live runs are below the table.
+Status: Q4 answered for PreToolUse only; Q1 answered; Q6 partly answered; Q2, Q3 and Q5 still open. Findings from the live runs are below the table.
 
 | # | Question | Assumption built in | Command to verify | Status |
 | --- | --- | --- | --- | --- |
-| 1 | Can a skill trigger `/codex:review` and `/codex:rescue`, or must it spawn `codex:codex-rescue`? | `build` writes the slash commands | run `/code:build` on a toy ticket | answered for review: `/codex:review` runs headless from a session; `rescue` not tried |
+| 1 | Can a skill trigger `/codex:review` and `/codex:rescue`, or must it spawn `codex:codex-rescue`? | `build` writes the slash commands | run `/code:build` on a toy ticket | answered: `/codex:review` is user-only (`disable-model-invocation`); a model cannot call it. `build` runs `cw review NNN`, which calls the companion script outside the sandbox. `/codex:rescue` is model-callable through the `codex:codex-rescue` agent |
 | 2 | Does Codex edit inside the calling session's worktree? | yes (cwd inherited) | `git -C .worktrees/ticket-N status` after a `rescue` | open |
 | 3 | Can a script read Codex job state without Claude? | not used; `cw` stores `codex_job` only | `codex --help` | open |
 | 4 | Hook input fields | `cwd`, `tool_input.file_path`, `tool_input.command` | add `cat > /tmp/hook.json` as a hook | answered for PreToolUse (probe hook, claude 2.1.341): `cwd`, `tool_name`, `tool_input`, `tool_use_id`, `transcript_path`, `session_id`, `permission_mode`, `effort`. PostToolUse not captured: the probe command was blocked |
@@ -42,3 +42,12 @@ Sample line (other keys trimmed):
 ```
 
 `claude --help` does not list `--advisor`, but the flag is accepted (the test session above ran and called the advisor).
+
+## Strict sandbox and rtk-safe rules (ticket 008)
+
+- Strict sandbox key: `sandbox.allowUnsandboxedCommands: false` (the `/sandbox` Overrides tab calls it "Strict sandbox mode"). Source: code.claude.com/docs/en/sandboxing. With it off, Claude ignores `dangerouslyDisableSandbox`, so a failed command is not retried outside the sandbox. `excludedCommands` still run outside the sandbox. The default value is not stated on that page; not confirmed.
+- Caveat: if the key is set to `false` in managed settings or `--settings`, the sandbox becomes admin-required and Claude Code ignores repo files that loosen it, including `excludedCommands` in `.claude/settings.json`. Then every `git push`, `gh` and `cw pr|review|issues` exclusion stops working. Set the key in project settings only, or add the exclusions to the same managed file.
+- `rtk` rewrites commands to `rtk <cmd>`, and permission rules match the rewritten text, so every deny rule and exclusion has an `rtk` twin (smoke lints this). The pre-bash deny also accepts `rtk proxy`.
+- Exclusions match the whole Bash text. The build skill quotes the script path (`python3 "<root>/scripts/cw" pr NNN`). The template lists both forms (`python3 */scripts/cw pr *` and `python3 "*/scripts/cw" pr *`, each with an rtk twin), and the hook compares with and without the quotes, so either way of matching works. Strict mode gives no retry, so a miss would make `cw pr` fail inside the sandbox; the first live run must confirm it.
+- `setup.py` merges the template with `setdefault`, so an existing repo keeps its own `allowUnsandboxedCommands` value and gets the key only when it has none.
+- Strict mode also removes the retry for sandboxed writes that used to pass only after it. The first live run must confirm that, from a ticket worktree, `cw status set` still writes under `<main>/.git/coding-workflow/state/` and `git commit` still works.
