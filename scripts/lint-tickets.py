@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """lint-tickets.py <dir>: every ticket has the template sections, a valid Builder and a non-empty May edit/Check."""
-import re, sys
+import os, re, sys
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cwlib import EFFORTS
 
 SECTIONS = ["Data shape", "Delivers", "May edit", "Must not touch", "Check"]
 bad = 0
@@ -15,6 +17,9 @@ for f in files:
         errs.append("bad 'Blocked by:' line")
     if not re.search(r"^Builder: (claude|codex)$", t, re.M):
         errs.append("Builder must be claude or codex")
+    e = re.search(r"^Effort:\s*(\S*)", t, re.M)
+    if e and e.group(1) not in EFFORTS:
+        errs.append(f"Effort must be one of {'|'.join(EFFORTS)}, got '{e.group(1)}'")
     for s in SECTIONS:
         m = re.search(rf"^## {s}\s*$(.*?)(?=^## |\Z)", t, re.M | re.S)
         if not m:

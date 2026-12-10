@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fixture-repo checks for hooks, setup and cw. Prints FAIL lines; exit 1 on any.
 set -u
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture must not touch the real repo
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
@@ -22,6 +23,12 @@ mkdir -p docs/tickets
 printf '# 001: demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n- check\n## Must not touch\nx\n## Check\nx\n' > docs/tickets/001-demo.md
 git add -A && git commit -qm ticket
 python3 "$P/scripts/lint-tickets.py" docs/tickets && ok "ticket lint" || bad "ticket lint"
+mkdir -p "$T/lt"
+lt() { sed "s/^Builder: claude$/Builder: claude\n$2/" docs/tickets/001-demo.md > "$T/lt/$1-x.md"; }   # $2 = extra header line
+rm -f "$T"/lt/*; lt 011 "Effort: hgih"
+o=$(python3 "$P/scripts/lint-tickets.py" "$T/lt" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q "011-x.md" && echo "$o" | grep -q hgih && ok "lint rejects Effort: hgih naming file and value" || bad "lint bad Effort: $o"
+rm -f "$T"/lt/*; lt 012 "Effort: xhigh"; cp docs/tickets/001-demo.md "$T/lt/013-y.md"; sed -i 's/^# 001/# 013/' "$T/lt/013-y.md"
+python3 "$P/scripts/lint-tickets.py" "$T/lt" && ok "lint accepts xhigh and no Effort line" || bad "lint rejected valid Effort"
 git worktree add -q -b ticket/001 .worktrees/ticket-001 main
 W="$T/.worktrees/ticket-001"
 j() { printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$1" "$2"; }
@@ -54,11 +61,14 @@ git -C "$W" checkout -q -- .; rm -f "$W/src/ok.py" "$W/README.md"
 st() { python3 -c "import json,subprocess;d=subprocess.check_output(['git','-C','$T','rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip();print(json.load(open(d+'/coding-workflow/state/$1.json')).get('$2',''))"; }
 base0=$(git -C "$W" merge-base main HEAD)
 echo "{\"cwd\":\"$W\"}" | $H session-start
-[ "$(st 001 start_commit)" = "$base0" ] && ok "session-start stores the derived base" || bad "start_commit is not the merge-base: $(st 001 start_commit)"
 echo "X = 2" > "$W/src/new.py"; git -C "$W" add -A; git -C "$W" commit -qm work
 echo "{\"cwd\":\"$W\"}" | $H session-start
-[ "$(st 001 start_commit)" = "$base0" ] && ok "restart keeps the review base" || bad "restart moved start_commit to $(st 001 start_commit)"
 [ "$(cd "$T" && python3 "$P/scripts/cw" status base 001)" = "$base0" ] && ok "cw status base prints the derived base" || bad "cw status base"
+git -C "$T" branch -m main mainx   # base branch missing: merge-base fails
+expect "stop fails closed when the review base is missing" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+o=$(echo "{\"cwd\":\"$W\"}" | $H stop 2>&1); echo "$o" | grep -q "Scope guard: no review base for ticket 001 (git merge-base main HEAD failed)." && ok "stop names the missing review base" || bad "no-base message: $o"
+o=$(cd "$T" && python3 "$P/scripts/cw" status base 001 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$o" | grep -q "no review base for ticket 001" && ok "cw status base fails on a missing base" || bad "cw status base rc=$rc out=$o"
+git -C "$T" branch -m mainx main
 echo y > "$W/stray.txt"; git -C "$W" add -A; git -C "$W" commit -qm stray
 echo "{\"cwd\":\"$W\"}" | $H session-start   # as after /clear
 expect "stop still blocks a committed stray file after restart" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
@@ -197,7 +207,7 @@ python3 - "$T" <<'PY' && ok "state records advisor and effort" || bad "state fie
 import json, subprocess, sys
 d = subprocess.check_output(["git", "-C", sys.argv[1], "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
 a = json.load(open(d + "/coding-workflow/state/002.json")); c = json.load(open(d + "/coding-workflow/state/003.json"))
-assert (a["advisor"], a["effort"], a["advisor_calls"], a["transcript_path"]) == ("opus", "high", 0, None), a
+assert (a["advisor"], a["effort"], a["advisor_calls"], a["transcripts"]) == ("opus", "high", 0, []), a
 assert (c["advisor"], c["effort"]) == (None, "medium"), c
 PY
 # advisor counter on a fixture built from the sample in docs/spikes.md
@@ -215,15 +225,36 @@ f.write("\n".join([decl, ref, call, other, call, call.replace("srvtoolu_01S7M36b
 assert L.advisor_calls(f.name) == 2, L.advisor_calls(f.name)   # duplicate line of the same call counts once
 assert L.advisor_calls("/nonexistent") == 0 and L.advisor_calls(None) == 0
 PY
-# post-edit hook records transcript_path
-printf '{"cwd":"%s","transcript_path":"/tmp/t.jsonl","tool_input":{"file_path":"%s"}}' "$W" "$W/src/a.py" | $H post-edit >/dev/null 2>&1
-python3 -c "import json,subprocess,sys;d=subprocess.check_output(['git','-C','$T','rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip();assert json.load(open(d+'/coding-workflow/state/001.json'))['transcript_path']=='/tmp/t.jsonl'" && ok "post-edit records transcript_path" || bad "transcript_path not recorded"
+# post-edit hook records transcripts
+stj() { python3 -c "import json,subprocess;d=subprocess.check_output(['git','-C','$T','rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip();print(json.dumps(json.load(open(d+'/coding-workflow/state/$1.json')).get('$2')))"; }
+pe() { printf '{"cwd":"%s","transcript_path":"%s","tool_input":{"file_path":"%s"}}' "$1" "$2" "$1/src/a.py" | $H post-edit >/dev/null 2>&1; }
+pe "$W" /tmp/t.jsonl
+[ "$(stj 001 transcripts)" = '["/tmp/t.jsonl"]' ] && ok "post-edit records transcripts" || bad "transcripts not recorded: $(stj 001 transcripts)"
 # watch column and status line
 (cd "$T" && python3 "$P/scripts/cw" status set 002 phase=review) >/dev/null
 o=$(cd "$T" && python3 "$P/scripts/cw" status show); echo "$o" | grep -q ' adv ' && echo "$o" | grep -E '^ 002 ' | grep -q 'NO ADVISOR CALLS' && ok "watch flags claude ticket in review with 0 advisor calls" || bad "watch advisor flag: $o"
 echo "$o" | grep -E '^ 003 ' | grep -qv 'NO ADVISOR CALLS' && ok "watch does not flag codex ticket" || bad "codex ticket flagged"
 o=$(echo "{\"cwd\":\"$T/.worktrees/ticket-002\"}" | python3 "$P/scripts/cw" status line); [ "$o" = "002 · review · check - · adv 0" ] && ok "status line shows adv N" || bad "status line: $o"
 o=$(echo "{\"cwd\":\"$T/.worktrees/ticket-003\"}" | python3 "$P/scripts/cw" status line); echo "$o" | grep -q adv && bad "status line shows adv for codex ticket" || ok "status line omits adv for codex ticket"
+# advisor count across sessions
+python3 - "$T" <<'PY'
+import json, sys
+def call(i): return json.dumps({"message": {"content": [{"type": "server_tool_use", "name": "advisor", "id": i}]}})
+open(sys.argv[1] + "/tr1.jsonl", "w").write(call("a1") + "\n" + call("a2") + "\n")
+open(sys.argv[1] + "/tr2.jsonl", "w").write(call("b1") + "\n")
+open(sys.argv[1] + "/tr3.jsonl", "w").write(json.dumps({"message": {"content": []}}) + "\n")
+PY
+W2="$T/.worktrees/ticket-002"
+pe "$W2" "$T/tr1.jsonl"; pe "$W2" "$T/tr2.jsonl"; pe "$W2" "$T/tr1.jsonl"
+[ "$(stj 002 transcripts)" = "[\"$T/tr1.jsonl\", \"$T/tr2.jsonl\"]" ] && ok "transcripts keeps both paths once, in order" || bad "transcripts: $(stj 002 transcripts)"
+o=$(echo "{\"cwd\":\"$W2\"}" | python3 "$P/scripts/cw" status line); [ "$o" = "002 · review · check - · adv 3" ] && ok "status line sums advisor calls over transcripts (2+1)" || bad "status line sum: $o"
+pe "$W2" "$T/tr3.jsonl"
+o=$(cd "$T" && python3 "$P/scripts/cw" status show); echo "$o" | grep -E '^ 002 ' | grep -q 'NO ADVISOR CALLS' && bad "watch flags ticket whose earlier transcript had calls: $o" || ok "watch does not flag when only the latest transcript has none"
+[ "$(st 002 advisor_calls)" = 3 ] && ok "watch stores the summed advisor_calls" || bad "advisor_calls: $(st 002 advisor_calls)"
+sd=$(git -C "$T" rev-parse --path-format=absolute --git-common-dir)/coding-workflow/state
+printf '{"ticket":"004","advisor":"opus","phase":"review","transcript_path":"%s"}' "$T/tr1.jsonl" > "$sd/004.json"
+o=$(cd "$T" && python3 "$P/scripts/cw" status show); [ "$(st 004 advisor_calls)" = 2 ] && echo "$o" | grep -E '^ 004 ' | grep -qv 'NO ADVISOR CALLS' && ok "old state with transcript_path is still counted" || bad "legacy state: $o"
+rm "$sd/004.json"
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"

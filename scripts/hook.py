@@ -48,7 +48,6 @@ def main():
 
     if ev == "session-start":
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
-                 start_commit=L.load(cwd, n).get("start_commit") or L.review_base(root, n),  # cache; never overwritten
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
                  worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"))
     elif ev == "pre-edit":
@@ -70,11 +69,16 @@ def main():
         p = ti.get("file_path", "")
         s = L.load(cwd, n)
         files = sorted(set(s.get("files", [])) | {p})
-        L.update(cwd, n, last_activity=L.now(), files=files,
-                 **({"transcript_path": d["transcript_path"]} if d.get("transcript_path") else {}))
+        ts = L.transcripts_of(s)
+        tp = d.get("transcript_path")
+        L.update(cwd, n, last_activity=L.now(), files=files, transcripts=ts + [tp] if tp and tp not in ts else ts)
         run_check(root, "fast", p)
     elif ev == "stop":
-        out = scope_violations(root, n, L.review_base(root, n))
+        try:
+            out = scope_violations(root, n)
+        except L.NoBase as e:
+            L.update(cwd, n, check="fail", first_fail="scope")
+            block(str(e))
         if out:
             L.update(cwd, n, outside=out, check="fail", first_fail="scope")
             block(f"Scope guard: {len(out)} changed file(s) outside ticket {n}'s 'May edit': " + ", ".join(out[:5]))
@@ -103,11 +107,13 @@ def main():
               "permissionDecision": "allow", "updatedInput": {**ti, "command": wrapped}}}))
 
 
-def scope_violations(root, n, start):
-    """Backstop for the pre-edit guard: sees changes made by Bash or Codex too."""
+def scope_violations(root, n):
+    """Backstop for the pre-edit guard: sees changes made by Bash or Codex too.
+    No usable May edit list means no check; a missing review base raises NoBase."""
     pats = L.may_edit(root, n)
-    if not pats or not start:
+    if not pats:
         return []
+    start = L.review_base(root, n)
     tracked = L.sh(["git", "diff", "--name-only", start], root)[1].splitlines()
     new = L.sh(["git", "ls-files", "--others", "--exclude-standard"], root)[1].splitlines()
     # shortcut: sandbox leaves empty dotfiles (.zshrc, .mcp.json) in the worktree; ignore empty untracked dotfiles

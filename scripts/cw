@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
 
 
-EFFORTS = ("low", "medium", "high", "xhigh")
+EFFORTS = L.EFFORTS
 LATE = ("review", "fixing", "blocked-review", "pr", "merged")
 
 
@@ -55,7 +55,7 @@ def start(n, flags=()):
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     advisor = "opus" if builder == "claude" else None
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", phase="queued",
-             advisor=advisor, effort=effort, transcript_path=None, advisor_calls=0)
+             advisor=advisor, effort=effort, transcripts=[], advisor_calls=0)
     os.chdir(wt)
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}  # it would override --effort
     cmd = ["claude", "--model", "sonnet", "--effort", effort] + (["--advisor", advisor] if advisor else [])
@@ -121,7 +121,7 @@ def watch(n=None, once=False):
                              merged=pr["state"] == "MERGED", phase="merged" if pr["state"] == "MERGED" else s.get("phase"))
             ss = states(root)
         for s in ss:  # count from the transcript each refresh; cheap, and keeps the state file honest
-            c = L.advisor_calls(s.get("transcript_path"))
+            c = L.advisor_total(s)
             if c != s.get("advisor_calls"):
                 L.update(root, s["ticket"], advisor_calls=c)
                 s["advisor_calls"] = c
@@ -185,7 +185,10 @@ def review(n, focus=None):
     comp = max(found, key=ver, default=None)
     if not comp:
         sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
-    base = L.review_base(wt, n)
+    try:
+        base = L.review_base(wt, n)
+    except L.NoBase as e:
+        sys.exit(f"cw: {e}")
     args = ["review", "--wait", "--base", base] if focus is None else ["adversarial-review", "--wait", "--base", base] + ([focus] if focus else [])
     sys.exit(subprocess.run(["node", str(comp)] + args, cwd=wt).returncode)
 
@@ -196,13 +199,16 @@ def status(args):
         kv = dict(a.split("=", 1) for a in args[2:])
         L.update(root, args[1], last_activity=L.now(), **kv)
     elif args[0] == "base":  # cw status base NNN: the review base, derived
-        print(L.review_base(Path(root) / ".worktrees" / f"ticket-{args[1]}", args[1]))
+        try:
+            print(L.review_base(Path(root) / ".worktrees" / f"ticket-{args[1]}", args[1]))
+        except L.NoBase as e:
+            sys.exit(str(e))
     elif args[0] == "line":  # status line: reads hook JSON on stdin
         cwd = json.load(sys.stdin).get("cwd", os.getcwd())
         t = L.ticket_of(cwd)
         if t:
             s = L.load(cwd, t[0])
-            adv = f" · adv {L.advisor_calls(s.get('transcript_path'))}" if s.get("advisor") else ""
+            adv = f" · adv {L.advisor_total(s)}" if s.get("advisor") else ""
             print(f"{t[0]} · {s.get('phase', '-')} · check {s.get('check', '-')}{adv}")
     else:
         watch(args[0] if args[0] != "show" else None, once=True)
