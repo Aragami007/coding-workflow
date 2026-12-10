@@ -5,11 +5,11 @@ fail() { echo "$1" | head -n 20 >&2; exit 2; }
 if [ "$mode" = fast ]; then
   files=$(printf '%s\n' "$@" | grep '\.py$')
   [ -z "$files" ] && exit 0
-  out=$(ruff check $files 2>&1) || fail "$out"
+  out=$(uv run ruff check $files 2>&1) || fail "$out"
   tests=$(for f in $files; do case $f in */src/*|src/*) t=${f#*src/}; echo "tests/$(dirname "$t")/test_$(basename "$t")";; esac; done | while read t; do [ -f "$t" ] && echo "$t"; done)
   [ -n "$tests" ] && { out=$(uv run pytest -q $tests 2>&1) || fail "$out"; }
   exit 0
 fi
-out=$(ruff check . 2>&1) || fail "$out"
-out=$(basedpyright 2>&1) || fail "$out"
+out=$(uv run ruff check . 2>&1) || fail "$out"
+out=$(uv run basedpyright 2>&1) || fail "$out"
 out=$(uv run pytest -q 2>&1) || fail "$out"

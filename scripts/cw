@@ -50,6 +50,8 @@ def start(n):
             if line and not line.startswith("#") and src.is_file() and not (wt / line).exists():
                 (wt / line).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, wt / line)
+    if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
+        subprocess.run(["uv", "sync", "-q"], cwd=wt)
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", phase="queued")
     os.chdir(wt)
     os.execvp("claude", ["claude", f"/code:build {n}"])
