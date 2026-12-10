@@ -1,0 +1,29 @@
+---
+name: tickets
+description: Split a spec into ticket files in docs/tickets. Run in a fresh context after /code:to-spec.
+disable-model-invocation: true
+argument-hint: "<spec path>"
+---
+Split the spec (`$ARGUMENTS`, or the newest file in `docs/specs/`) into vertical-slice tickets. Do not interview. Read `GLOSSARY.md` and the ADRs first.
+
+Write `docs/tickets/NNN-<slug>.md` (NNN continues the highest existing number, three digits) from `${CLAUDE_PLUGIN_ROOT}/templates/ticket.md`:
+
+```markdown
+# NNN: <title>
+Blocked by: #MMM | none
+Builder: claude | codex
+## Data shape
+## Delivers
+## May edit
+## Must not touch
+## Check
+```
+
+Rules:
+- `Data shape` and `Delivers` use `GLOSSARY.md` terms only. Do not invent names.
+- `Delivers` and `Check` list the edge cases one by one. Add "be ambitious" where completeness matters: the builder's defaults lean to the minimum.
+- `May edit` is one folder or a few exact paths, one per bullet. `Must not touch` lists neighbours at risk.
+- `Check` is a command or one-line assertion. Builder `codex` only when the check fits in one line and no interface or open spec question is involved; otherwise `claude`.
+- Each ticket is one reviewable PR. Order by dependency; set `Blocked by` honestly.
+
+Finish with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint-tickets.py docs/tickets` and fix what it reports.

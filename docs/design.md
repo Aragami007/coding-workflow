@@ -1,0 +1,319 @@
+# Claude Code workflow:
+
+## Final workflow
+
+Claude drives every phase, Codex builds or reviews per ticket, and you always merge.
+
+| Role | Who | Rule |
+| --- | --- | --- |
+| Driver | Claude | Runs every phase, owns files, hooks and the final call |
+| Builder | Claude or Codex | Set per ticket. Codex takes tickets whose acceptance check fits in one line. Claude takes anything that shapes an interface or leaves a spec question open. |
+| Reviewer | The vendor that didn't build | Code is never reviewed by the vendor that wrote it |
+| Merger | You | Always |
+
+| # | Step | Who | Output |
+| --- | --- | --- | --- |
+| 1 | `/grill-with-docs` | Claude (Opus) | `GLOSSARY.md`, `docs/adr/` |
+| 2 | `/to-spec` (same session) | Claude | `docs/specs/<feature>.md` |
+| 3 | `/codex:adversarial-review` (risky specs only) | Codex | Findings, before any code exists |
+| 4 | `/tickets` (fresh context) | Claude | `docs/tickets/NNN-*.md` |
+| 5 | `/build NNN` (in its own worktree) | Builder, then the other vendor reviews | Commits with check evidence |
+| 6 | `pr` (end of `/build`) | Claude | PR: Summary, Evidence, Merge Danger |
+| 7 | Merge (one-way doors get an adversarial review first) | You |  |
+| 8 | `/retro` (weekly or after a bad session) | Claude | Lint rules, hooks, `CODING_STANDARDS.md` lines |
+| Optional | `/ponytail-audit` (occasionally) | Claude | Ranked list of what to delete or simplify in the whole repo |
+
+## Inside /build
+
+Each ticket runs in a fresh session or worktree and ends in a PR with test evidence.
+
+1. **Note the start point.** Confirm the session is in the ticket's own worktree, then record the start commit, which becomes the review base.
+2. **Confirm the data shape** from the ticket, or correct it in the ticket file. A new domain term gets a one-line entry in GLOSSARY.md in the same commit.
+3. **Build** with two rules active:
+   - **`tdd`** owns the loop: one failing test, then the code to pass it, at the seams named in the ticket.
+   - **`ponytail`** owns how much code gets written. The builder works down its six questions: does it need to exist, is it already in the codebase, the standard library, a dependency you already have, can it be one line, otherwise the minimum.
+   - **When Codex builds,** the brief is the ticket file plus a pointer to ponytail's `SKILL.md`. Codex doesn't load the plugin's skills, so it reads the file instead, and that costs Codex tokens, not Claude's.
+4. **Run the checks.** `./check fast` runs after each edit, and `./check full` must pass at the Stop hook.
+5. **Check the scope.** The scope guard already blocks Claude's edits outside "May edit"; this step checks Codex's edits against the same list. Anything outside goes back to the builder.
+6. **Review with the other vendor.** Claude built: `/codex:review --base <start>`. Codex built: the `reviewer` agent checks the diff against the ticket and `CODING_STANDARDS.md`. Both reviewers also flag domain names that conflict with GLOSSARY.md or appear in its Avoid lists. Claude then fixes correctness and naming findings only.
+7. **Commit and open the PR** using the `pr` template. The failing and passing test runs are the before and after.
+
+### Ticket template
+
+```markdown
+# NNN: <title>
+Blocked by: #MMM | none
+Builder: claude | codex
+## Data shape
+## Delivers
+## May edit
+## Must not touch
+## Check
+```
+
+`Delivers` and `Data shape` use `GLOSSARY.md` terms.
+
+`Delivers` and `Check` list the edge cases explicitly, and `/code:tickets` adds "be ambitious" where completeness matters, because ponytail and Claude's own defaults both lean toward building the minimum.
+
+## Worktree per ticket
+
+Every ticket is built in its own git worktree from the first edit until its PR merges, and no build ever edits the main checkout.
+
+| Stage | What happens |
+| --- | --- |
+| Start | `cw start NNN` (a script, no tokens) creates `.worktrees/ticket-NNN` on branch `ticket/NNN`, copies the `.worktreeinclude` files, and launches `claude` there running `/code:build NNN`. The base is `main`, or the blocker's branch when the ticket is stacked |
+| Build | The builder works only in this worktree. Codex `rescue` is started from the same session, so it edits the same worktree |
+| Fixes | Review fixes, Codex follow-ups and PR comments reuse the same worktree and branch |
+| Stacked tickets | When the blocker merges, the dependent branch rebases onto `main` inside its own worktree |
+| Merged | `cw clean` removes the worktree and deletes the local branch, only when `gh` reports the PR merged and the worktree has no uncommitted changes |
+| Closed without merge | The worktree stays until you run `cw clean --closed`, so no work disappears silently |
+
+Enforcement:
+
+- **`/code:build` checks first.** Outside the ticket's worktree it stops and prints the `cw start NNN` command.
+- **A pre-edit hook** refuses file edits from a build session that is outside its ticket's worktree. Codex edits are confined by the sandbox and checked afterwards by the scope check in /code:build.
+- **The dashboard** shows each ticket's worktree and branch, and flags a merged ticket whose worktree still exists.
+- **`.worktrees/` is gitignored.** Claude Code's own cleanup only touches worktrees it created, so `cw start` worktrees stay until `cw clean`.
+
+## Repo files and enforcement
+
+Each repo carries a short shared instruction file, the domain docs, a `check` script and the hook config.
+
+```text
+AGENTS.md              ~30 lines: commands, gotchas, decisions, a pointer to GLOSSARY.md (read by Claude and Codex)
+CLAUDE.md              @AGENTS.md + Claude-only lines
+GLOSSARY.md            domain terms only, created when the first term is settled
+CODING_STANDARDS.md    judgement calls only, read by reviewers, never builders
+docs/adr/  docs/specs/  docs/tickets/
+check                  ./check fast | ./check full (silent pass, terse fail, exit 2)
+.claude/settings.json  hooks + deny rules
+.claude/agents/reviewer.md
+```
+
+Ponytail covers simplicity and surgical changes, so `AGENTS.md` carries no lines on them.
+
+Enforced every time:
+
+- **Stop hook:** `./check full`, only inside `ticket-*` worktrees, so grilling and spec sessions never run the suite. Failures go to stderr and exit code 2 blocks the stop; `onFailure: "block"` keeps a crash in `run-check.sh` from letting the turn end. Claude Code overrides the hook after 8 blocked stops in a row (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`). It also catches Codex's edits made through shell commands.
+- **Post-edit hook:** `./check fast`.
+- **Scope guard (pre-edit hook):** blocks edits outside the ticket's "May edit" with exit code 2, allowing only the ticket's own file and `GLOSSARY.md`.
+- **Pre-command hook:** full output goes to a log; Claude gets the error-matching lines, the tail and the log path.
+- **Read guard:** lockfiles and dependency folders are always refused; a whole-file read of a file over 50 KB is refused with a message to read with offset and limit.
+- **Deny rules:** `.env*`, secrets, generated folders, lockfiles, dependency folders, `gh pr merge` and `git push` to `main`.
+- **Sandbox:** `/sandbox` on for build sessions, confining shell commands, including Codex launched through the plugin, at the OS level (confirmed in phase 0).
+- **Codex review gate:** off unless you're watching. It can burn quota in long loops.
+
+Set outside the plugin, once:
+
+- **GitHub branch protection on `main`:** PR required, force-pushes blocked. No required approval, because GitHub doesn't let you approve your own PR; the `gh pr merge` deny rule is what keeps merging yours.
+- **A stop for runaway runs:** interactive sessions can't use `--max-turns` or `--max-budget-usd`, so set a spend limit if usage credits are on; otherwise your plan's limit is the ceiling. Stall detection and notifications cover the rest.
+- **Auto mode tuning,** if any, in `~/.claude/settings.json` (project settings are ignored for `autoMode`), keeping `"$defaults"` in every list.
+
+## Repo template
+
+The template covers what is the same in every project; architecture is decided per project in `/grill-with-docs` and recorded as an ADR.
+
+| Mode | When | What `/code:setup-workflow` adds |
+| --- | --- | --- |
+| New repo | Empty or near-empty repo | Workflow files plus a language skeleton. Python: `pyproject.toml` with ruff, basedpyright and pytest configured, `src/<package>/`, `tests/` mirroring `src/`, one passing smoke test |
+| Existing repo | Any repo with code | Workflow files only. `check` is built from the tools the repo already uses, and no code is moved |
+
+Not templated: layers, per-feature folders and module boundaries.
+
+Where the structure saves tokens:
+
+| Mechanism | Saving |
+| --- | --- |
+| Conventional layout | Claude guesses paths (`src/pkg/x.py` and `tests/pkg/test_x.py`) instead of searching, and `AGENTS.md` describes only departures from it |
+| One module per folder | A ticket's "May edit" is one folder: smaller diffs and reviews, fewer merge conflicts between parallel tickets |
+| Small interfaces | A ticket reads a module's interface, not its internals |
+| Mirrored tests | The single-test command is obvious, and `./check fast` runs only the changed file's tests |
+| Read guard | Deny rules and a pre-read hook refuse lockfiles, `.venv/`, `node_modules/`, `dist/` always, and whole-file reads of files over 50 KB, so the agent reads line ranges instead |
+
+The template does not change the cost of writing, testing or reviewing code; it cuts the exploration before it. The phase 9 dogfood run measures the effect with `/usage`.
+
+## Plugin and token budget
+
+The plugin holds 12 skills, and only 6 of them add a line to every session.
+
+| Source | Skills | Always loaded? |
+| --- | --- | --- |
+| Matt (8) | `grill-with-docs`, `to-spec`, `retro` | No, typed only |
+| Matt | `grilling`, `domain-modeling`, `tdd`, `pr`, `writing-for-agents` | One-line description each |
+| ponytail (1) | `ponytail` (the `SKILL.md` only, not its plugin or hooks) | One-line description |
+| Yours (3) | `tickets`, `build`, `setup-workflow` | No, typed only |
+
+On top of the 12:
+
+- **Agents:** `reviewer` (Read, Grep and Glob only). Broad searches use Claude Code's built-in Explore agent.
+- **External:** the Codex plugin (`openai/codex-plugin-cc`).
+- **Optional:** `ponytail-audit`, for the occasional repo-wide audit.
+
+There is no separate `principles` skill. Data shape lives in the ticket, Prove It Works in the Stop hook and the evidence requirement, and simplicity and root causes in ponytail.
+
+Patches to the copied skills:
+
+- **`to-spec`:** writes local files, no tracker setup.
+- **`tdd`:** points at the reviewer and ponytail instead of `codebase-design` and `code-review`.
+- **All copied skills:** drop the `agents/` subfolders.
+
+Token budget:
+
+- **Always loaded:** about 30 lines of `AGENTS.md` plus 6 one-line descriptions. Everything else loads only when used.
+- **Fresh context per ticket.** `/clear` after two failed corrections.
+- **Codex work stays outside Claude's context.** Codex runs in its own process with `--background`, and only its terse report (one line per finding, `file:line`) enters Claude's context.
+- **Model per phase:** Opus to grill and review, Sonnet to build Claude's tickets, and Codex `--effort` set per ticket.
+
+## Glossary
+
+`GLOSSARY.md`, kept by Matt's `domain-modeling` skill, is the single source of domain names for code, tests, tickets and PRs.
+
+| Step | Glossary role |
+| --- | --- |
+| `/grill-with-docs` | Writes it: settles terms, lists rejected synonyms under *Avoid* |
+| `/tickets` | Reads it: `Delivers` and `Data shape` use its terms |
+| `/build` | Extends it: a new domain term from the data-shape step gets a one-line entry in the same commit |
+| Review (reviewer agent and Codex brief) | Checks it: flags names that conflict with it or appear under *Avoid* |
+| `tdd`, `pr` | Read it for test names and PR wording (built into Matt's skills) |
+
+Rules:
+
+- **Definitions only.** One or two sentences on what a thing is. Types and fields live in tickets and code, decisions in ADRs.
+- **Pulled, not loaded.** `AGENTS.md` holds one pointer line: "Domain terms: GLOSSARY.md. Use these names in code, tests, tickets."
+- **Codex never reads it directly.** Tickets written in its terms carry the vocabulary to Codex.
+- **`domain-modeling` stays Claude-triggerable,** because `/grill-with-docs` calls it through the Skill tool. Its body is about 470 words, loaded only when terminology is in play.
+
+## Environment
+
+The workflow runs on Omarchy, with the Claude Code CLI in VS Code's integrated terminal as the main surface and extra terminal tiles for parallel tickets.
+
+| Surface | Use |
+| --- | --- |
+| CLI in VS Code's terminal | Main surface. Grilling, specs, tickets, builds; specs and diffs open beside it |
+| Extra Hyprland terminal tiles | One `cw start NNN` per tile for parallel builds, plus one tile for `cw watch` |
+| Claude desktop app | Optional. Installable from Omarchy's Install > AI menu; not needed for parallel builds |
+| Web / cloud sessions | Not for Codex steps: they lack the local `codex` login |
+| Phone (Remote Control) | Monitoring long runs only |
+
+Setup notes:
+
+- **VS Code build:** `code` (Code - OSS, Open VSX) or `visual-studio-code-bin` from the AUR via `paru`. Either works, because the workflow runs in the terminal; pick the AUR build only for Marketplace extensions.
+- **Packages:** `git`, `github-cli`, `nodejs`, `npm`, `jq`, `uv`, `ruff` from the Arch repos; the Codex CLI from npm (the plugin needs Node.js 18.18+); `basedpyright` via `uv tool install basedpyright`. Confirm names with `pacman -Ss` before scripting.
+- **Pre-installed agent skills:** Omarchy installs an `omarchy-app` skill for Claude Code and others. Run `/context` after setup and remove global skills you don't use, since each adds a description to every session.
+- **Worktrees:** a `.worktreeinclude` listing `.env` and other gitignored files the checks need.
+
+## Packaging
+
+The workflow ships as one Claude Code plugin in its own GitHub repo, with no separate UI. The plugin is named code (the repo and marketplace stay coding-workflow), so its skills are typed with that prefix, as in `/code:build 004`.
+
+```text
+coding-workflow/
+├── .claude-plugin/
+│   ├── plugin.json          explicit "skills" list: only the selected skills
+│   └── marketplace.json     installs from your own GitHub repo
+├── skills/
+│   ├── grill-with-docs/ grilling/ domain-modeling/ to-spec/
+│   ├── tdd/ pr/ retro/ writing-for-agents/      copied from Matt, patched
+│   ├── ponytail/                                SKILL.md only
+│   ├── tickets/ build/                          new
+│   └── setup-workflow/                          one-time repo setup
+├── agents/                  reviewer.md
+├── hooks/hooks.json         Stop, post-edit, output trimming, session start
+├── scripts/                 run-check.sh, scope-check, cw (start, clean, status, watch), statusline
+├── templates/               AGENTS.md, CLAUDE.md, CODING_STANDARDS.md, ticket.md,
+│                            check.python, settings.json, .worktreeinclude,
+│                            skeleton/python/
+├── LICENSE                  MIT
+├── LICENSES/                Matt's and ponytail's MIT notices
+├── VENDORED.md              source commit of every copied skill and the patches applied
+└── README.md
+```
+
+- **Hooks work in every repo.** They call `run-check.sh`, which runs the repo's `./check` when it exists and exits quietly otherwise.
+- **`/code:setup-workflow`** copies the templates into a repo, writes its deny rules, and checks that `codex` is installed, logged in, and that the Codex plugin is present. Typed once per repo, it never loads otherwise.
+- **The Codex plugin stays separate** and updates on OpenAI's schedule.
+
+Install:
+
+```text
+/plugin marketplace add Aragami007/coding-workflow
+/plugin install code@coding-workflow
+/plugin marketplace add openai/codex-plugin-cc
+/plugin install codex@openai-codex
+```
+
+Maintenance: bump the version in `plugin.json` on each change, run `claude plugin validate . --strict` before pushing, and re-copy upstream skills only on purpose.
+
+## Status dashboard
+
+Hooks and scripts write each ticket's state to a file, and a terminal window redraws from those files, so status costs no tokens and can't misreport progress.
+
+**State:** one JSON file per ticket in `$(git rev-parse --git-common-dir)/coding-workflow/state/NNN.json`. Every worktree shares that folder, nothing in it is committed, and parallel tickets never write the same file.
+
+| Event | Writer | Records |
+| --- | --- | --- |
+| Session starts in a `ticket-NNN` worktree | Session-start hook | Claimed, builder, start commit, time |
+| Each `/build` step | One `cw status set NNN phase=…` call | Data shape, red, green, checks, review, fixing, PR |
+| Every edit or tool call | Post-tool hook | Last activity, files changed, files outside "May edit" |
+| Claude tries to stop | Stop hook | Check pass or fail, first failing line |
+| Codex starts in the background | `/build` | Codex job ID |
+| PR opened or merged | `cw watch` polling `gh pr list` | PR number, review state, merged |
+
+**The window:** `cw watch` in its own Hyprland tile or the VS Code terminal panel.
+
+```text
+feature: rate-limiting        5/8 tickets merged  ███████████░░░░░  62%
+
+ #    title                    builder  phase      check   review      PR   active
+ 004  token bucket store       codex    building   pass    —           —    12s ago
+ 005  per-route limits         claude   review     pass    2 findings  —    40s ago
+ 006  429 response + headers   claude   red        fail    —           —    3s ago
+ 007  admin override           —        blocked by 005
+ 008  metrics export           —        queued
+```
+
+`cw watch 006` shows one ticket: its steps with time in each, the last failing check line, files changed against "May edit", review findings and the PR link.
+
+- **Status line:** each session's footer reads the same file, as in `006 · red · check fail`.
+- **Notifications:** the Stop hook calls `notify-send` only when you're needed: three check failures in a row, a decision needed, a PR ready.
+- **Stall detection:** no activity for 10 minutes and no live session marks the ticket `stalled`.
+
+## Implementation plan
+
+The plugin is built in 10 phases, each closed by a check that can be rerun. Phases 0 to 7 are built with plain Claude Code in plan mode; from phase 8 on, the plugin builds itself with `/code:tickets` and `/code:build`.
+
+| # | Phase | Builds | Blocked by | Closing check |
+| --- | --- | --- | --- | --- |
+| 0 | Spikes | Answers to the open questions below, written to `docs/spikes.md` | none | Each question answered with the command run and its output |
+| 1 | Skeleton | Repo, `plugin.json` with the explicit skills list, `marketplace.json`, `LICENSES/`, README, branch protection on main | 0 | `claude plugin validate . --strict` passes; `/plugin install` works; a direct push to main is rejected |
+| 2 | Copied skills | Matt's 8 skills and ponytail's `SKILL.md` at pinned commits, `VENDORED.md`, the three patches, `agents/` subfolders dropped | 1 | A reference-lint script finds no mention of an unselected skill or the issue tracker; `/context` shows 6 skill descriptions |
+| 3 | Check contract and hooks | `run-check.sh`, `check.python`, `hooks.json` (Stop limited to ticket worktrees with onFailure block, post-edit, scope guard, output log, read guard), deny rules including gh pr merge | 1 | Fixture repo: a type error blocks the stop with one terse line; a clean repo passes with no output; a repo without `./check` is untouched; the failure reaches Claude on stderr; a crashing run-check.sh still blocks; no check runs outside ticket worktrees; a lockfile read is refused and a whole read of a large file is sent to a line range; an edit outside May edit is blocked; gh pr merge is denied |
+| 4 | Agents | `reviewer.md` (Read, Grep, Glob) | 1 | The reviewer's edit attempt is refused |
+| 5 | Repo setup | `/code:setup-workflow` and all templates with new-repo and existing-repo modes, the Python skeleton, Codex prerequisite checks | 3 | An empty repo gets the expected tree and passes ./check full at once; on an existing repo git shows only added workflow files; a second run changes nothing |
+| 6 | Tickets | `/code:tickets` with the template, glossary terms, builder field, "May edit" and "Must not touch" | 2, 5 | A ticket-lint script passes on tickets made from a sample spec |
+| 7 | Build | `/code:build`: data shape, `tdd` and `ponytail`, scope check, cross-vendor review routing, cw start, cw clean, the worktree edit guard, sandbox settings for build sessions, `pr` | 3, 4, 5, 6 | Toy repo: one Claude ticket and one Codex ticket each end in a PR with failing-then-passing test evidence, built in their own worktrees; cw clean removes each worktree only after its PR merges |
+| 8 | Status | `cw status`, `cw watch`, status-line script, `notify-send`, stall detection | 3, 7 | Two tickets in parallel worktrees show as separate rows with the right phases; a killed session shows `stalled` |
+| 9 | Dogfood | One real small project run through the whole flow, then `/code:retro` | 8 | `/usage` and the retro findings recorded; every finding turned into a ticket or rejected with a reason; the retro checks whether the read guard, output trimming and the copied generic skills earn their cost |
+
+Phases 2, 3 and 4 can run in parallel once phase 1 is done.
+
+Built locally on Omarchy in `/home/kausthuba-belagod/Projects/coding-workflow`, published as `Aragami007/coding-workflow` under the MIT licence. The `cw` command (`cw start`, `cw clean`, `cw watch`, `cw status`) is the plugin's own script, kept short because it is typed often.
+
+Deferred to version 1.1: `/code:hillclimb` (double baseline, Explain the Number) and the TypeScript skeleton.
+
+### Phase 0 questions
+
+- [ ] Can a skill trigger `/codex:review` and `/codex:rescue` itself, or must it spawn the `codex:codex-rescue` agent?
+- [ ] Does Codex edit inside the calling session's worktree, and how does it sandbox `rescue` edits there?
+- [ ] Can a script read Codex job state without Claude, for the dashboard?
+- [ ] Which fields do hooks receive (session ID, working directory)? (Exit code 2, stderr and the 8-block cap are already documented.)
+- [ ] Do plugin agents and hooks load alongside the Codex plugin's own Stop hook without conflict?
+
+* [ ] Does `/sandbox` confine Codex, launched through the plugin, to the worktree, while Codex can still reach OpenAI and write `~/.codex`?
+
+### Build conventions
+
+- Scripts in Python's standard library or Bash, with no runtime dependencies.
+- Every script that changes files can run twice with the same result.
+- Each phase lands as one PR using the `pr` template.
+- Always-loaded budget checked at phases 2 and 9: about 30 lines of `AGENTS.md` plus 6 skill descriptions.

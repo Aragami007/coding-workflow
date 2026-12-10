@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Hook entry point: hook.py <event>. Reads Claude Code hook JSON on stdin.
+Exit 2 + stderr blocks. Only acts inside .worktrees/ticket-NNN worktrees."""
+import json, os, re, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cwlib as L
+
+BIG = 50 * 1024
+LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock",
+         "Cargo.lock", "Gemfile.lock", "bun.lockb", "composer.lock", "go.sum")
+DEPDIRS = ("node_modules", ".venv", "venv", "site-packages", "dist", "__pycache__")
+
+
+def block(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    ev = sys.argv[1]
+    d = json.load(sys.stdin) if not sys.stdin.isatty() else {}
+    cwd = d.get("cwd") or os.getcwd()
+    ti = d.get("tool_input") or {}
+    t = L.ticket_of(cwd)
+
+    if ev == "read-guard":  # applies in every repo
+        p = ti.get("file_path", "")
+        parts = Path(p).parts
+        if Path(p).name in LOCKS or any(x in DEPDIRS for x in parts):
+            block(f"Read refused: {p} is a lockfile or dependency folder.")
+        try:
+            if os.path.getsize(p) > BIG and not ti.get("limit") and not ti.get("offset"):
+                block(f"Read refused: {p} is over 50 KB. Read it with offset and limit.")
+        except OSError:
+            pass
+        return
+
+    if not t:
+        return  # everything below is ticket-worktree only
+    n, root, main_root = t
+
+    if ev == "session-start":
+        L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
+                 start_commit=L.sh(["git", "rev-parse", "HEAD"], root)[1],
+                 branch=L.sh(["git", "branch", "--show-current"], root)[1],
+                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"))
+    elif ev == "pre-edit":
+        p = Path(ti.get("file_path", "")).resolve()
+        root_r = root.resolve()
+        if not p.is_relative_to(root_r):
+            if p.is_relative_to(main_root.resolve()):
+                block(f"Edit refused: {p} is outside worktree {root}. Build only in ticket-{n}'s worktree.")
+            return
+        pats = L.may_edit(root, n)
+        rel = str(p.relative_to(root_r))
+        if pats is not None and not L.allowed(rel, pats, n, root):
+            L.update(cwd, n, outside=sorted(set(L.load(cwd, n).get("outside", [])) | {rel}))
+            block(f"Scope guard: {rel} is not in ticket {n}'s 'May edit' list.")
+    elif ev == "post-edit":
+        p = ti.get("file_path", "")
+        s = L.load(cwd, n)
+        files = sorted(set(s.get("files", [])) | {p})
+        L.update(cwd, n, last_activity=L.now(), files=files)
+        run_check(root, "fast", p)
+    elif ev == "stop":
+        r = run_check(root, "full", None, capture=True)
+        s = L.load(cwd, n)
+        if r and r.returncode:
+            line = next((x for x in (r.stderr + r.stdout).splitlines() if x.strip()), "check failed")
+            fails = s.get("fails", 0) + 1
+            L.update(cwd, n, check="fail", fails=fails, first_fail=line, last_activity=L.now())
+            if fails >= 3:
+                subprocess.run(["notify-send", f"ticket {n}: 3 check failures", line],
+                               capture_output=True) if which("notify-send") else None
+            block((r.stderr or r.stdout).strip()[:2000] or "check failed")
+        L.update(cwd, n, check="pass", fails=0, first_fail="", last_activity=L.now())
+    elif ev == "pre-bash":
+        cmd = ti.get("command", "")
+        if re.match(r"\s*(gh pr merge|git push\b.*\bmain\b)", cmd):
+            block("Denied: merging and pushing to main are yours to do.")
+        if "#nolog" in cmd or len(cmd) > 4000:
+            return
+        log = Path(L.state_dir(cwd)) / f"{n}.cmd.log"
+        wrapped = (f"( {cmd}\n) > {log} 2>&1; rc=$?; "
+                   f"grep -inE 'error|fail|traceback|assert' {log} | head -20; tail -n 15 {log}; "
+                   f"echo \"[full log: {log}]\"; exit $rc")
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+              "permissionDecision": "allow", "updatedInput": {**ti, "command": wrapped}}}))
+
+
+def which(x):
+    from shutil import which as w
+    return w(x)
+
+
+def run_check(root, mode, path, capture=False):
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run-check.sh")
+    args = ["bash", script, mode] + ([path] if path else [])
+    r = subprocess.run(args, cwd=root, capture_output=True, text=True)
+    if capture:
+        return r
+    if r.returncode:  # post-edit: surface failure to Claude on stderr
+        print((r.stderr or r.stdout).strip()[:1500], file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:  # a crashing hook must still block a stop, never fail open
+        if sys.argv[1] == "stop":
+            block(f"hook crashed: {e}")
+        print(f"hook error: {e}", file=sys.stderr)

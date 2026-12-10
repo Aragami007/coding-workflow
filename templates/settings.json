@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env*)", "Read(./secrets/**)",
+      "Read(./node_modules/**)", "Read(./.venv/**)", "Read(./dist/**)",
+      "Read(./package-lock.json)", "Read(./uv.lock)", "Read(./pnpm-lock.yaml)", "Read(./yarn.lock)",
+      "Bash(gh pr merge:*)", "Bash(git push origin main:*)", "Bash(git push:*main*)"
+    ]
+  },
+  "sandbox": {"enabled": true}
+}

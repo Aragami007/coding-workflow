@@ -1,0 +1,23 @@
+---
+name: build
+description: Build one ticket end to end in its own worktree and open a PR. Typed as /code:build NNN.
+disable-model-invocation: true
+argument-hint: "NNN"
+---
+Build ticket `$ARGUMENTS` (file `docs/tickets/NNN-*.md`). Track progress with `${CLAUDE_PLUGIN_ROOT}/scripts/cw status set NNN phase=<step>` at each step.
+
+0. **Worktree check.** Run `pwd`. It must contain `/.worktrees/ticket-NNN`. If not, stop and print: `cw start NNN`.
+1. **Start point.** `git rev-parse HEAD` is the review base. Run `cw status set NNN phase=start`.
+2. **Data shape.** Confirm it against the ticket; fix the ticket file if wrong. A new domain term gets a one-line entry in `GLOSSARY.md` in the same commit. `phase=shape`.
+3. **Build** by the ticket's `Builder:`.
+   - `claude`: load the `tdd` and `ponytail` skills. One failing test, then the code, at the ticket's seams (`phase=red`, then `phase=green`).
+   - `codex`: run `/codex:rescue --background` with the brief = the ticket file plus "read ${CLAUDE_PLUGIN_ROOT}/skills/ponytail/SKILL.md first". Record the job ID with `cw status set NNN codex_job=<id>`. Only its terse report enters this context.
+4. **Checks.** `./check fast` after each edit (the hook does it). `./check full` must pass (the Stop hook enforces it). `phase=checks`.
+5. **Scope.** `git diff --name-only <start>` must sit inside `May edit` (plus the ticket file and `GLOSSARY.md`). Anything else goes back to the builder.
+6. **Review with the other vendor.** `phase=review`.
+   - Claude built: `/codex:review --base <start>`.
+   - Codex built: spawn the `reviewer` agent with the ticket path and the diff.
+   Both also flag names that conflict with `GLOSSARY.md` or its *Avoid* lists. Fix correctness and naming findings only (`phase=fixing`).
+7. **Commit and PR.** Commit with check evidence. Load the `pr` skill; the failing then passing test runs are Before and After. Sections: Summary, Evidence, Merge Danger. `gh pr create`. Never merge. `phase=pr`.
+
+Reuse this worktree and branch for every later fix.

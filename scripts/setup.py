@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Repo setup for the code workflow. Adds files only; never overwrites; rerun is a no-op."""
+import json, re, shutil, subprocess, sys
+from pathlib import Path
+
+T = Path(__file__).resolve().parent.parent / "templates"
+root = Path.cwd()
+added = []
+
+
+def put(src, dst, mode=None):
+    dst = root / dst
+    if dst.exists():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    if mode:
+        dst.chmod(mode)
+    added.append(str(dst.relative_to(root)))
+
+
+def sh(*a):
+    try:
+        r = subprocess.run(a, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    except FileNotFoundError:
+        return 127, ""
+
+
+code = [p for p in root.rglob("*") if p.is_file() and ".git" not in p.parts and ".worktrees" not in p.parts
+        and p.suffix not in (".md", "") and p.name != "LICENSE"]
+mode = "existing" if code else "new"
+
+put(T / "AGENTS.md", "AGENTS.md")
+put(T / "CLAUDE.md", "CLAUDE.md")
+put(T / "CODING_STANDARDS.md", "CODING_STANDARDS.md")
+put(T / ".worktreeinclude", ".worktreeinclude")
+for d in ("docs/adr", "docs/specs", "docs/tickets"):
+    (root / d).mkdir(parents=True, exist_ok=True)
+    keep = root / d / ".gitkeep"
+    if not any((root / d).iterdir()):
+        keep.touch(); added.append(f"{d}/.gitkeep")
+
+if mode == "new":
+    pkg = re.sub(r"\W+", "_", root.name.lower()).strip("_") or "app"
+    sk = T / "skeleton" / "python"
+    for f in sk.rglob("*"):
+        if f.is_file():
+            rel = str(f.relative_to(sk)).replace("PKG", pkg)
+            if rel == "gitignore":
+                continue
+            if not (root / rel).exists():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(f.read_text().replace("PKG", pkg))
+                added.append(rel)
+    put(T / "check.python", "check", 0o755)
+else:
+    if not (root / "check").exists():
+        put(T / "check.python", "check", 0o755)
+        print("NOTE: ./check is the Python template. Edit it to the tools this repo already uses.")
+
+gi = root / ".gitignore"
+txt = gi.read_text() if gi.exists() else ""
+add = [l for l in (".worktrees/", ".env") if l not in txt.split()]
+if add:
+    gi.write_text(txt + ("\n" if txt and not txt.endswith("\n") else "") + "\n".join(add) + "\n")
+    added.append(".gitignore (+" + ",".join(add) + ")")
+
+# settings: merge deny rules and sandbox without removing what is there
+sp = root / ".claude" / "settings.json"
+new = json.loads((T / "settings.json").read_text())
+cur = json.loads(sp.read_text()) if sp.exists() else {}
+deny = cur.setdefault("permissions", {}).setdefault("deny", [])
+before = (list(deny), cur.get("sandbox"))
+deny += [d for d in new["permissions"]["deny"] if d not in deny]
+cur.setdefault("sandbox", new["sandbox"])
+if (deny, cur.get("sandbox")) != before:
+    sp.parent.mkdir(exist_ok=True)
+    sp.write_text(json.dumps(cur, indent=2) + "\n")
+    added.append(".claude/settings.json (merged)")
+
+print(f"mode: {mode}")
+print("added: " + (", ".join(added) if added else "nothing (already set up)"))
+rc, out = sh("codex", "--version")
+print("codex installed:", "yes " + out.strip() if rc == 0 else "NO (npm i -g @openai/codex)")
+if rc == 0:
+    rc, out = sh("codex", "login", "status")
+    print("codex login:", "ok" if rc == 0 else "NOT logged in (codex login)")
+rc, out = sh("claude", "plugin", "list")
+print("codex plugin:", "present" if "codex" in out else "missing (/plugin install codex@openai-codex)")

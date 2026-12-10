@@ -1,0 +1,8 @@
+{
+  "name": "coding-workflow",
+  "owner": {"name": "Aragami007"},
+  "description": "Claude + Codex ticket workflow: worktrees, hooks, dashboard.",
+  "plugins": [
+    {"name": "code", "source": "./", "description": "Claude + Codex ticket workflow with worktrees, hooks and dashboard."}
+  ]
+}
