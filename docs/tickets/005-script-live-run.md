@@ -8,6 +8,7 @@ tests/e2e.sh with two stages. Stage 1 (stub claude, CI-safe): setup.py and cw st
 - Stage 2 builds ticket 001 of a fixture repo and asserts: state file phase and check pass, commit touches only May edit files.
 ## May edit
 - tests/e2e.sh
+- .github/workflows/ci.yml
 ## Must not touch
 - vendored skills
 ## Check

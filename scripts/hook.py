@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hook entry point: hook.py <event>. Reads Claude Code hook JSON on stdin.
 Exit 2 + stderr blocks. Only acts inside .worktrees/ticket-NNN worktrees."""
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, uuid
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cwlib as L
@@ -42,7 +42,7 @@ def main():
 
     if ev == "session-start":
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
-                 start_commit=L.sh(["git", "rev-parse", "HEAD"], root)[1],
+                 start_commit=L.load(cwd, n).get("start_commit") or L.review_base(root, n),  # cache; never overwritten
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
                  worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"))
     elif ev == "pre-edit":
@@ -65,7 +65,7 @@ def main():
                  **({"transcript_path": d["transcript_path"]} if d.get("transcript_path") else {}))
         run_check(root, "fast", p)
     elif ev == "stop":
-        out = scope_violations(root, n, L.load(cwd, n).get("start_commit"))
+        out = scope_violations(root, n, L.review_base(root, n))
         if out:
             L.update(cwd, n, outside=out, check="fail", first_fail="scope")
             block(f"Scope guard: {len(out)} changed file(s) outside ticket {n}'s 'May edit': " + ", ".join(out[:5]))
@@ -82,11 +82,12 @@ def main():
         L.update(cwd, n, check="pass", fails=0, first_fail="", last_activity=L.now())
     elif ev == "pre-bash":
         cmd = ti.get("command", "")
-        if re.match(r"\s*(gh pr merge|git push\b.*\bmain\b)", cmd):
+        if re.search(r"(^|[;&|(\n])\s*(gh pr merge|git push\b.*\bmain\b)", cmd):  # any command start, on the original text
             block("Denied: merging and pushing to main are yours to do.")
         if "#nolog" in cmd or len(cmd) > 4000 or excluded(root, cmd):
             return  # wrapping would hide the command from sandbox excludedCommands matching
-        log = Path(L.state_dir(cwd)) / f"{n}.cmd.log"
+        call = re.sub(r"\W", "", d.get("tool_use_id") or "") or uuid.uuid4().hex[:8]  # no shell metacharacters in the log name
+        log = Path(L.state_dir(cwd)) / f"{n}.{call}.log"
         wrapped = (f"( {cmd}\n) > {log} 2>&1; rc=$?; n=$(wc -l < {log}); "
                    f"if [ \"$n\" -le 30 ]; then cat {log}; "
                    f"else grep -inE 'error|fail|traceback|assert' {log} | head -20; tail -n 15 {log}; echo \"[full log: {log}]\"; fi; "

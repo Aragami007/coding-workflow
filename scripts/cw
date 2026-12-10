@@ -18,27 +18,16 @@ def repo():
     return str(t[2]) if t else out  # always the main checkout
 
 
-def pr_of(root, n):
-    rc, out = L.sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
-                    "--json", "number,state,reviewDecision", "--limit", "1"], root)
-    try:
-        return json.loads(out)[0] if rc == 0 else None
-    except Exception:
-        return None
+pr_of = L.pr_of
 
 
 def start(n, flags=()):
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     tf = L.ticket_file(root, n)
-    base, builder, effort = "main", "claude", "medium"
+    base, builder, effort = L.base_branch(root, n), "claude", "medium"
     if tf:
         txt = tf.read_text()
-        m = re.search(r"^Blocked by:\s*#?(\d+)", txt, re.M)
-        if m and L.sh(["git", "rev-parse", "--verify", f"ticket/{m.group(1)}"], root)[0] == 0:
-            pr = pr_of(root, m.group(1))
-            if not pr or pr["state"] != "MERGED":
-                base = f"ticket/{m.group(1)}"
         b = re.search(r"^Builder:\s*(\w+)", txt, re.M)
         builder = b.group(1) if b else builder
         e = re.search(r"^Effort:\s*(\S+)", txt, re.M)
@@ -161,6 +150,8 @@ def status(args):
     if args[0] == "set":  # cw status set NNN phase=red ...
         kv = dict(a.split("=", 1) for a in args[2:])
         L.update(root, args[1], last_activity=L.now(), **kv)
+    elif args[0] == "base":  # cw status base NNN: the review base, derived
+        print(L.review_base(Path(root) / ".worktrees" / f"ticket-{args[1]}", args[1]))
     elif args[0] == "line":  # status line: reads hook JSON on stdin
         cwd = json.load(sys.stdin).get("cwd", os.getcwd())
         t = L.ticket_of(cwd)

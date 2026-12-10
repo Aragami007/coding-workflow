@@ -104,3 +104,29 @@ def advisor_calls(path):
     except (OSError, TypeError):
         return 0
     return len(ids)
+
+
+def pr_of(root, n):
+    try:
+        rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
+                      "--json", "number,state,reviewDecision", "--limit", "1"], root)
+        return json.loads(out)[0] if rc == 0 else None
+    except (OSError, ValueError, IndexError):
+        return None  # no gh, no remote or no PR: treated as not merged
+
+
+def base_branch(main_root, n):
+    """main, or ticket/<blocker> while the blocker's PR is not merged."""
+    tf = ticket_file(main_root, n)
+    m = re.search(r"^Blocked by:\s*#?(\d+)", tf.read_text(), re.M) if tf else None
+    if m and sh(["git", "rev-parse", "--verify", f"ticket/{m.group(1)}"], main_root)[0] == 0:
+        pr = pr_of(main_root, m.group(1))
+        if not pr or pr["state"] != "MERGED":
+            return f"ticket/{m.group(1)}"
+    return "main"
+
+
+def review_base(root, n):
+    """Derived, never stored: the review base cannot move when a session restarts."""
+    t = ticket_of(root)
+    return sh(["git", "merge-base", base_branch(t[2] if t else root, n), "HEAD"], root)[1]

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fixture-repo checks for hooks, setup and cw. Prints FAIL lines; exit 1 on any.
 set -u
+[ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
 ok()   { echo "ok   $1"; }
@@ -18,7 +19,7 @@ out=$(python3 "$P/scripts/setup.py"); echo "$out" | grep -q "nothing" && ok "set
 git add -A && git commit -qm init
 # ticket + worktree
 mkdir -p docs/tickets
-printf '# 001: demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > docs/tickets/001-demo.md
+printf '# 001: demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n- check\n## Must not touch\nx\n## Check\nx\n' > docs/tickets/001-demo.md
 git add -A && git commit -qm ticket
 python3 "$P/scripts/lint-tickets.py" docs/tickets && ok "ticket lint" || bad "ticket lint"
 git worktree add -q -b ticket/001 .worktrees/ticket-001 main
@@ -40,12 +41,6 @@ rm -r "$W/.claude"
 # scope backstop at stop
 git -C "$W" checkout -q -- .
 printf '#!/usr/bin/env bash\nexit 0\n' > "$W/check"; git -C "$W" commit -qam "stub check"   # no uv needed
-S=$(git -C "$W" rev-parse HEAD)
-(cd "$W" && python3 - "$P/scripts" "$S" <<'PY'
-import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L
-L.update(".", "001", start_commit=sys.argv[2])
-PY
-)
 mkdir -p "$W/src"; echo "X = 1" > "$W/src/ok.py"
 expect "stop ok with only May edit files" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
 echo y > "$W/stray.txt"
@@ -54,8 +49,37 @@ rm "$W/stray.txt"; : > "$W/.zshrc"
 expect "stop ignores empty sandbox dotfile" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
 rm "$W/.zshrc"; echo z >> "$W/README.md"
 expect "stop blocks edited tracked file outside May edit" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
-git -C "$W" checkout -q -- .; rm -f "$W/src/ok.py"
-(cd "$W" && python3 -c "import sys; sys.path.insert(0, '$P/scripts'); import cwlib as L; L.update('.', '001', start_commit='')")
+git -C "$W" checkout -q -- .; rm -f "$W/src/ok.py" "$W/README.md"
+# review base: derived, stable across restarts
+st() { python3 -c "import json,subprocess;d=subprocess.check_output(['git','-C','$T','rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip();print(json.load(open(d+'/coding-workflow/state/$1.json')).get('$2',''))"; }
+base0=$(git -C "$W" merge-base main HEAD)
+echo "{\"cwd\":\"$W\"}" | $H session-start
+[ "$(st 001 start_commit)" = "$base0" ] && ok "session-start stores the derived base" || bad "start_commit is not the merge-base: $(st 001 start_commit)"
+echo "X = 2" > "$W/src/new.py"; git -C "$W" add -A; git -C "$W" commit -qm work
+echo "{\"cwd\":\"$W\"}" | $H session-start
+[ "$(st 001 start_commit)" = "$base0" ] && ok "restart keeps the review base" || bad "restart moved start_commit to $(st 001 start_commit)"
+[ "$(cd "$T" && python3 "$P/scripts/cw" status base 001)" = "$base0" ] && ok "cw status base prints the derived base" || bad "cw status base"
+echo y > "$W/stray.txt"; git -C "$W" add -A; git -C "$W" commit -qm stray
+echo "{\"cwd\":\"$W\"}" | $H session-start   # as after /clear
+expect "stop still blocks a committed stray file after restart" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+git -C "$W" revert --no-edit HEAD >/dev/null
+printf '# 006: stacked\nBlocked by: #001\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/006-stacked.md"
+git -C "$T" worktree add -q -b ticket/006 .worktrees/ticket-006 ticket/001; git -C "$T/.worktrees/ticket-006" commit -q --allow-empty -m s6
+[ "$(cd "$T" && python3 "$P/scripts/cw" status base 006)" = "$(git -C "$T" rev-parse ticket/001)" ] && ok "stacked ticket's base is the blocker branch" || bad "stacked base: $(cd "$T" && python3 "$P/scripts/cw" status base 006)"
+# pre-bash deny anywhere a command starts; per-call log
+pb() { printf '{"cwd":"%s","tool_use_id":"%s","tool_input":{"command":%s}}' "$W" "$2" "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" | $H pre-bash; }
+expect "pre-bash denies cd x && gh pr merge" 2 pb 'cd x && gh pr merge 1' id1
+expect "pre-bash denies echo a; git push origin main" 2 pb 'echo a; git push origin main' id1
+expect "pre-bash allows git push origin ticket/001" 0 pb 'git push origin ticket/001' id1
+expect "pre-bash allows echo gh pr merge" 0 pb 'echo gh pr merge' id1
+l1=$(pb ls idA | grep -o '[^ "]*\.log' | head -1); l2=$(pb ls idB | grep -o '[^ "]*\.log' | head -1)
+[ -n "$l1" ] && [ "$l1" != "$l2" ] && echo "$l1" | grep -q idA && ok "log path differs per tool_use_id" || bad "log paths: $l1 $l2"
+l3=$(pb ls "" | grep -o '[^ "]*\.log' | head -1); l4=$(pb ls "" | grep -o '[^ "]*\.log' | head -1)
+[ -n "$l3" ] && [ "$l3" != "$l4" ] && ok "log path random when tool_use_id absent" || bad "fallback log paths: $l3 $l4"
+# CI and pre-push fail on a smoke crash
+cmd=$(grep 'smoke.sh' "$P/.github/workflows/ci.yml" | sed "s/.*run: //; s#/tmp/smoke.txt#$T/smoke.txt#g")
+expect "CI command fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash -c '$cmd'"
+expect "pre-push fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash .githooks/pre-push"
 # settings template lint
 python3 - "$P/templates/settings.json" <<'PY' && ok "settings template lint" || bad "settings template lint"
 import json, re, sys

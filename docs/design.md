@@ -317,3 +317,7 @@ Deferred to version 1.1: `/code:hillclimb` (double baseline, Explain the Number)
 - Every script that changes files can run twice with the same result.
 - Each phase lands as one PR using the `pr` template.
 - Always-loaded budget checked at phases 2 and 9: about 30 lines of `AGENTS.md` plus 6 skill descriptions.
+
+## Known gaps
+
+- **Codex runs outside the sandbox.** `codex-companion.mjs` is in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.
