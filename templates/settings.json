@@ -32,7 +32,7 @@
     "excludedCommands": [
       "git push *",
       "gh pr create *",
-      "node *codex-companion.mjs*"
+      "node */plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs*"
     ]
   }
 }
