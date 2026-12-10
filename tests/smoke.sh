@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fixture-repo checks for hooks, setup and cw. Prints FAIL lines; exit 1 on any.
 set -u
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture must not touch the real repo
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
