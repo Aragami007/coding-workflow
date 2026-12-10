@@ -61,7 +61,8 @@ def main():
         p = ti.get("file_path", "")
         s = L.load(cwd, n)
         files = sorted(set(s.get("files", [])) | {p})
-        L.update(cwd, n, last_activity=L.now(), files=files)
+        L.update(cwd, n, last_activity=L.now(), files=files,
+                 **({"transcript_path": d["transcript_path"]} if d.get("transcript_path") else {}))
         run_check(root, "fast", p)
     elif ev == "stop":
         out = scope_violations(root, n, L.load(cwd, n).get("start_commit"))

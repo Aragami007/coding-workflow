@@ -6,6 +6,10 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
 
 
+EFFORTS = ("low", "medium", "high", "xhigh")
+LATE = ("review", "fixing", "blocked-review", "pr", "merged")
+
+
 def repo():
     rc, out = L.sh(["git", "rev-parse", "--show-toplevel"])
     if rc:
@@ -27,7 +31,7 @@ def start(n, flags=()):
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     tf = L.ticket_file(root, n)
-    base, builder = "main", "claude"
+    base, builder, effort = "main", "claude", "medium"
     if tf:
         txt = tf.read_text()
         m = re.search(r"^Blocked by:\s*#?(\d+)", txt, re.M)
@@ -37,6 +41,14 @@ def start(n, flags=()):
                 base = f"ticket/{m.group(1)}"
         b = re.search(r"^Builder:\s*(\w+)", txt, re.M)
         builder = b.group(1) if b else builder
+        e = re.search(r"^Effort:\s*(\S+)", txt, re.M)
+        effort = e.group(1) if e else effort
+    if effort not in EFFORTS:
+        sys.exit(f"cw: ticket {n}: Effort must be one of {'|'.join(EFFORTS)}, got '{effort}'")
+    if builder == "claude":
+        for var in ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+            if os.environ.get(var):
+                sys.exit(f"cw: {var} is set; it disables the advisor. Unset it to build ticket {n} with Claude.")
     if not wt.exists():
         has = L.sh(["git", "rev-parse", "--verify", f"ticket/{n}"], root)[0] == 0
         args = ["git", "worktree", "add"] + ([str(wt), f"ticket/{n}"] if has else ["-b", f"ticket/{n}", str(wt), base])
@@ -52,9 +64,13 @@ def start(n, flags=()):
                 shutil.copy2(src, wt / line)
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
-    L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", phase="queued")
+    advisor = "opus" if builder == "claude" else None
+    L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", phase="queued",
+             advisor=advisor, effort=effort, transcript_path=None, advisor_calls=0)
     os.chdir(wt)
-    os.execvp("claude", ["claude", " ".join([f"/code:build {n}", *flags])])
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}  # it would override --effort
+    cmd = ["claude", "--model", "sonnet", "--effort", effort] + (["--advisor", advisor] if advisor else [])
+    os.execvpe("claude", cmd + [" ".join([f"/code:build {n}", *flags])], env)
 
 
 def clean(closed):
@@ -90,6 +106,14 @@ def ago(t):
     return f"{d}s ago" if d < 120 else f"{d // 60}m ago"
 
 
+def no_advisor(s):
+    return s.get("advisor") and s.get("phase") in LATE and not s.get("advisor_calls")
+
+
+def adv_cell(s):
+    return str(s.get("advisor_calls", 0)) if s.get("advisor") else "-"
+
+
 def title_of(root, n):
     f = L.ticket_file(root, n)
     return re.sub(r"^#\s*\d+:\s*", "", f.read_text().splitlines()[0]) if f else ""
@@ -107,6 +131,11 @@ def watch(n=None, once=False):
                     L.update(root, s["ticket"], pr=pr["number"], review=pr.get("reviewDecision") or "",
                              merged=pr["state"] == "MERGED", phase="merged" if pr["state"] == "MERGED" else s.get("phase"))
             ss = states(root)
+        for s in ss:  # count from the transcript each refresh; cheap, and keeps the state file honest
+            c = L.advisor_calls(s.get("transcript_path"))
+            if c != s.get("advisor_calls"):
+                L.update(root, s["ticket"], advisor_calls=c)
+                s["advisor_calls"] = c
         out = []
         if n:
             s = next((x for x in ss if x["ticket"] == n), {})
@@ -114,11 +143,12 @@ def watch(n=None, once=False):
         else:
             merged = sum(1 for s in ss if s.get("merged"))
             out.append(f"{merged}/{len(ss)} tickets merged\n")
-            out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'PR':5} active")
+            out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'adv':4} {'PR':5} active")
             for s in ss:
                 ph = "stalled" if stalled(s) else s.get("phase", "-")
                 out.append(f" {s['ticket']:4} {title_of(root, s['ticket'])[:26]:26} {s.get('builder', '-'):8} {ph:10} "
-                           f"{s.get('check', '-'):6} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
+                           f"{s.get('check', '-'):6} {adv_cell(s):4} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
+                           + ("  NO ADVISOR CALLS" if no_advisor(s) else "")
                            + ("  worktree left behind" if s.get("merged") and Path(s.get("worktree", "/x")).exists() else ""))
         if once:
             print("\n".join(out)); return
@@ -136,7 +166,8 @@ def status(args):
         t = L.ticket_of(cwd)
         if t:
             s = L.load(cwd, t[0])
-            print(f"{t[0]} · {s.get('phase', '-')} · check {s.get('check', '-')}")
+            adv = f" · adv {L.advisor_calls(s.get('transcript_path'))}" if s.get("advisor") else ""
+            print(f"{t[0]} · {s.get('phase', '-')} · check {s.get('check', '-')}{adv}")
     else:
         watch(args[0] if args[0] != "show" else None, once=True)
 

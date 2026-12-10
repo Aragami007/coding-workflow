@@ -75,11 +75,49 @@ o=$(run_wrapped "true"); echo "$o" | grep -q '^\[exit 0\]$' && ok "wrapped pass 
 o=$(run_wrapped "echo boom; exit 3"); [ $? = 0 ]; echo "$o" | grep -q '^\[exit 3\]$' && echo "$o" | grep -q boom && ok "wrapped fail prints output and [exit 3]" || bad "fail output: $o"
 o=$(run_wrapped "seq 1 30"); [ "$(echo "$o" | grep -c '^[0-9]')" = 30 ] && ok "30 lines printed in full" || bad "30-line output trimmed"
 o=$(run_wrapped "seq 1 31"); echo "$o" | grep -q 'full log:' && ok "31 lines trimmed with log path" || bad "31-line output not trimmed"
-# cw start forwards only the override flag
-mkdir -p "$T/bin"; printf '#!/bin/sh\necho "ARGS: $*"\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
-git -C "$T" worktree add -q -b ticket/002 .worktrees/ticket-002 main 2>/dev/null
-o=$(cd "$T" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 002 --same-vendor-review --evil 2>&1 | tail -1); [ "$o" = "ARGS: /code:build 002 --same-vendor-review" ] && ok "cw start forwards override flag only" || bad "cw start args: $o"
-o=$(cd "$T" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 002 2>&1 | tail -1); [ "$o" = "ARGS: /code:build 002" ] && ok "cw start default has no override" || bad "cw start default: $o"
+# cw start: model, effort, advisor, preflight (stub claude prints args and env)
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho "ARGS: $*"\necho "EFFORT_ENV=${CLAUDE_CODE_EFFORT_LEVEL-unset}"\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
+tk() { printf '# %s: t\nBlocked by: none\nBuilder: %s\n%sEffort_PLACEHOLDER## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" "" | sed "s/Effort_PLACEHOLDER/$3/" > "$T/docs/tickets/$1-t.md"; }
+tk 002 claude 'Effort: high\n'; tk 003 codex ''; tk 004 claude 'Effort: turbo\n'; tk 005 claude ''
+cws() { (cd "$T" && PATH="$T/bin:$PATH" "$@" python3 "$P/scripts/cw" start $N $F 2>&1); }
+N=002 F=--same-vendor-review o=$(cws env CLAUDE_CODE_EFFORT_LEVEL=max | grep ARGS)
+[ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 002 --same-vendor-review" ] && ok "claude ticket: sonnet, effort high, advisor opus, flag forwarded" || bad "claude ticket args: $o"
+N=002 F= o=$(cws env CLAUDE_CODE_EFFORT_LEVEL=max | grep EFFORT_ENV); [ "$o" = "EFFORT_ENV=unset" ] && ok "CLAUDE_CODE_EFFORT_LEVEL removed from child env" || bad "effort env leaked: $o"
+N=003 F= o=$(cws env | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium /code:build 003" ] && ok "codex ticket: no advisor, default effort medium" || bad "codex ticket args: $o"
+N=004 F= cws env >/dev/null; [ $? -ne 0 ] && ok "Effort: turbo rejected" || bad "Effort: turbo accepted"
+N=005 F= o=$(cws env DISABLE_TELEMETRY=1); echo "$o" | grep -q DISABLE_TELEMETRY && ok "preflight names DISABLE_TELEMETRY" || bad "preflight: $o"
+N=003 F= o=$(cws env DISABLE_TELEMETRY=1 | grep ARGS); [ -n "$o" ] && ok "preflight skipped for codex ticket" || bad "codex ticket blocked by preflight"
+python3 - "$T" <<'PY' && ok "state records advisor and effort" || bad "state fields"
+import json, subprocess, sys
+d = subprocess.check_output(["git", "-C", sys.argv[1], "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
+a = json.load(open(d + "/coding-workflow/state/002.json")); c = json.load(open(d + "/coding-workflow/state/003.json"))
+assert (a["advisor"], a["effort"], a["advisor_calls"], a["transcript_path"]) == ("opus", "high", 0, None), a
+assert (c["advisor"], c["effort"]) == (None, "medium"), c
+PY
+# advisor counter on a fixture built from the sample in docs/spikes.md
+python3 - "$P" <<'PY' && ok "advisor counter counts calls only, once each" || bad "advisor counter"
+import json, re, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+sample = re.search(r"```jsonl\n(.*?)```", open(sys.argv[1] + "/docs/spikes.md").read(), re.S).group(1).strip().splitlines()
+call = sample[0]
+other = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "id": "x"}]}})
+decl = json.dumps({"type": "api-request-blob", "shape": {"tools": [{"type": "advisor_20260301", "name": "advisor"}]}})
+ref = json.dumps({"type": "api-request-blob", "x": {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "advisor"}}})
+f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+f.write("\n".join([decl, ref, call, other, call, call.replace("srvtoolu_01S7M36bp48FZVBF6d1HVNJG", "srvtoolu_second")]) + "\n"); f.close()
+assert L.advisor_calls(f.name) == 2, L.advisor_calls(f.name)   # duplicate line of the same call counts once
+assert L.advisor_calls("/nonexistent") == 0 and L.advisor_calls(None) == 0
+PY
+# post-edit hook records transcript_path
+printf '{"cwd":"%s","transcript_path":"/tmp/t.jsonl","tool_input":{"file_path":"%s"}}' "$W" "$W/src/a.py" | $H post-edit >/dev/null 2>&1
+python3 -c "import json,subprocess,sys;d=subprocess.check_output(['git','-C','$T','rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip();assert json.load(open(d+'/coding-workflow/state/001.json'))['transcript_path']=='/tmp/t.jsonl'" && ok "post-edit records transcript_path" || bad "transcript_path not recorded"
+# watch column and status line
+(cd "$T" && python3 "$P/scripts/cw" status set 002 phase=review) >/dev/null
+o=$(cd "$T" && python3 "$P/scripts/cw" status show); echo "$o" | grep -q ' adv ' && echo "$o" | grep -E '^ 002 ' | grep -q 'NO ADVISOR CALLS' && ok "watch flags claude ticket in review with 0 advisor calls" || bad "watch advisor flag: $o"
+echo "$o" | grep -E '^ 003 ' | grep -qv 'NO ADVISOR CALLS' && ok "watch does not flag codex ticket" || bad "codex ticket flagged"
+o=$(echo "{\"cwd\":\"$T/.worktrees/ticket-002\"}" | python3 "$P/scripts/cw" status line); [ "$o" = "002 · review · check - · adv 0" ] && ok "status line shows adv N" || bad "status line: $o"
+o=$(echo "{\"cwd\":\"$T/.worktrees/ticket-003\"}" | python3 "$P/scripts/cw" status line); echo "$o" | grep -q adv && bad "status line shows adv for codex ticket" || ok "status line omits adv for codex ticket"
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"

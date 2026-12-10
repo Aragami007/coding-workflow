@@ -29,3 +29,17 @@ The implementation makes these assumptions; each is the first thing to check if 
 
 - 0.1.4 (retro tickets A to D): Stop hook diffs every changed file against May edit (Bash and Codex edits included); trim hook prints `[exit rc]`; build stops with `phase=blocked-review` unless the user types `--same-vendor-review`; CI, pre-push and AGENTS.md added. `setup.py` now installs the skeleton `.gitignore` entries and runs `uv lock` so a first ticket never creates `uv.lock`.
 - Budget (measured by script, not `/context`): the 6 always-loaded `code` descriptions total about 950 characters. `ponytail` is the longest at 366. Standalone `mattpocock-skills` and `ponytail` plugins are also installed on this machine, so the same 6 descriptions load twice.
+
+## Advisor calls in a transcript (ticket F)
+
+Found by running `claude --model sonnet --advisor opus -p "Call the advisor tool once..."` (claude 2.1.341) and reading `~/.claude/projects/<cwd>/<session>.jsonl`.
+
+Matching rule: a line with `"type": "assistant"` whose `message.content` holds a block with `"type": "server_tool_use"` and `"name": "advisor"`. Count distinct block `id`s. Do not match on the word `advisor` alone: tool declarations (`"type": "advisor_20260301"`, in `api-request-blob` lines) and `tool_reference` entries also contain it, and the `advisor_tool_result` block is the reply, not a call.
+
+Sample line (other keys trimmed):
+
+```jsonl
+{"type":"assistant","message":{"id":"msg_011ChtAyAAmXTJCJEDzeZngK","role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_01S7M36bp48FZVBF6d1HVNJG","name":"advisor","input":{},"caller":{"type":"direct"}}]}}
+```
+
+`claude --help` does not list `--advisor`, but the flag is accepted (the test session above ran and called the advisor).

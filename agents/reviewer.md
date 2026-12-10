@@ -1,6 +1,7 @@
 ---
 name: reviewer
 description: Read-only reviewer. Checks a diff against its ticket, CODING_STANDARDS.md and GLOSSARY.md. Use after a Codex build.
+model: sonnet
 tools: Read, Grep, Glob
 ---
 You review code. You never edit.

@@ -12,6 +12,7 @@ Write `docs/tickets/NNN-<slug>.md` (NNN continues the highest existing number, t
 # NNN: <title>
 Blocked by: #MMM | none
 Builder: claude | codex
+Effort: low | medium | high | xhigh
 ## Data shape
 ## Delivers
 ## May edit
@@ -24,6 +25,7 @@ Rules:
 - `Delivers` and `Check` list the edge cases one by one. Add "be ambitious" where completeness matters: the builder's defaults lean to the minimum.
 - `May edit` is one folder or a few exact paths, one per bullet. `Must not touch` lists neighbours at risk.
 - `Check` is a command or one-line assertion. Builder `codex` only when the check fits in one line and no interface or open spec question is involved; otherwise `claude`.
+- `Effort: high` when the ticket shapes an interface or touches more than one module; otherwise `medium`. `cw start` launches Sonnet at this effort, with an Opus advisor on Claude-built tickets.
 - Each ticket is one reviewable PR. Order by dependency; set `Blocked by` honestly.
 
 Finish with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint-tickets.py docs/tickets` and fix what it reports.
