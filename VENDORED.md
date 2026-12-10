@@ -10,6 +10,7 @@ No git history was available locally, so sources are pinned by installed version
 Patches:
 - **to-spec:** writes `docs/specs/<feature>.md`; no tracker or labels.
 - **tdd:** reviewer and `ponytail` replace `codebase-design` and `code-review`.
+- **to-spec, grill-with-docs, retro:** last line is a `Next:` pointer (`/code:tickets` in a new session; `/code:to-spec` in this session; turn accepted findings into tickets with `/code:tickets`).
 - **All:** `agents/` subfolders dropped.
 
 Licences: `LICENSES/`. Re-copy upstream only on purpose, then rerun `scripts/lint-references.py`.
