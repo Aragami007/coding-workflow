@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|pr|review|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|issues|pr|pr --docs|next|review|status|watch. Standard library only; safe to rerun."""
 import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -110,7 +110,7 @@ def title_of(root, n):
 
 def watch(n=None, once=False):
     root = repo()
-    tick = 0
+    tick, nxt = 0, ""
     while True:
         ss = states(root)
         if tick % 6 == 0 and shutil.which("gh"):  # poll gh every ~30s
@@ -139,6 +139,9 @@ def watch(n=None, once=False):
                            f"{s.get('check', '-'):6} {adv_cell(s):4} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
                            + ("  NO ADVISOR CALLS" if no_advisor(s) else "")
                            + ("  worktree left behind" if s.get("merged") and Path(s.get("worktree", "/x")).exists() else ""))
+        if tick % 6 == 0:
+            nxt = L.next_step(root)
+        out.append("\n" + nxt)
         if once:
             print("\n".join(out)); return
         print("\033[2J\033[H" + "\n".join(out)); sys.stdout.flush()
@@ -193,6 +196,28 @@ def review(n, focus=None):
     sys.exit(subprocess.run(["node", str(comp)] + args, cwd=wt).returncode)
 
 
+def pr_docs(branch):
+    root = repo()
+    cur = L.sh(["git", "branch", "--show-current"], root)[1]
+    if cur != branch:
+        sys.exit(f"cw: docs branch is {branch}, but {cur or 'no branch'} is checked out")
+    if subprocess.run(["git", "push", "-u", "origin", branch], cwd=root).returncode:
+        sys.exit(1)
+    old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
+    if old:
+        print(old[0].get("url", "")); return
+    rows = []
+    for f in L.tickets(root):
+        i = L.issue_of(f.read_text())
+        rows.append(f"- {f.name.split('-', 1)[0]}: {L.ticket_title(f)}" + (f" (#{i})" if i else ""))
+    r = subprocess.run(["gh", "pr", "create", "--base", "main", "--head", branch,
+                        "--title", f"Spec and tickets: {branch.split('/', 1)[-1]}", "--body", "Tickets:\n" + "\n".join(rows)],
+                       cwd=root, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"cw: gh pr create failed: {(r.stderr or r.stdout).strip()}")
+    print(r.stdout.strip().splitlines()[-1])
+
+
 def status(args):
     root = repo()
     if args[0] == "set":  # cw status set NNN phase=red ...
@@ -220,10 +245,13 @@ def main():
     if c == "start" and len(a) >= 2: start(a[1], [f for f in a[2:] if f == "--same-vendor-review"])
     elif c == "clean": clean("--closed" in a)
     elif c == "status" and len(a) > 1: status(a[1:])
+    elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
     elif c == "pr" and len(a) == 2: pr(a[1])
+    elif c == "issues": print("\n".join(L.sync_issues(repo())))
+    elif c == "next": print(L.next_step(repo()))
     elif c == "review" and len(a) >= 2: review(a[1], a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
     elif c == "watch": watch(a[1] if len(a) > 1 else None)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | pr NNN | review NNN [--adversarial FOCUS] | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":
