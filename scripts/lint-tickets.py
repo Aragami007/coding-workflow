@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """lint-tickets.py <dir>: every ticket has the template sections, a valid Builder and a non-empty May edit/Check."""
-import os, re, sys
+import re, sys
 from pathlib import Path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cwlib import EFFORTS
+
+EFFORTS = ("low", "medium", "high", "xhigh")  # standalone copy; smoke.sh asserts it equals cwlib.EFFORTS
 
 SECTIONS = ["Data shape", "Delivers", "May edit", "Must not touch", "Check"]
 bad = 0

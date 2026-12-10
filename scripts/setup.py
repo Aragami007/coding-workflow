@@ -35,6 +35,8 @@ put(T / "AGENTS.md", "AGENTS.md")
 put(T / "CLAUDE.md", "CLAUDE.md")
 put(T / "CODING_STANDARDS.md", "CODING_STANDARDS.md")
 put(T / ".worktreeinclude", ".worktreeinclude")
+put(T / "ci" / "check.yml", ".github/workflows/check.yml")
+put(Path(__file__).resolve().parent / "lint-tickets.py", ".code/lint-tickets.py")
 for d in ("docs/adr", "docs/specs", "docs/tickets"):
     (root / d).mkdir(parents=True, exist_ok=True)
     keep = root / d / ".gitkeep"
@@ -42,7 +44,7 @@ for d in ("docs/adr", "docs/specs", "docs/tickets"):
         keep.touch(); added.append(f"{d}/.gitkeep")
 
 if mode == "new":
-    pkg = re.sub(r"\W+", "_", root.name.lower()).strip("_") or "app"
+    pkg = re.sub(r"[^a-z0-9]+", "_", (sys.argv[1] if len(sys.argv) > 1 else root.name).lower()).strip("_") or "app"
     sk = T / "skeleton" / "python"
     for f in sk.rglob("*"):
         if f.is_file():
