@@ -80,19 +80,101 @@ l3=$(pb ls "" | grep -o '[^ "]*\.log' | head -1); l4=$(pb ls "" | grep -o '[^ "]
 cmd=$(grep 'smoke.sh' "$P/.github/workflows/ci.yml" | sed "s/.*run: //; s#/tmp/smoke.txt#$T/smoke.txt#g")
 expect "CI command fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash -c '$cmd'"
 expect "pre-push fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash .githooks/pre-push"
-# settings template lint
-python3 - "$P/templates/settings.json" <<'PY' && ok "settings template lint" || bad "settings template lint"
+# settings template lint: rtk twins on every exclusion and Bash deny rule, no broad exclusions
+lint_settings() { python3 - "$1" <<'PY'
 import json, re, sys
 d = json.load(open(sys.argv[1])); e = 0
-for r in d["permissions"]["deny"]:
+ex = d["sandbox"]["excludedCommands"]; deny = d["permissions"]["deny"]
+OK_INNER = re.compile(r"^(rtk )?(python3 \"?\*/scripts/cw\"? |node \*/plugins/cache/openai-codex/codex/\*/scripts/codex-companion\.mjs)")
+for r in deny:
     inner = re.sub(r"^\w+\((.*)\)$", r"\1", r)
     if re.search(r"\*\w[^*]*\*", inner.replace(":*", "")) and not inner.startswith("Read"):
         print("deny wrapped glob:", r); e = 1
-for r in d["sandbox"]["excludedCommands"]:
-    if r.startswith("*") or len(r.split()) < 2 or re.fullmatch(r"\w+ \*", r):
+    if r.startswith("Bash(") and not r.startswith("Bash(rtk ") and "Bash(rtk " + r[5:] not in deny:
+        print("deny rule has no rtk twin:", r); e = 1
+for r in ex:
+    if r.startswith("*") or len(r.split()) < 2 or re.fullmatch(r"(rtk )?\w+ \*", r):
         print("excluded too broad:", r); e = 1
+    if "*" in r[:-1] and not OK_INNER.match(r):
+        print("excluded has inner *:", r); e = 1
+    if not r.startswith("rtk ") and "rtk " + r not in ex:
+        print("exclusion has no rtk twin:", r); e = 1
 sys.exit(e)
 PY
+}
+lint_settings "$P/templates/settings.json" && ok "settings template lint" || bad "settings template lint"
+python3 - "$P/templates/settings.json" "$T/broken-settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["sandbox"]["excludedCommands"].remove("rtk git push *"); json.dump(d, open(sys.argv[2], "w"))
+PY
+expect "settings lint fails on a missing rtk twin" 1 lint_settings "$T/broken-settings.json"
+python3 -c "
+import json; d = json.load(open('$P/templates/settings.json')); d['permissions']['deny'].remove('Bash(rtk gh pr merge:*)'); json.dump(d, open('$T/broken2.json', 'w'))"
+expect "settings lint fails on a missing rtk deny twin" 1 lint_settings "$T/broken2.json"
+python3 -c "
+import json; s = json.load(open('$P/templates/settings.json'))['sandbox']; assert s['enabled'] is True and s['allowUnsandboxedCommands'] is False" && ok "strict sandbox: allowUnsandboxedCommands false" || bad "strict sandbox key missing"
+# deny check runs in the MAIN checkout too, and sees through the rtk prefix
+pm() { printf '{"cwd":"%s","tool_input":{"command":%s}}' "$T" "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" | $H pre-bash; }
+expect "main checkout denies rtk gh pr merge" 2 pm 'rtk gh pr merge 1'
+expect "main checkout denies rtk git push origin main" 2 pm 'rtk git push origin main'
+expect "main checkout denies rtk proxy git push origin main" 2 pm 'rtk proxy git push origin main'
+expect "main checkout denies plain gh pr merge" 2 pm 'gh pr merge 1'
+expect "main checkout denies cd x && rtk gh pr merge" 2 pm 'cd x && rtk gh pr merge 1'
+expect "main checkout allows rtk git push origin ticket/001" 0 pm 'rtk git push origin ticket/001'
+expect "main checkout allows echo rtk gh pr merge" 0 pm 'echo rtk gh pr merge'
+expect "main checkout allows push then pr create --base main" 0 pm 'git push -u origin ticket/001 && gh pr create --base main'
+expect "main checkout allows the rtk form of push then --base main" 0 pm 'rtk git push -u origin ticket/001 && rtk gh pr create --base main'
+# the PR body file is the one path outside the worktree Claude may write
+SD="$T/.git/coding-workflow/state"; mkdir -p "$SD"
+expect "pre-edit allows the PR body file in the state dir" 0 sh -c "echo '$(j "$W" "$SD/001.pr.md")' | $H pre-edit"
+expect "pre-edit still blocks other state files" 2 sh -c "echo '$(j "$W" "$SD/001.json")' | $H pre-edit"
+expect "pre-edit blocks another ticket's PR body" 2 sh -c "echo '$(j "$W" "$SD/002.pr.md")' | $H pre-edit"
+# cw pr: stub git (push only) and stub gh (stateful), real git for the rest
+mkdir -p "$T/bin"; REAL_GIT=$(command -v git); : > "$T/git.log"; : > "$T/gh.log"; rm -f "$T/gh.created"
+printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "%s/git.log"; exit 0; fi\nexec %s "$@"\n' "$T" "$REAL_GIT" > "$T/bin/git"
+cat > "$T/bin/gh" <<GH
+#!/bin/sh
+echo "gh \$*" >> "$T/gh.log"
+case "\$1 \$2" in
+  "pr list") if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
+  "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
+esac
+GH
+chmod +x "$T/bin/git" "$T/bin/gh"
+printf '# 012: pr demo\nBlocked by: none\nBuilder: claude\nIssue: #12\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/012-pr.md"
+python3 "$P/scripts/lint-tickets.py" docs/tickets && ok "ticket lint accepts Issue line" || bad "ticket lint rejects Issue line"
+cwx() { (cd "$T" && PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" "$@" 2>&1); }
+expect "cw pr without a body file fails clearly" 1 cwx pr 012
+cwx pr 012 2>&1 | grep -q "012.pr.md" && ok "cw pr names the missing body file" || bad "cw pr missing-body message"
+printf '## Summary\nx\n' > "$SD/012.pr.md"
+o=$(cwx pr 012); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q 'https://example.test/pull/7' && ok "cw pr prints the PR URL" || bad "cw pr: rc=$rc $o"
+grep -q '^git push -u origin ticket/012$' "$T/git.log" && ok "cw pr pushes ticket/012 with upstream" || bad "push: $(cat "$T/git.log")"
+grep -q "^gh pr create --base main --head ticket/012 --title 012: pr demo --body-file $SD/012.pr.md$" "$T/gh.log" && ok "cw pr create args: base, head, title, body-file" || bad "pr create: $(cat "$T/gh.log")"
+[ "$(grep -c 'Closes #12' "$SD/012.pr.md")" = 1 ] && ok "cw pr appends Closes #12" || bad "Closes line: $(cat "$SD/012.pr.md")"
+o=$(cwx pr 012); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q 'https://example.test/pull/7' && [ "$(grep -c '^gh pr create' "$T/gh.log")" = 1 ] && ok "cw pr rerun prints the existing URL, creates nothing" || bad "cw pr rerun: rc=$rc $o"
+[ "$(grep -c 'Closes #12' "$SD/012.pr.md")" = 1 ] && ok "cw pr rerun does not duplicate Closes" || bad "Closes duplicated"
+python3 -c "
+import json; s = json.load(open('$SD/012.json')); assert s['pr'] == 7 and s['pr_url'] == 'https://example.test/pull/7', s" && ok "cw pr stores pr number and url" || bad "cw pr state"
+# cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
+for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
+printf '#!/bin/sh\necho "node $*" >> "%s/node.log"; echo "REVIEW OUT in $(pwd)"; exit ${NODE_RC:-0}\n' "$T" > "$T/bin/node"; chmod +x "$T/bin/node"
+: > "$T/node.log"; want=$(git -C "$W" merge-base main HEAD); comp="$T/home/.claude/plugins/cache/openai-codex/codex/1.0.10/scripts/codex-companion.mjs"
+o=$(cwx review 001); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q "^REVIEW OUT in $W$" && ok "cw review prints stdout verbatim, runs in the worktree" || bad "cw review: rc=$rc $o"
+grep -qx "node $comp review --wait --base $want" "$T/node.log" && ok "cw review: newest companion, --wait --base <merge-base>" || bad "review args: $(cat "$T/node.log")"
+: > "$T/node.log"; cwx review 001 --adversarial "auth flow" >/dev/null
+grep -qx "node $comp adversarial-review --wait --base $want auth flow" "$T/node.log" && ok "cw review --adversarial passes the focus" || bad "adversarial args: $(cat "$T/node.log")"
+(cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
+o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
+[ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
+# exclusions match the exact commands the build skill runs, quotes and rtk prefix included
+cp "$P/templates/settings.json" "$W/.claude/settings.json"
+for c in 'python3 "/p/code/0.2.0-rc1/scripts/cw" review 001' 'python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk git push -u origin ticket/001' 'rtk gh pr create --base main'; do
+  o=$(pb "$c" idX); [ -z "$o" ] && ok "not wrapped: $c" || bad "wrapped (hidden from sandbox exclusion): $c"
+done
+git -C "$W" checkout -q -- .claude   # the init commit tracks .claude/settings.json; restore it
 # trim hook: exit line always, 30-line threshold
 run_wrapped() { printf '{"cwd":"%s","tool_input":{"command":%s}}' "$W" "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" | $H pre-bash | python3 -c 'import json,sys;print(json.load(sys.stdin)["hookSpecificOutput"]["updatedInput"]["command"])' | bash; }
 o=$(run_wrapped "true"); echo "$o" | grep -q '^\[exit 0\]$' && ok "wrapped pass prints [exit 0]" || bad "no exit line on pass: $o"

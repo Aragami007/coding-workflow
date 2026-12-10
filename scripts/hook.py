@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Hook entry point: hook.py <event>. Reads Claude Code hook JSON on stdin.
-Exit 2 + stderr blocks. Only acts inside .worktrees/ticket-NNN worktrees."""
+Exit 2 + stderr blocks. Acts only inside .worktrees/ticket-NNN worktrees, except the read guard
+and the pre-bash deny rules, which apply in every repo."""
 import json, os, re, subprocess, sys, uuid
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -10,6 +11,8 @@ BIG = 50 * 1024
 LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock",
          "Cargo.lock", "Gemfile.lock", "bun.lockb", "composer.lock", "go.sum")
 DEPDIRS = ("node_modules", ".venv", "venv", "site-packages", "dist", "__pycache__")
+# merge and push-to-main, at any command start, with or without the rtk prefix (rtk proxy runs the raw command)
+DENY = re.compile(r"(^|[;&|(\n])\s*(rtk\s+(proxy\s+)?)?(gh pr merge|git push\b[^;&|\n]*\bmain\b)")
 
 
 def block(msg):
@@ -36,6 +39,9 @@ def main():
             pass
         return
 
+    if ev == "pre-bash" and DENY.search(ti.get("command", "")):  # every repo, on the original text
+        block("Denied: merging and pushing to main are yours to do.")
+
     if not t:
         return  # everything below is ticket-worktree only
     n, root, main_root = t
@@ -48,6 +54,9 @@ def main():
     elif ev == "pre-edit":
         p = Path(ti.get("file_path", "")).resolve()
         root_r = root.resolve()
+        sd = L.state_dir(cwd)
+        if sd and p == (sd / f"{n}.pr.md").resolve():
+            return  # the PR body: the one file outside the worktree that Claude writes; cw pr reads it
         if not p.is_relative_to(root_r):
             if p.is_relative_to(main_root.resolve()):
                 block(f"Edit refused: {p} is outside worktree {root}. Build only in ticket-{n}'s worktree.")
@@ -82,8 +91,6 @@ def main():
         L.update(cwd, n, check="pass", fails=0, first_fail="", last_activity=L.now())
     elif ev == "pre-bash":
         cmd = ti.get("command", "")
-        if re.search(r"(^|[;&|(\n])\s*(gh pr merge|git push\b.*\bmain\b)", cmd):  # any command start, on the original text
-            block("Denied: merging and pushing to main are yours to do.")
         if "#nolog" in cmd or len(cmd) > 4000 or excluded(root, cmd):
             return  # wrapping would hide the command from sandbox excludedCommands matching
         call = re.sub(r"\W", "", d.get("tool_use_id") or "") or uuid.uuid4().hex[:8]  # no shell metacharacters in the log name
@@ -114,7 +121,8 @@ def excluded(root, cmd):
         pats = json.loads((root / ".claude" / "settings.json").read_text())["sandbox"]["excludedCommands"]
     except Exception:
         return False
-    return any(fnmatch.fnmatch(cmd.strip(), p) for p in pats)
+    c = cmd.strip()
+    return any(fnmatch.fnmatch(x, p) for p in pats for x in (c, c.replace('"', "")))  # the skill quotes the script path
 
 
 def which(x):

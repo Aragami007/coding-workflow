@@ -130,3 +130,20 @@ def review_base(root, n):
     """Derived, never stored: the review base cannot move when a session restarts."""
     t = ticket_of(root)
     return sh(["git", "merge-base", base_branch(t[2] if t else root, n), "HEAD"], root)[1]
+
+
+def ticket_title(f):
+    return re.sub(r"^#\s*\d+:\s*", "", f.read_text().splitlines()[0])
+
+
+def issue_of(text):
+    m = re.search(r"^Issue:\s*#(\d+)\s*$", text, re.M)
+    return m.group(1) if m else None
+
+
+def gh_json(args, root, default):
+    rc, out = sh(["gh"] + args, root)
+    try:
+        return json.loads(out) if rc == 0 else default
+    except ValueError:
+        return default

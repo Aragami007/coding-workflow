@@ -15,11 +15,11 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
 4. **Checks.** `./check fast` after each edit (the hook does it). `./check full` must pass (the Stop hook enforces it). `phase=checks`.
 5. **Scope.** `git diff --name-only <base>` must sit inside `May edit` (plus the ticket file and `GLOSSARY.md`). Anything else goes back to the builder.
 6. **Review with the other vendor.** `phase=review`. The advisor's check before completion is not this review. Step 6 is done only when the review output comes from the vendor that did not build.
-   - Claude built: `/codex:review --base <base>`.
+   - Claude built: run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" review NNN` with a Bash timeout of 600000 ms. It calls the Codex companion outside the sandbox and prints the review verbatim. `/codex:review` cannot be called by a model (it is user-only), so never try it.
    - Codex built: spawn the `reviewer` agent with the ticket path and the diff.
    - Review cannot run (quota, sandbox, error): run `cw status set NNN phase=blocked-review`, print the error and stop. The user decides.
    - Same-vendor review is allowed only when the user's own `$ARGUMENTS` contain `--same-vendor-review`. Then use the `reviewer` agent and add "Review was same-vendor (user override)" to Merge Danger. Never add this flag yourself.
    Both reviews also flag names that conflict with `GLOSSARY.md` or its *Avoid* lists. Fix correctness and naming findings only (`phase=fixing`).
-7. **Commit and PR.** Commit with check evidence. Load the `pr` skill; the failing then passing test runs are Before and After. Sections: Summary, Evidence, Merge Danger. `gh pr create`. Never merge. `phase=pr`.
+7. **Commit and PR.** Commit with check evidence. Load the `pr` skill; the failing then passing test runs are Before and After. Sections: Summary, Evidence, Merge Danger. Write the body to `<state_dir>/NNN.pr.md` (the state dir is `<main checkout>/.git/coding-workflow/state/`; `cw status base` shows the checkout), then run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" pr NNN`. Never run `gh` or `git push` directly. Never merge. `phase=pr`.
 
 Reuse this worktree and branch for every later fix.

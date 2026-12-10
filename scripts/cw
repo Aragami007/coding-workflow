@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|pr|review|status|watch. Standard library only; safe to rerun."""
 import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -145,6 +145,51 @@ def watch(n=None, once=False):
         time.sleep(5); tick += 1
 
 
+def pr(n):
+    """Push ticket/NNN and open its PR from <state_dir>/NNN.pr.md. Runs outside the sandbox; safe to rerun."""
+    root = repo()
+    tf, body = L.ticket_file(root, n), L.state_dir(root) / f"{n}.pr.md"
+    if not tf:
+        sys.exit(f"cw: no ticket file for {n}")
+    if not body.exists():
+        sys.exit(f"cw: write the PR body to {body} first")
+    branch = f"ticket/{n}"
+    if subprocess.run(["git", "push", "-u", "origin", branch], cwd=root).returncode:
+        sys.exit(1)
+    old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
+    if old:
+        url, num = old[0].get("url", ""), old[0]["number"]
+    else:
+        issue = L.issue_of(tf.read_text())
+        if issue and f"Closes #{issue}" not in body.read_text():  # not appended twice after a failed create
+            body.write_text(body.read_text().rstrip("\n") + f"\n\nCloses #{issue}\n")
+        r = subprocess.run(["gh", "pr", "create", "--base", L.base_branch(root, n), "--head", branch,
+                            "--title", f"{n}: {L.ticket_title(tf)}", "--body-file", str(body)],
+                           cwd=root, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"cw: gh pr create failed: {(r.stderr or r.stdout).strip()}")
+        url = r.stdout.strip().splitlines()[-1]
+        num = int(url.rstrip("/").rsplit("/", 1)[-1]) if url.rstrip("/").rsplit("/", 1)[-1].isdigit() else None
+    print(url)
+    L.update(root, n, pr=num, pr_url=url)
+
+
+def review(n, focus=None):
+    """Cross-vendor review of ticket NNN through the Codex companion. Runs outside the sandbox."""
+    root = repo()
+    wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    if not wt.is_dir():
+        sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
+    found = (Path.home() / ".claude/plugins/cache/openai-codex/codex").glob("*/scripts/codex-companion.mjs")
+    ver = lambda p: tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.\-]", p.parent.parent.name))  # 1.0.10 > 1.0.9
+    comp = max(found, key=ver, default=None)
+    if not comp:
+        sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
+    base = L.review_base(wt, n)
+    args = ["review", "--wait", "--base", base] if focus is None else ["adversarial-review", "--wait", "--base", base] + ([focus] if focus else [])
+    sys.exit(subprocess.run(["node", str(comp)] + args, cwd=wt).returncode)
+
+
 def status(args):
     root = repo()
     if args[0] == "set":  # cw status set NNN phase=red ...
@@ -169,8 +214,10 @@ def main():
     if c == "start" and len(a) >= 2: start(a[1], [f for f in a[2:] if f == "--same-vendor-review"])
     elif c == "clean": clean("--closed" in a)
     elif c == "status" and len(a) > 1: status(a[1:])
+    elif c == "pr" and len(a) == 2: pr(a[1])
+    elif c == "review" and len(a) >= 2: review(a[1], a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
     elif c == "watch": watch(a[1] if len(a) > 1 else None)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | pr NNN | review NNN [--adversarial FOCUS] | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":
