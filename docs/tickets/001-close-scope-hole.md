@@ -1,6 +1,7 @@
 # 001: close scope hole
 Blocked by: none
 Builder: claude
+Issue: #7
 ## Data shape
 The Stop hook compares every changed file with the ticket's May edit, whatever tool made the change. Settings templates are linted for loose sandbox patterns.
 ## Delivers

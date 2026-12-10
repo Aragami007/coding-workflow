@@ -1,6 +1,7 @@
 # 004: plugin guardrails
 Blocked by: none
 Builder: claude
+Issue: #10
 ## Data shape
 The plugin repo runs its own checks in CI and before push, and has a short AGENTS.md.
 ## Delivers

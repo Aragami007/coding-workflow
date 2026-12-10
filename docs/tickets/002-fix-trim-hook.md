@@ -1,6 +1,7 @@
 # 002: fix trim hook
 Blocked by: none
 Builder: claude
+Issue: #8
 ## Data shape
 Wrapped Bash commands always print `[exit <rc>]`; output of 30 lines or fewer prints in full; longer output prints error lines, the tail and the log path.
 ## Delivers

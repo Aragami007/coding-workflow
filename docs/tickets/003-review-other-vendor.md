@@ -1,6 +1,7 @@
 # 003: review other vendor
 Blocked by: none
 Builder: claude
+Issue: #9
 ## Data shape
 /code:build stops when the other vendor's review cannot run. Only a user-typed `--same-vendor-review` allows same-vendor review, and it adds a Merge Danger line.
 ## Delivers
