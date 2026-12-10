@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# ./check fast [file...] | ./check full. Silent on pass, terse on fail, exit 2.
+mode=${1:-full}; shift
+fail() { echo "$1" | head -n 20 >&2; exit 2; }
+if [ "$mode" = fast ]; then
+  [ $# -gt 0 ] || set -- $(git diff --name-only HEAD 2>/dev/null)
+  files=$(printf '%s\n' "$@" | grep '\.py$' | while read -r f; do [ -f "$f" ] && echo "$f"; done)
+  [ -z "$files" ] && exit 0
+  out=$(python3 -m py_compile $files 2>&1) || fail "$out"
+  exit 0
+fi
+out=$(bash tests/smoke.sh 2>&1) || fail "$(echo "$out" | grep -E '^FAIL' || echo "$out" | tail -n 20)"
+out=$(python3 scripts/lint-references.py 2>&1) || fail "$out"
+out=$(python3 scripts/lint-tickets.py docs/tickets 2>&1) || fail "$out"
+exit 0

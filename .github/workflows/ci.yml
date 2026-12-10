@@ -1,14 +1,10 @@
 name: ci
-on: [push, pull_request]
+on: pull_request
 jobs:
-  checks:
+  version:
+    if: github.base_ref == 'main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
-      - run: git config --global user.email ci@example.com && git config --global user.name ci
-      - run: bash tests/smoke.sh > /tmp/smoke.txt || { cat /tmp/smoke.txt; exit 1; }
-      - run: python3 scripts/lint-references.py
-      - run: python3 scripts/lint-tickets.py docs/tickets
-      - run: bash scripts/check-version.sh origin/main
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+      - run: bash scripts/check-version.sh origin/${{ github.base_ref }}

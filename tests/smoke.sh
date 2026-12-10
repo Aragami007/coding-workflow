@@ -87,8 +87,8 @@ l1=$(pb ls idA | grep -o '[^ "]*\.log' | head -1); l2=$(pb ls idB | grep -o '[^ 
 l3=$(pb ls "" | grep -o '[^ "]*\.log' | head -1); l4=$(pb ls "" | grep -o '[^ "]*\.log' | head -1)
 [ -n "$l3" ] && [ "$l3" != "$l4" ] && ok "log path random when tool_use_id absent" || bad "fallback log paths: $l3 $l4"
 # CI and pre-push fail on a smoke crash
-cmd=$(grep 'smoke.sh' "$P/.github/workflows/ci.yml" | sed "s/.*run: //; s#/tmp/smoke.txt#$T/smoke.txt#g")
-expect "CI command fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash -c '$cmd'"
+grep -q 'run: ./check full' "$P/.github/workflows/check.yml" && ok "CI runs ./check full" || bad "check.yml does not run ./check full"
+expect "./check full fails when smoke.sh crashes" 2 sh -c "cd $P && SMOKE_CRASH=1 ./check full"
 expect "pre-push fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash .githooks/pre-push"
 # settings template lint: rtk twins on every exclusion and Bash deny rule, no broad exclusions
 lint_settings() { python3 - "$1" <<'PY'
