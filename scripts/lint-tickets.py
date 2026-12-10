@@ -20,6 +20,8 @@ for f in files:
     e = re.search(r"^Effort:\s*(\S*)", t, re.M)
     if e and e.group(1) not in EFFORTS:
         errs.append(f"Effort must be one of {'|'.join(EFFORTS)}, got '{e.group(1)}'")
+    if any(l.startswith("Issue:") for l in t.splitlines()) and len(re.findall(r"^Issue: #\d+$", t, re.M)) != 1:
+        errs.append("bad 'Issue:' line (want 'Issue: #<n>')")
     for s in SECTIONS:
         m = re.search(rf"^## {s}\s*$(.*?)(?=^## |\Z)", t, re.M | re.S)
         if not m:

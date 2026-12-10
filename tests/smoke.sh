@@ -265,5 +265,88 @@ expect "repo without ./check untouched" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H st
 expect "no check outside ticket worktree" 0 sh -c "printf '#!/bin/sh\nexit 2' > check; echo '{\"cwd\":\"$T\"}' | $H stop"
 expect "cw status line" 0 sh -c "echo '{\"cwd\":\"$W\"}' | python3 $P/scripts/cw status line"
 expect "cw watch once" 0 sh -c "cd $T && python3 $P/scripts/cw status show"
+# 009: GitHub issues per ticket, docs PR, cw next (stub gh keeps its state in $GH)
+GH=$T/ghs; mkdir -p "$GH" "$T/ghbin"
+cat > "$T/ghbin/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+D = os.environ["GHSTUB"]; a = sys.argv[1:]
+open(D + "/log", "a").write(" ".join(a) + "\n")
+def rd(n, d):
+    try: return json.load(open(f"{D}/{n}"))
+    except OSError: return d
+def wr(n, v): json.dump(v, open(f"{D}/{n}", "w"))
+def opt(k, all=False):
+    v = [a[i + 1] for i, x in enumerate(a) if x == k and i + 1 < len(a)]
+    return v if all else (v[0] if v else None)
+if a[:2] == ["label", "list"]: print(json.dumps([{"name": n} for n in rd("labels", [])]))
+elif a[:2] == ["label", "create"]: wr("labels", rd("labels", []) + [a[2]])
+elif a[:2] == ["issue", "create"]:
+    i = rd("issues", {}); n = len(i) + 1
+    i[str(n)] = {"title": opt("--title"), "body": sys.stdin.read(), "labels": opt("--label", True)}; wr("issues", i)
+    print(f"https://github.com/o/r/issues/{n}")
+elif a[:2] == ["issue", "view"]: print(json.dumps({"body": rd("issues", {})[a[2]]["body"]}))
+elif a[:2] == ["issue", "edit"]:
+    i = rd("issues", {}); i[a[2]]["body"] = sys.stdin.read(); wr("issues", i)
+elif a[:2] == ["pr", "list"]:
+    h, st = opt("--head"), opt("--state") or "open"
+    print(json.dumps([p for p in rd("prs", []) if (not h or p["headRefName"] == h)
+                      and (st == "all" or p["state"] == st.upper())][:int(opt("--limit") or 99)]))
+elif a[:2] == ["pr", "create"]:
+    p = rd("prs", []); n = 50 + len(p)
+    p.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "body": opt("--body")}); wr("prs", p)
+    print(f"https://github.com/o/r/pull/{n}")
+else: sys.exit(1)
+PY
+chmod +x "$T/ghbin/gh"
+mkr() { # dir: fixture repo with a bare remote; tickets 001 (Effort high) and 002 (no Effort, blocked by 001)
+  rm -rf "$1" "$1.git"; git init -q --bare "$1.git"; git init -q -b main "$1"; git -C "$1" config user.email t@t; git -C "$1" config user.name t
+  git -C "$1" remote add origin "$1.git"; mkdir -p "$1/docs/tickets"
+  printf '# 001: alpha\nBlocked by: none\nBuilder: claude\nEffort: high\n## Data shape\nx\n## Delivers\nx\n## May edit\n- a\n## Must not touch\nx\n## Check\nx\n' > "$1/docs/tickets/001-alpha.md"
+  printf '# 002: beta\nBlocked by: #001\nBuilder: codex\n## Data shape\nx\n## Delivers\nx\n## May edit\n- b\n## Must not touch\nx\n## Check\nx\n' > "$1/docs/tickets/002-beta.md"
+  git -C "$1" add -A; git -C "$1" commit -qm init; }
+cwx() { (cd "$R" && PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" "$@" 2>&1); }
+cnt() { grep -c "^$1" "$GH/log" 2>/dev/null; true; }
+ghj() { python3 -c "import json;d=json.load(open('$GH/$1'));print($2)"; }
+R=$T/r9; mkr "$R"
+o=$(cwx issues); [ "$(echo "$o" | wc -l)" = 2 ] && ok "cw issues prints one line per ticket" || bad "issues output: $o"
+[ "$(cnt 'issue create')" = 2 ] && ok "cw issues creates two issues" || bad "issue creates: $(cnt 'issue create')"
+[ "$(ghj issues "d['1']['title']")" = "001: alpha" ] && ok "issue title is 'NNN: title'" || bad "issue title: $(ghj issues "d['1']['title']")"
+[ "$(ghj issues "sorted(d['2']['labels'])")" = "['builder:codex', 'ticket']" ] && ok "issue labels: ticket and builder:<x>" || bad "labels: $(ghj issues "d['2']['labels']")"
+[ "$(ghj labels 'sorted(d)')" = "['builder:claude', 'builder:codex', 'ticket']" ] && ok "missing labels created once" || bad "labels: $(ghj labels 'd')"
+[ "$(ghj issues "d['1']['body'].splitlines()[0]")" = "Source of truth: docs/tickets/001-alpha.md on main. Edit the file, not this issue." ] && ok "issue body starts with source-of-truth line" || bad "issue body head"
+grep -A1 '^Effort:' "$R/docs/tickets/001-alpha.md" | grep -qx 'Issue: #1' && ok "Issue: line written under Effort:" || bad "no Issue line under Effort"
+grep -A1 '^Builder:' "$R/docs/tickets/002-beta.md" | grep -qx 'Issue: #2' && ok "Issue: line written under Builder: when no Effort" || bad "no Issue line under Builder"
+python3 "$P/scripts/lint-tickets.py" "$R/docs/tickets" && ok "lint accepts tickets with Issue lines" || bad "lint rejects Issue line"
+: > "$GH/log"; cwx issues >/dev/null
+[ "$(cnt 'issue create')" = 0 ] && [ "$(cnt 'issue edit')" = 0 ] && ok "cw issues second run changes nothing" || bad "second run not idempotent: $(cat "$GH/log")"
+sed -i 's/^x$/changed/' "$R/docs/tickets/001-alpha.md"; : > "$GH/log"; cwx issues >/dev/null
+[ "$(cnt 'issue create')" = 0 ] && [ "$(cnt 'issue edit')" = 1 ] && ok "changed ticket triggers one body update" || bad "edit count: $(cat "$GH/log")"
+git -C "$R" add -A; git -C "$R" commit -qm issues; git -C "$R" checkout -q -b tickets/x
+cwx pr --docs tickets/x >/dev/null; cwx pr --docs tickets/x >/dev/null
+[ "$(ghj prs 'len(d)')" = 1 ] && ok "cw pr --docs opens one PR, idempotent" || bad "docs PRs: $(ghj prs 'len(d)')"
+[ "$(ghj prs "d[0]['title']")" = "Spec and tickets: x" ] && ghj prs "d[0]['body']" | grep -q '#1' && ghj prs "d[0]['body']" | grep -q '#2' && ok "docs PR title and issue links" || bad "docs PR: $(ghj prs 'd[0]')"
+git -C "$R" ls-remote origin tickets/x | grep -q tickets/x && ok "cw pr --docs pushes the branch" || bad "branch not pushed"
+cwx pr --docs tickets/other | grep -qi 'branch' && ok "cw pr --docs refuses a branch that is not checked out" || bad "wrong branch accepted"
+nx() { cwx next; }
+R=$T/n9; mkr "$R"; git -C "$R" rm -rq docs/tickets; git -C "$R" commit -qm none; echo '[]' > "$GH/prs"
+o=$(nx); echo "$o" | grep -q '/code:grill-with-docs' && echo "$o" | grep -q '/code:to-spec' && ok "next: no spec" || bad "next no spec: $o"
+mkdir -p "$R/docs/specs"; echo s > "$R/docs/specs/f.md"
+o=$(nx); echo "$o" | grep -q '/code:tickets' && ok "next: spec without tickets" || bad "next spec only: $o"
+git -C "$R" checkout -q HEAD~1 -- docs/tickets; git -C "$R" reset -q
+echo '[{"number":5,"state":"OPEN","headRefName":"tickets/f"}]' > "$GH/prs"
+o=$(nx); echo "$o" | grep -qi 'merge the spec and tickets PR' && ok "next: docs PR open" || bad "next docs PR: $o"
+echo '[{"number":5,"state":"MERGED","headRefName":"tickets/f"}]' > "$GH/prs"
+o=$(nx); echo "$o" | grep -q 'cw start 001' && ! echo "$o" | grep -q 'cw start 002' && ok "next: unblocked ticket without worktree" || bad "next start: $o"
+echo '[{"number":7,"state":"OPEN","headRefName":"ticket/001"}]' > "$GH/prs"; mkdir -p "$R/.worktrees/ticket-001"
+o=$(nx); echo "$o" | grep -q 'review and merge PR #7' && ok "next: ticket PR open" || bad "next review: $o"
+echo '[{"number":7,"state":"MERGED","headRefName":"ticket/001"},{"number":8,"state":"MERGED","headRefName":"ticket/002"}]' > "$GH/prs"; mkdir -p "$R/.worktrees/ticket-002"
+o=$(nx); echo "$o" | grep -q 'cw clean' && ok "next: merged tickets with worktrees" || bad "next clean: $o"
+rm -r "$R/.worktrees"
+o=$(nx); echo "$o" | grep -q '/code:retro' && ok "next: everything merged" || bad "next retro: $o"
+o=$(cwx status show | tail -1); echo "$o" | grep -q '/code:retro' && ok "watch ends with the next step" || bad "watch last line: $o"
+mkdir -p "$T/l9"; cp "$R/docs/tickets/001-alpha.md" "$T/l9/"
+sed -i 's/^Effort: high$/Effort: high\nIssue: #4/' "$T/l9/001-alpha.md"; python3 "$P/scripts/lint-tickets.py" "$T/l9" >/dev/null && ok "lint accepts Issue: #4" || bad "lint rejects Issue: #4"
+sed -i 's/^Issue: #4$/Issue: 4x/' "$T/l9/001-alpha.md"; python3 "$P/scripts/lint-tickets.py" "$T/l9" >/dev/null && bad "lint accepts Issue: 4x" || ok "lint rejects Issue: 4x"
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
 exit $fails

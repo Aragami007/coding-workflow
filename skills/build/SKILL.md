@@ -23,3 +23,5 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
 7. **Commit and PR.** Commit with check evidence. Load the `pr` skill; the failing then passing test runs are Before and After. Sections: Summary, Evidence, Merge Danger. Write the body to `<state_dir>/NNN.pr.md` (the state dir is `<main checkout>/.git/coding-workflow/state/`; `cw status base` shows the checkout), then run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" pr NNN`. Never run `gh` or `git push` directly. Never merge. `phase=pr`.
 
 Reuse this worktree and branch for every later fix.
+
+Next: review and merge the PR, then `cw next`.

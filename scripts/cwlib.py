@@ -151,6 +151,11 @@ def transcripts_of(s):
 
 def advisor_total(s):
     return sum(advisor_calls(p) for p in transcripts_of(s))
+    return sh(["git", "merge-base", base_branch(t[2] if t else root, n), "HEAD"], root)[1]
+
+
+def tickets(root):
+    return sorted((Path(root) / "docs" / "tickets").glob("[0-9]*-*.md"))
 
 
 def ticket_title(f):
@@ -162,9 +167,92 @@ def issue_of(text):
     return m.group(1) if m else None
 
 
+def issue_body(f):
+    """File text without the Issue: line, so writing the line back never looks like a change."""
+    text = re.sub(r"^Issue:.*\n", "", f.read_text(), flags=re.M)
+    return f"Source of truth: docs/tickets/{f.name} on main. Edit the file, not this issue.\n\n{text}"
+
+
 def gh_json(args, root, default):
     rc, out = sh(["gh"] + args, root)
     try:
         return json.loads(out) if rc == 0 else default
     except ValueError:
         return default
+
+
+def run_in(args, cwd, stdin):
+    r = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def sync_issues(root):
+    """Create or update one GitHub issue per ticket file. Returns one line per ticket."""
+    have = {x["name"] for x in gh_json(["label", "list", "--json", "name", "--limit", "200"], root, [])}
+    lines = []
+    for f in tickets(root):
+        n, text = f.name.split("-", 1)[0], f.read_text()
+        builder = (re.search(r"^Builder:\s*(\w+)", text, re.M) or [None, "claude"])[1]
+        labels = ["ticket", f"builder:{builder}"]
+        for lab in labels:
+            if lab not in have:
+                sh(["gh", "label", "create", lab], root)
+                have.add(lab)
+        body, num = issue_body(f), issue_of(text)
+        if num is None:
+            rc, out = run_in(["gh", "issue", "create", "--title", f"{n}: {ticket_title(f)}", "--body-file", "-",
+                              "--label", labels[0], "--label", labels[1]], root, body)
+            num = out.rstrip("/").rsplit("/", 1)[-1] if rc == 0 else None
+            if not num or not num.isdigit():
+                lines.append(f"{n}: issue create failed")
+                continue
+            out_lines = text.splitlines(keepends=True)
+            at = next((i for i, ln in enumerate(out_lines) if ln.startswith("Effort:")),
+                      next((i for i, ln in enumerate(out_lines) if ln.startswith("Builder:")), 0))
+            out_lines.insert(at + 1, f"Issue: #{num}\n")
+            f.write_text("".join(out_lines))
+            lines.append(f"{n}: created #{num}")
+        else:
+            cur = gh_json(["issue", "view", num, "--json", "body"], root, {}).get("body")
+            if cur is None:
+                lines.append(f"{n}: #{num} unreadable")
+            elif cur.strip() != body.strip():
+                run_in(["gh", "issue", "edit", num, "--body-file", "-"], root, body)
+                lines.append(f"{n}: updated #{num}")
+            else:
+                lines.append(f"{n}: ok #{num}")
+    return lines
+
+
+def next_step(root):
+    """The single next step, from files and gh. Order is fixed; first match wins."""
+    root = Path(root)
+    if not list((root / "docs" / "specs").glob("*.md")):
+        return "Next: `/code:grill-with-docs`, then `/code:to-spec`."
+    ts = tickets(root)
+    if not ts:
+        return "Next: `/code:tickets` in a new session."
+    docs = [p for p in gh_json(["pr", "list", "--state", "open", "--json", "number,headRefName"], root, [])
+            if p.get("headRefName", "").startswith("tickets/")]
+    if docs:
+        return f"Next: merge the spec and tickets PR #{docs[0]['number']}."
+    prs = {f.name.split("-", 1)[0]: pr_of(root, f.name.split("-", 1)[0]) for f in ts}
+    wt = lambda n: (root / ".worktrees" / f"ticket-{n}").exists()
+    merged = lambda n: bool(prs.get(n)) and prs[n]["state"] == "MERGED"
+    start = []
+    for f in ts:
+        n = f.name.split("-", 1)[0]
+        m = re.search(r"^Blocked by:\s*(.*)$", f.read_text(), re.M)
+        blockers = re.findall(r"\d+", m.group(1)) if m else []
+        if not prs[n] and not wt(n) and all(merged(b.zfill(3)) for b in blockers):
+            start.append(f"`cw start {n}`")
+    if start:
+        return "Next: " + ", ".join(start) + "."
+    open_prs = [p["number"] for p in prs.values() if p and p["state"] == "OPEN"]
+    if open_prs:
+        return "Next: " + "; ".join(f"review and merge PR #{n}" for n in open_prs) + ", then `cw next`."
+    if any(merged(n) and wt(n) for n in prs):
+        return "Next: `cw clean`."
+    if all(merged(n) for n in prs):
+        return "Next: `/code:retro`."
+    return "Next: tickets are in progress; watch them with `cw watch`."

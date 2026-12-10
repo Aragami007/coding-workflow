@@ -6,6 +6,8 @@ argument-hint: "<spec path>"
 ---
 Split the spec (`$ARGUMENTS`, or the newest file in `docs/specs/`) into vertical-slice tickets. Do not interview. Read `GLOSSARY.md` and the ADRs first.
 
+Work on branch `tickets/<feature>` (`git switch -c tickets/<feature>`). Never push to main.
+
 Write `docs/tickets/NNN-<slug>.md` (NNN continues the highest existing number, three digits) from `${CLAUDE_PLUGIN_ROOT}/templates/ticket.md`:
 
 ```markdown
@@ -28,4 +30,10 @@ Rules:
 - `Effort: high` when the ticket shapes an interface or touches more than one module; otherwise `medium`. `cw start` launches Sonnet at this effort, with an Opus advisor on Claude-built tickets.
 - Each ticket is one reviewable PR. Order by dependency; set `Blocked by` honestly.
 
-Finish with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint-tickets.py docs/tickets` and fix what it reports.
+Finish:
+1. `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint-tickets.py docs/tickets`; fix what it reports.
+2. `${CLAUDE_PLUGIN_ROOT}/scripts/cw issues`. It opens one GitHub issue per ticket and writes `Issue: #<n>` under `Effort:`. Do not write that line yourself.
+3. Commit the spec and tickets.
+4. `${CLAUDE_PLUGIN_ROOT}/scripts/cw pr --docs tickets/<feature>`.
+
+Next: merge the spec and tickets PR, then `cw next`.
