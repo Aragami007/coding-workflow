@@ -23,7 +23,7 @@ def pr_of(root, n):
         return None
 
 
-def start(n):
+def start(n, flags=()):
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     tf = L.ticket_file(root, n)
@@ -54,7 +54,7 @@ def start(n):
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", phase="queued")
     os.chdir(wt)
-    os.execvp("claude", ["claude", f"/code:build {n}"])
+    os.execvp("claude", ["claude", " ".join([f"/code:build {n}", *flags])])
 
 
 def clean(closed):
@@ -144,7 +144,7 @@ def status(args):
 def main():
     a = sys.argv[1:] or ["watch"]
     c = a[0]
-    if c == "start" and len(a) == 2: start(a[1])
+    if c == "start" and len(a) >= 2: start(a[1], [f for f in a[2:] if f == "--same-vendor-review"])
     elif c == "clean": clean("--closed" in a)
     elif c == "status" and len(a) > 1: status(a[1:])
     elif c == "watch": watch(a[1] if len(a) > 1 else None)

@@ -74,6 +74,11 @@ o=$(run_wrapped "true"); echo "$o" | grep -q '^\[exit 0\]$' && ok "wrapped pass 
 o=$(run_wrapped "echo boom; exit 3"); [ $? = 0 ]; echo "$o" | grep -q '^\[exit 3\]$' && echo "$o" | grep -q boom && ok "wrapped fail prints output and [exit 3]" || bad "fail output: $o"
 o=$(run_wrapped "seq 1 30"); [ "$(echo "$o" | grep -c '^[0-9]')" = 30 ] && ok "30 lines printed in full" || bad "30-line output trimmed"
 o=$(run_wrapped "seq 1 31"); echo "$o" | grep -q 'full log:' && ok "31 lines trimmed with log path" || bad "31-line output not trimmed"
+# cw start forwards only the override flag
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho "ARGS: $*"\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
+git -C "$T" worktree add -q -b ticket/002 .worktrees/ticket-002 main 2>/dev/null
+o=$(cd "$T" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 002 --same-vendor-review --evil 2>&1 | tail -1); [ "$o" = "ARGS: /code:build 002 --same-vendor-review" ] && ok "cw start forwards override flag only" || bad "cw start args: $o"
+o=$(cd "$T" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 002 2>&1 | tail -1); [ "$o" = "ARGS: /code:build 002" ] && ok "cw start default has no override" || bad "cw start default: $o"
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
