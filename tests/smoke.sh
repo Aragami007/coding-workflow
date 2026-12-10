@@ -365,4 +365,17 @@ b=$(python3 -c "import sys;sys.path.insert(0,'$P/scripts');from cwlib import EFF
 b1=$(cd "$T/pk" && find . -path ./.git -prune -o -type f -print | sort | md5sum); (cd "$T/pk" && python3 "$P/scripts/setup.py" textstats >/dev/null)
 [ "$b1" = "$(cd "$T/pk" && find . -path ./.git -prune -o -type f -print | sort | md5sum)" ] && ok "setup rerun with package is a no-op" || bad "setup rerun with package changed files"
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
+# skills must call cw pr/review/issues the sandbox-excluded way: python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" <sub>
+lint_cw() { # stdin: skill lines; prints offenders
+  grep -oE '(python3 "\$\{CLAUDE_PLUGIN_ROOT\}/scripts/cw"|(^|[^A-Za-z_-])cw["'"'"']?)[[:space:]]+(pr|review|issues)\b' | grep -v '^python3' || true
+}
+bad_line='2. `${CLAUDE_PLUGIN_ROOT}/scripts/cw issues`.'
+good_line='2. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" issues`.'
+[ -n "$(printf '%s\n' "$bad_line" | lint_cw)" ] && ok "cw lint flags the bare form" || bad "cw lint missed the bare form"
+[ -z "$(printf '%s\n' "$good_line" | lint_cw)" ] && ok "cw lint passes the python3 form" || bad "cw lint flagged the python3 form"
+mixed_line='1. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" pr` or `cw pr`'
+tab_line=$(printf "x 'cw'\tissues")
+[ -n "$(printf '%s\n' "$mixed_line" | lint_cw)" ] && ok "cw lint flags a bare call beside a good one" || bad "cw lint missed a mixed line"
+[ -n "$(printf '%s\n' "$tab_line" | lint_cw)" ] && ok "cw lint flags a quoted or tab-separated call" || bad "cw lint missed a quoted or tab call"
+off=$(cat "$P"/skills/*/SKILL.md | lint_cw); [ -z "$off" ] && ok "skills call cw the sandbox-excluded way" || bad "skills use a bare cw call: $off"
 exit $fails
