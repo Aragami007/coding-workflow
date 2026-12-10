@@ -42,7 +42,6 @@ def main():
 
     if ev == "session-start":
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
-                 start_commit=L.load(cwd, n).get("start_commit") or base_or_none(root, n),  # cache; never overwritten
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
                  worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"))
     elif ev == "pre-edit":
@@ -99,13 +98,6 @@ def main():
                    f"echo \"[exit $rc]\"; exit $rc")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
               "permissionDecision": "allow", "updatedInput": {**ti, "command": wrapped}}}))
-
-
-def base_or_none(root, n):
-    try:
-        return L.review_base(root, n)
-    except L.NoBase:
-        return None
 
 
 def scope_violations(root, n):

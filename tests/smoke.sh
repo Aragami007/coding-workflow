@@ -61,10 +61,8 @@ git -C "$W" checkout -q -- .; rm -f "$W/src/ok.py" "$W/README.md"
 st() { python3 -c "import json,subprocess;d=subprocess.check_output(['git','-C','$T','rev-parse','--path-format=absolute','--git-common-dir'],text=True).strip();print(json.load(open(d+'/coding-workflow/state/$1.json')).get('$2',''))"; }
 base0=$(git -C "$W" merge-base main HEAD)
 echo "{\"cwd\":\"$W\"}" | $H session-start
-[ "$(st 001 start_commit)" = "$base0" ] && ok "session-start stores the derived base" || bad "start_commit is not the merge-base: $(st 001 start_commit)"
 echo "X = 2" > "$W/src/new.py"; git -C "$W" add -A; git -C "$W" commit -qm work
 echo "{\"cwd\":\"$W\"}" | $H session-start
-[ "$(st 001 start_commit)" = "$base0" ] && ok "restart keeps the review base" || bad "restart moved start_commit to $(st 001 start_commit)"
 [ "$(cd "$T" && python3 "$P/scripts/cw" status base 001)" = "$base0" ] && ok "cw status base prints the derived base" || bad "cw status base"
 git -C "$T" branch -m main mainx   # base branch missing: merge-base fails
 expect "stop fails closed when the review base is missing" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
