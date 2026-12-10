@@ -33,6 +33,10 @@ head -c 60000 /dev/zero | tr '\0' a > big.txt
 expect "big whole read refused" 2 sh -c "echo '$(j "$T" "$T/big.txt")' | $H read-guard"
 expect "normal read ok" 0 sh -c "echo '$(j "$T" "$T/check")' | $H read-guard"
 printf '{"cwd":"%s","tool_input":{"command":"gh pr merge 1"}}' "$W" | $H pre-bash 2>/dev/null; [ $? = 2 ] && ok "gh pr merge denied" || bad "gh pr merge"
+mkdir -p "$W/.claude"; echo '{"sandbox":{"excludedCommands":["git push *"]}}' > "$W/.claude/settings.json"
+o=$(printf '{"cwd":"%s","tool_input":{"command":"git push origin x"}}' "$W" | $H pre-bash); [ -z "$o" ] && ok "excluded command not wrapped" || bad "excluded command wrapped"
+o=$(printf '{"cwd":"%s","tool_input":{"command":"ls"}}' "$W" | $H pre-bash); [ -n "$o" ] && ok "other commands wrapped" || bad "ls not wrapped"
+rm -r "$W/.claude"
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"

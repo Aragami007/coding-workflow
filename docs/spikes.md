@@ -22,3 +22,7 @@ The implementation makes these assumptions; each is the first thing to check if 
 - Not run: Codex as builder, `gh pr create`, `cw clean`, `cw watch` live.
 
 - 0.1.2 adds a sandbox allowlist (`~/.codex`, `~/.cache/uv`, OpenAI/GitHub/PyPI domains; `git push` and `gh` run outside the sandbox). A headless probe in the toy worktree could write both dirs and reach chatgpt.com (HTTP 200). Still unproven: an actual `/codex:review` run and a real `git push`.
+
+- 0.1.3: `/codex:review --base <start>` ran headless in the toy worktree and returned findings (cross-vendor review works). It needs `node *codex-companion.mjs*` in `excludedCommands`: the plugin writes job state under `~/.claude/plugins/data`, which `allowWrite` could not open. The Bash trim hook now skips commands matching `excludedCommands`, because its `( cmd )` wrapper hid them from the matcher.
+- Codex's review also caught two template problems (broad `gh *` exclusion, `git push*main*` deny glob matching `maintenance`), both fixed in 0.1.3, and a toy-code bug (`"hello—world"` -> `helloworld`).
+- Still unproven: a real `git push`, `gh pr create`, Codex as builder.

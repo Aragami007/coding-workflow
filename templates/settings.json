@@ -5,14 +5,15 @@
       "Read(./secrets/**)",
       "Bash(gh pr merge:*)",
       "Bash(git push origin main:*)",
-      "Bash(git push*main*)"
+      "Bash(git push * main)",
+      "Bash(git push * main *)",
+      "Bash(git push * HEAD:main*)"
     ]
   },
   "sandbox": {
     "enabled": true,
     "filesystem": {
       "allowWrite": [
-        "~/.codex",
         "~/.cache/uv"
       ]
     },
@@ -30,7 +31,8 @@
     },
     "excludedCommands": [
       "git push *",
-      "gh *"
+      "gh pr create *",
+      "node *codex-companion.mjs*"
     ]
   }
 }

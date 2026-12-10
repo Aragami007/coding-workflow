@@ -79,14 +79,23 @@ def main():
         cmd = ti.get("command", "")
         if re.match(r"\s*(gh pr merge|git push\b.*\bmain\b)", cmd):
             block("Denied: merging and pushing to main are yours to do.")
-        if "#nolog" in cmd or len(cmd) > 4000:
-            return
+        if "#nolog" in cmd or len(cmd) > 4000 or excluded(root, cmd):
+            return  # wrapping would hide the command from sandbox excludedCommands matching
         log = Path(L.state_dir(cwd)) / f"{n}.cmd.log"
         wrapped = (f"( {cmd}\n) > {log} 2>&1; rc=$?; "
                    f"grep -inE 'error|fail|traceback|assert' {log} | head -20; tail -n 15 {log}; "
                    f"echo \"[full log: {log}]\"; exit $rc")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
               "permissionDecision": "allow", "updatedInput": {**ti, "command": wrapped}}}))
+
+
+def excluded(root, cmd):
+    import fnmatch
+    try:
+        pats = json.loads((root / ".claude" / "settings.json").read_text())["sandbox"]["excludedCommands"]
+    except Exception:
+        return False
+    return any(fnmatch.fnmatch(cmd.strip(), p) for p in pats)
 
 
 def which(x):
