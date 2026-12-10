@@ -86,9 +86,10 @@ def main():
         if "#nolog" in cmd or len(cmd) > 4000 or excluded(root, cmd):
             return  # wrapping would hide the command from sandbox excludedCommands matching
         log = Path(L.state_dir(cwd)) / f"{n}.cmd.log"
-        wrapped = (f"( {cmd}\n) > {log} 2>&1; rc=$?; "
-                   f"grep -inE 'error|fail|traceback|assert' {log} | head -20; tail -n 15 {log}; "
-                   f"echo \"[full log: {log}]\"; exit $rc")
+        wrapped = (f"( {cmd}\n) > {log} 2>&1; rc=$?; n=$(wc -l < {log}); "
+                   f"if [ \"$n\" -le 30 ]; then cat {log}; "
+                   f"else grep -inE 'error|fail|traceback|assert' {log} | head -20; tail -n 15 {log}; echo \"[full log: {log}]\"; fi; "
+                   f"echo \"[exit $rc]\"; exit $rc")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
               "permissionDecision": "allow", "updatedInput": {**ti, "command": wrapped}}}))
 
