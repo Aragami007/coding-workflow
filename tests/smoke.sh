@@ -37,6 +37,37 @@ mkdir -p "$W/.claude"; echo '{"sandbox":{"excludedCommands":["git push *"]}}' > 
 o=$(printf '{"cwd":"%s","tool_input":{"command":"git push origin x"}}' "$W" | $H pre-bash); [ -z "$o" ] && ok "excluded command not wrapped" || bad "excluded command wrapped"
 o=$(printf '{"cwd":"%s","tool_input":{"command":"ls"}}' "$W" | $H pre-bash); [ -n "$o" ] && ok "other commands wrapped" || bad "ls not wrapped"
 rm -r "$W/.claude"
+# scope backstop at stop
+git -C "$W" checkout -q -- .
+S=$(git -C "$W" rev-parse HEAD)
+(cd "$W" && python3 - "$P/scripts" "$S" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L
+L.update(".", "001", start_commit=sys.argv[2])
+PY
+)
+mkdir -p "$W/src"; echo "X = 1" > "$W/src/ok.py"
+expect "stop ok with only May edit files" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+echo y > "$W/stray.txt"
+expect "stop blocks new file outside May edit (made via Bash)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+rm "$W/stray.txt"; : > "$W/.zshrc"
+expect "stop ignores empty sandbox dotfile" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+rm "$W/.zshrc"; echo z >> "$W/README.md"
+expect "stop blocks edited tracked file outside May edit" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+git -C "$W" checkout -q -- .; rm -f "$W/src/ok.py"
+(cd "$W" && python3 -c "import sys; sys.path.insert(0, '$P/scripts'); import cwlib as L; L.update('.', '001', start_commit='')")
+# settings template lint
+python3 - "$P/templates/settings.json" <<'PY' && ok "settings template lint" || bad "settings template lint"
+import json, re, sys
+d = json.load(open(sys.argv[1])); e = 0
+for r in d["permissions"]["deny"]:
+    inner = re.sub(r"^\w+\((.*)\)$", r"\1", r)
+    if re.search(r"\*\w[^*]*\*", inner.replace(":*", "")) and not inner.startswith("Read"):
+        print("deny wrapped glob:", r); e = 1
+for r in d["sandbox"]["excludedCommands"]:
+    if r.startswith("*") or len(r.split()) < 2 or re.fullmatch(r"\w+ \*", r):
+        print("excluded too broad:", r); e = 1
+sys.exit(e)
+PY
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"

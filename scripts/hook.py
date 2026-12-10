@@ -64,6 +64,10 @@ def main():
         L.update(cwd, n, last_activity=L.now(), files=files)
         run_check(root, "fast", p)
     elif ev == "stop":
+        out = scope_violations(root, n, L.load(cwd, n).get("start_commit"))
+        if out:
+            L.update(cwd, n, outside=out, check="fail", first_fail="scope")
+            block(f"Scope guard: {len(out)} changed file(s) outside ticket {n}'s 'May edit': " + ", ".join(out[:5]))
         r = run_check(root, "full", None, capture=True)
         s = L.load(cwd, n)
         if r and r.returncode:
@@ -87,6 +91,18 @@ def main():
                    f"echo \"[full log: {log}]\"; exit $rc")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
               "permissionDecision": "allow", "updatedInput": {**ti, "command": wrapped}}}))
+
+
+def scope_violations(root, n, start):
+    """Backstop for the pre-edit guard: sees changes made by Bash or Codex too."""
+    pats = L.may_edit(root, n)
+    if not pats or not start:
+        return []
+    tracked = L.sh(["git", "diff", "--name-only", start], root)[1].splitlines()
+    new = L.sh(["git", "ls-files", "--others", "--exclude-standard"], root)[1].splitlines()
+    # shortcut: sandbox leaves empty dotfiles (.zshrc, .mcp.json) in the worktree; ignore empty untracked dotfiles
+    new = [f for f in new if not (Path(f).name.startswith(".") and (root / f).is_file() and (root / f).stat().st_size == 0)]
+    return sorted({f for f in tracked + new if not L.allowed(f, pats, n, root)})
 
 
 def excluded(root, cmd):

@@ -59,9 +59,14 @@ else:
         put(T / "check.python", "check", 0o755)
         print("NOTE: ./check is the Python template. Edit it to the tools this repo already uses.")
 
+if mode == "new" and shutil.which("uv") and not (root / "uv.lock").exists():
+    if subprocess.run(["uv", "lock", "-q"], cwd=root).returncode == 0:  # lock now, so the first ticket never creates it
+        added.append("uv.lock")
+
 gi = root / ".gitignore"
 txt = gi.read_text() if gi.exists() else ""
-add = [l for l in (".worktrees/", ".env") if l not in txt.split()]
+wanted = [".worktrees/", ".env"] + ((T / "skeleton/python/gitignore").read_text().split() if mode == "new" else [])
+add = [l for l in dict.fromkeys(wanted) if l not in txt.split()]
 if add:
     gi.write_text(txt + ("\n" if txt and not txt.endswith("\n") else "") + "\n".join(add) + "\n")
     added.append(".gitignore (+" + ",".join(add) + ")")
