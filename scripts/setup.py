@@ -71,9 +71,19 @@ sp = root / ".claude" / "settings.json"
 new = json.loads((T / "settings.json").read_text())
 cur = json.loads(sp.read_text()) if sp.exists() else {}
 deny = cur.setdefault("permissions", {}).setdefault("deny", [])
-before = (list(deny), cur.get("sandbox"))
+before = (list(deny), json.loads(json.dumps(cur.get("sandbox"))))
 deny += [d for d in new["permissions"]["deny"] if d not in deny]
-cur.setdefault("sandbox", new["sandbox"])
+def merge(dst, src):  # add missing keys and list items; never remove or overwrite
+    for k, v in src.items():
+        if isinstance(v, dict):
+            merge(dst.setdefault(k, {}), v)
+        elif isinstance(v, list):
+            dst.setdefault(k, []).extend(x for x in v if x not in dst[k])
+        else:
+            dst.setdefault(k, v)
+
+
+merge(cur.setdefault("sandbox", {}), new["sandbox"])
 if (deny, cur.get("sandbox")) != before:
     sp.parent.mkdir(exist_ok=True)
     sp.write_text(json.dumps(cur, indent=2) + "\n")

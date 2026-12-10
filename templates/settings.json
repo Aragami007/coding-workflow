@@ -9,6 +9,28 @@
     ]
   },
   "sandbox": {
-    "enabled": true
+    "enabled": true,
+    "filesystem": {
+      "allowWrite": [
+        "~/.codex",
+        "~/.cache/uv"
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "chatgpt.com",
+        "*.chatgpt.com",
+        "openai.com",
+        "*.openai.com",
+        "pypi.org",
+        "files.pythonhosted.org"
+      ]
+    },
+    "excludedCommands": [
+      "git push *",
+      "gh *"
+    ]
   }
 }
