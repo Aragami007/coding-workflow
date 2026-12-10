@@ -10,6 +10,7 @@ if [ "$mode" = fast ]; then
   [ -n "$tests" ] && { out=$(uv run pytest -q $tests 2>&1) || fail "$out"; }
   exit 0
 fi
+if [ -d docs/tickets ]; then out=$(python3 .code/lint-tickets.py docs/tickets 2>&1) || fail "$out"; fi
 out=$(uv run ruff check . 2>&1) || fail "$out"
 out=$(uv run basedpyright 2>&1) || fail "$out"
 out=$(uv run pytest -q 2>&1) || fail "$out"

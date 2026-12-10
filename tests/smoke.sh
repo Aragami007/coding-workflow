@@ -348,5 +348,21 @@ o=$(cwx status show | tail -1); echo "$o" | grep -q '/code:retro' && ok "watch e
 mkdir -p "$T/l9"; cp "$R/docs/tickets/001-alpha.md" "$T/l9/"
 sed -i 's/^Effort: high$/Effort: high\nIssue: #4/' "$T/l9/001-alpha.md"; python3 "$P/scripts/lint-tickets.py" "$T/l9" >/dev/null && ok "lint accepts Issue: #4" || bad "lint rejects Issue: #4"
 sed -i 's/^Issue: #4$/Issue: 4x/' "$T/l9/001-alpha.md"; python3 "$P/scripts/lint-tickets.py" "$T/l9" >/dev/null && bad "lint accepts Issue: 4x" || ok "lint rejects Issue: 4x"
+# 010: package name, CI, standalone ticket lint
+fx() { d="$T/$1"; mkdir -p "$d"; (cd "$d" && git init -q -b main . && python3 "$P/scripts/setup.py" "${@:2}" >/dev/null); }
+fx pk textstats
+[ -d "$T/pk/src/textstats" ] && [ -d "$T/pk/tests/textstats" ] && grep -q '^name = "textstats"' "$T/pk/pyproject.toml" && ok "setup uses the package argument" || bad "setup package argument"
+fx cw-dogfood-2
+[ -d "$T/cw-dogfood-2/src/cw_dogfood_2" ] && grep -q '^name = "cw_dogfood_2"' "$T/cw-dogfood-2/pyproject.toml" && ok "setup defaults package to the folder name" || bad "setup default package"
+[ -f "$T/pk/.github/workflows/check.yml" ] && grep -q 'pull_request' "$T/pk/.github/workflows/check.yml" && grep -q 'astral-sh/setup-uv' "$T/pk/.github/workflows/check.yml" && grep -q './check full' "$T/pk/.github/workflows/check.yml" && ok "setup adds the CI workflow" || bad "setup CI workflow"
+[ -f "$T/pk/.code/lint-tickets.py" ] && ok "setup adds .code/lint-tickets.py" || bad "setup .code/lint-tickets.py"
+mkdir -p "$T/pk/docs/tickets"; sed 's/^Builder: claude$/Builder: claude\nEffort: hgih/' docs/tickets/001-demo.md > "$T/pk/docs/tickets/001-demo.md"
+o=$(cd "$T/pk" && ./check full 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$o" | grep -q hgih && ok "./check full fails on a bad Effort" || bad "check full bad Effort (rc=$rc): $o"
+o=$(cd "$T" && python3 -I "$T/pk/.code/lint-tickets.py" "$T/pk/docs/tickets" 2>&1); echo "$o" | grep -q hgih && ok "standalone lint runs with no plugin" || bad "standalone lint: $o"
+a=$(python3 -c "import re,sys;print(re.search(r'^EFFORTS = (\\(.*?\\))',open('$P/scripts/lint-tickets.py').read(),re.M).group(1))")
+b=$(python3 -c "import sys;sys.path.insert(0,'$P/scripts');from cwlib import EFFORTS;print(repr(EFFORTS))")
+[ "$(python3 -c "print(tuple($a)==$b)")" = True ] && ok "lint EFFORTS equals cwlib.EFFORTS" || bad "EFFORTS differ: $a vs $b"
+b1=$(cd "$T/pk" && find . -path ./.git -prune -o -type f -print | sort | md5sum); (cd "$T/pk" && python3 "$P/scripts/setup.py" textstats >/dev/null)
+[ "$b1" = "$(cd "$T/pk" && find . -path ./.git -prune -o -type f -print | sort | md5sum)" ] && ok "setup rerun with package is a no-op" || bad "setup rerun with package changed files"
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
 exit $fails
