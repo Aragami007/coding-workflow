@@ -2,6 +2,7 @@
 import json, os, re, subprocess, time
 from pathlib import Path
 
+EFFORTS = ("low", "medium", "high", "xhigh")
 TICKET_RE = re.compile(r"(?:^|/)\.worktrees/ticket-(\d+)(?:/|$)")
 
 
@@ -126,7 +127,27 @@ def base_branch(main_root, n):
     return "main"
 
 
+class NoBase(Exception):
+    """The review base could not be derived. str(e) is the user-facing message."""
+
+
 def review_base(root, n):
-    """Derived, never stored: the review base cannot move when a session restarts."""
+    """Derived, never stored: the review base cannot move when a session restarts.
+    Raises NoBase instead of returning an empty string."""
     t = ticket_of(root)
-    return sh(["git", "merge-base", base_branch(t[2] if t else root, n), "HEAD"], root)[1]
+    b = base_branch(t[2] if t else root, n)
+    rc, out = sh(["git", "merge-base", b, "HEAD"], root)
+    if rc or not out:
+        raise NoBase(f"Scope guard: no review base for ticket {n} (git merge-base {b} HEAD failed).")
+    return out
+
+
+def transcripts_of(s):
+    """Transcript paths of a state dict; an old state file's single transcript_path counts as one."""
+    if "transcripts" in s:
+        return list(s["transcripts"] or [])
+    return [s["transcript_path"]] if s.get("transcript_path") else []
+
+
+def advisor_total(s):
+    return sum(advisor_calls(p) for p in transcripts_of(s))
