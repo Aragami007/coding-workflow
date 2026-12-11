@@ -58,11 +58,18 @@ Sample line (other keys trimmed):
 - Exclusions match the whole command text. A compound command such as `CW=x; python3 "$CW" review 011` or `git commit -m a && python3 ".../scripts/cw" pr 011` matches no exclusion, so it runs sandboxed. Strict mode gives no retry, so it fails. Fix (012): the pre-bash hook blocks any non-canonical `cw pr|review|issues` call and prints the exact command to run on its own; canonical calls pass unwrapped.
 - ENOENT evidence from 011: `cw review 011` run inside the sandbox ended with `ENOENT: no such file or directory, mkdir '/home/kausthuba-belagod/.claude/plugins/data/codex-openai-codex/state/ticket-011-92e8fc23931059fa/jobs'` (log `011.toolu_01SyqT7SyBZtWxz9bdBA1S6G.log` in the state dir). The Codex companion could not create its job directory because the sandbox does not allow writes there. This is the same limit as Q6 and the reason `cw review` must run outside the sandbox.
 - `cw start` could base a worktree on a stale local `main`, and a piped `| tail` hid the exit code. Fixed in 012: fetch and fast-forward first, refuse a diverged `main` or a ticket missing on the base, and block a last-stage `| tail` or `| head`.
-- `./check full` reached api.anthropic.com and datadoghq.com through the `claude` CLI (`claude plugin validate` in pre-push, `claude plugin list` in `setup.py`). Both are skipped now: pre-push honours `CW_NO_VALIDATE`; smoke puts a failing stub `claude` first on PATH.
+- `./check full` reached api.anthropic.com and datadoghq.com through the `claude` CLI (`claude plugin validate` in pre-push, `claude plugin list` in `setup.py`). Both are skipped now: pre-push no longer calls `claude` (ticket 014); smoke puts a failing stub `claude` first on PATH.
 
 ## `claude plugin validate` and CLAUDE.md at the root (ticket 013)
 
 - `claude plugin validate . --strict` warns "CLAUDE.md at the plugin root is not loaded as project context". This repo is plugin and project, so it keeps `CLAUDE.md` (`@AGENTS.md`) at the root.
 - `validate --help` lists `--json`, `--profile` and `--strict` only. No flag, manifest key or ignore file accepts one warning. Checked 2026-12-11.
-- Fix (option 2): pre-push runs `validate --strict --json` and accepts exactly one warning (path `root`, message starting with the CLAUDE.md text). Any other warning, any error, a `failure` value or non-JSON output fails the push. Smoke covers each case with a stub `claude`.
+- Fix (option 2): `validate --strict --json` runs (since 014, as `scripts/validate.sh` in CI, not in pre-push) and accepts exactly one warning (path `root`, message starting with the CLAUDE.md text). Any other warning, any error, a `failure` value or non-JSON output fails the push. Smoke covers each case with a stub `claude`.
 - Inside the Claude sandbox `validate` also warns `.mcp.json` is not a regular file (a sandbox placeholder), so a full pass needs a normal shell.
+
+## Gates in CI, and the newest plugin (ticket 014)
+
+- Push-time checks ran inside the agent's sandbox and gave different results there (`.mcp.json` placeholder warning, blocked network). pre-push now runs `scripts/check-version.sh` only. The `validate` job in `.github/workflows/check.yml` installs the Claude Code CLI with npm and runs `scripts/validate.sh`, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. `CW_NO_VALIDATE` is gone.
+- `cw-shim` replaces the symlink to a versioned folder. Install it as a copy (`install -m755`); it picks the newest installed version (release above rc, `rc10` above `rc9`) at run time. `CW_PLUGIN_CACHE` overrides the cache folder for tests.
+- `cw doctor` checks the running version, the shim, the Codex plugin, `gh auth status` and the required checks on `main` (it must list `validate`). Run it outside the sandbox. `cw next` points to it when cw is older than the newest installed version.
+- Not verified locally: the CI `validate` job and `npm install -g @anthropic-ai/claude-code` on the runner. The first PR run shows whether they work.

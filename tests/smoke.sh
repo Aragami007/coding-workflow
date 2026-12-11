@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Fixture-repo checks for hooks, setup and cw. Prints FAIL lines; exit 1 on any.
 set -u
-export CW_NO_VALIDATE=1   # no claude CLI during checks (it reaches api.anthropic.com and datadoghq.com)
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture must not touch the real repo
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
+export CW_PLUGIN_CACHE="$T/nocache"   # cw and the shim never read the real plugin cache
 mkdir "$T/nocl"; printf '#!/bin/sh\nexit 1\n' > "$T/nocl/claude"; chmod +x "$T/nocl/claude"; PATH="$T/nocl:$PATH"   # setup.py runs `claude plugin list`; never reach the real CLI from a check
 ok()   { echo "ok   $1"; }
 bad()  { echo "FAIL $1"; fails=1; }
@@ -88,29 +88,47 @@ l1=$(pb ls idA | grep -o '[^ "]*\.log' | head -1); l2=$(pb ls idB | grep -o '[^ 
 [ -n "$l1" ] && [ "$l1" != "$l2" ] && echo "$l1" | grep -q idA && ok "log path differs per tool_use_id" || bad "log paths: $l1 $l2"
 l3=$(pb ls "" | grep -o '[^ "]*\.log' | head -1); l4=$(pb ls "" | grep -o '[^ "]*\.log' | head -1)
 [ -n "$l3" ] && [ "$l3" != "$l4" ] && ok "log path random when tool_use_id absent" || bad "fallback log paths: $l3 $l4"
-# CI and pre-push fail on a smoke crash
+# CI runs the checks and the validate job; pre-push is fast and makes no claude call
 grep -q 'run: ./check full' "$P/.github/workflows/check.yml" && ok "CI runs ./check full" || bad "check.yml does not run ./check full"
+grep -q 'bash scripts/validate.sh' "$P/.github/workflows/check.yml" && grep -q 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' "$P/.github/workflows/check.yml" && ok "CI has a validate job" || bad "check.yml has no validate job"
 expect "./check full fails when smoke.sh crashes" 2 sh -c "cd $P && SMOKE_CRASH=1 ./check full"
-expect "pre-push fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash .githooks/pre-push"
-# pre-push validate step (013): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 mkdir -p "$T/vr/.githooks" "$T/vr/tests" "$T/vr/scripts" "$T/vb"; cp "$P/.githooks/pre-push" "$T/vr/.githooks/"
-printf 'exit 0\n' > "$T/vr/tests/smoke.sh"; printf 'import sys\n' > "$T/vr/scripts/lint-references.py"; printf 'exit 0\n' > "$T/vr/scripts/check-version.sh"
+printf 'touch "$(dirname "$0")/ran"\nexit 1\n' > "$T/vr/tests/smoke.sh"; printf 'exit 0\n' > "$T/vr/scripts/check-version.sh"
+printf '#!/bin/sh\ntouch "%s/called"\nexit 1\n' "$T/vb" > "$T/vb/claude"; chmod +x "$T/vb/claude"
 git init -q "$T/vr"
+pp() { sh -c "cd $T/vr && PATH=$T/vb:\$PATH bash .githooks/pre-push"; }
+expect "pre-push passes when smoke.sh and claude would fail" 0 pp
+[ ! -e "$T/vr/tests/ran" ] && [ ! -e "$T/vb/called" ] && ok "pre-push runs no smoke and no claude" || bad "pre-push ran smoke or claude"
+printf 'exit 1\n' > "$T/vr/scripts/check-version.sh"
+expect "pre-push fails when check-version fails" 1 pp
+# scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
-pv() { sh -c "cd $T/vr && PATH=$T/vb:\$PATH CW_NO_VALIDATE= bash .githooks/pre-push"; }
+pv() { sh -c "cd $T/vr && PATH=$T/vb:\$PATH bash $P/scripts/validate.sh"; }
 W1='{"path":"root","message":"CLAUDE.md at the plugin root is not loaded as project context. x","code":null}'
 printf '#!/bin/sh\necho "error: broken manifest"\nexit 1\n' > "$T/vb/claude"; chmod +x "$T/vb/claude"
-expect "pre-push fails when validate reports an error" 1 pv
+expect "validate.sh fails when validate reports an error" 1 pv
 cv '{"contents":{"errors":[],"warnings":['"$W1"']},"failure":null}' 1
-expect "pre-push accepts only the CLAUDE.md root warning" 0 pv
+expect "validate.sh accepts only the CLAUDE.md root warning" 0 pv
 cv '{"contents":{"errors":[],"warnings":['"$W1"',{"path":"x","message":"other"}]},"failure":null}' 1
-expect "pre-push fails on any other warning" 1 pv
+expect "validate.sh fails on any other warning" 1 pv
 cv '{"contents":{"errors":["bad"],"warnings":[]},"failure":null}' 1
-expect "pre-push fails on a JSON error entry" 1 pv
+expect "validate.sh fails on a JSON error entry" 1 pv
 cv '{"contents":{"errors":[],"warnings":[]},"failure":null}' 1
-expect "pre-push fails on exit 1 with no listed problem" 1 pv
+expect "validate.sh fails on exit 1 with no listed problem" 1 pv
 cv '{"contents":{"errors":[],"warnings":['"$W1"']},"failure":null}' 2
-expect "pre-push fails on an unexpected exit status" 1 pv
+expect "validate.sh fails on an unexpected exit status" 1 pv
+cv '{"contents":{"errors":[],"warnings":[]},"failure":null}' 0
+expect "validate.sh passes a clean report" 0 pv
+# cw-shim picks the newest installed plugin version (release above rc, rc10 above rc9) and passes arguments through
+mkver() { mkdir -p "$1/$2/scripts"; printf 'import os, sys\nprint(os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), *sys.argv[1:])\n' > "$1/$2/scripts/cw"; chmod +x "$1/$2/scripts/cw"; }
+shim() { CW_PLUGIN_CACHE=$1 python3 "$P/scripts/cw-shim" "${@:2}" 2>&1; }
+mkver "$T/c1" 0.2.0-rc5; mkver "$T/c1" 0.2.0; mkdir -p "$T/c1/builtin"
+[ "$(shim "$T/c1" status set 014)" = "0.2.0 status set 014" ] && ok "shim picks 0.2.0 over 0.2.0-rc5 and passes arguments" || bad "shim c1: $(shim "$T/c1" status set 014)"
+mkver "$T/c2" 0.2.0-rc9; mkver "$T/c2" 0.2.0-rc10
+[ "$(shim "$T/c2" next)" = "0.2.0-rc10 next" ] && ok "shim picks 0.2.0-rc10 over 0.2.0-rc9" || bad "shim c2: $(shim "$T/c2" next)"
+mkver "$T/c3" 0.9.0; mkver "$T/c3" 0.10.0
+[ "$(shim "$T/c3" next)" = "0.10.0 next" ] && ok "shim picks 0.10.0 over 0.9.0" || bad "shim c3: $(shim "$T/c3" next)"
+expect "shim fails when no version is installed" 1 sh -c "CW_PLUGIN_CACHE=$T/none python3 $P/scripts/cw-shim next"
 # settings template lint: rtk twins on every exclusion and Bash deny rule, no broad exclusions
 lint_settings() { python3 - "$1" <<'PY'
 import json, re, sys
@@ -409,15 +427,18 @@ expect "pre-bash blocks | rtk tail" 2 pb 'pytest -q | rtk tail -5' idX
 expect "pre-bash passes plain pytest -q" 0 pb 'pytest -q' idX
 expect "pre-bash passes a pipe that does not end in tail or head" 0 pb 'head -c 5 big.txt | tr a b' idX
 expect "main checkout allows | tail" 0 pm 'pytest -q | tail -5'
-# 012: pre-push skips the claude CLI when CW_NO_VALIDATE is set
-PP="$T/pp"; mkdir -p "$PP/tests" "$PP/scripts" "$PP/.githooks" "$PP/.claude-plugin" "$PP/bin"
-cp "$P/.githooks/pre-push" "$PP/.githooks/"; cp "$P/scripts/check-version.sh" "$PP/scripts/"
-printf 'exit 0\n' > "$PP/tests/smoke.sh"; printf 'import sys\n' > "$PP/scripts/lint-references.py"; echo '{"version":"1"}' > "$PP/.claude-plugin/plugin.json"
-printf '#!/bin/sh\necho "claude was called" >&2\nexit 1\n' > "$PP/bin/claude"; chmod +x "$PP/bin/claude"
-git -C "$PP" init -q -b main
-expect "pre-push calls claude validate when CW_NO_VALIDATE is unset (control)" 1 sh -c "cd $PP && env -u CW_NO_VALIDATE PATH=$PP/bin:\$PATH bash .githooks/pre-push"
-expect "pre-push with CW_NO_VALIDATE set does not call claude" 0 sh -c "cd $PP && CW_NO_VALIDATE=1 PATH=$PP/bin:\$PATH bash .githooks/pre-push"
-grep -q 'CW_NO_VALIDATE' "$P/check" && ok "./check sets CW_NO_VALIDATE" || bad "./check does not set CW_NO_VALIDATE"
+# 014: cw doctor and cw next compare the running plugin version with the newest installed one
+for v in 0.2.0-rc5 0.2.0-rc10; do
+  mkdir -p "$T/dc/$v/scripts" "$T/dc/$v/.claude-plugin"; cp "$P/scripts/cw" "$P/scripts/cwlib.py" "$T/dc/$v/scripts/"; echo "{\"version\":\"$v\"}" > "$T/dc/$v/.claude-plugin/plugin.json"
+done
+cwv() { (cd "$T/r9" && CW_PLUGIN_CACHE="$T/dc" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$T/dc/$1/scripts/cw" "${@:2}" 2>&1); }
+o=$(cwv 0.2.0-rc5 doctor); rc=$?
+[ $rc -ne 0 ] && echo "$o" | grep -q '^FAIL.*version.*0.2.0-rc10' && ok "cw doctor fails the version line when cw is older than the newest installed" || bad "doctor old (rc=$rc): $o"
+o=$(cwv 0.2.0-rc10 doctor)
+echo "$o" | grep -q '^ok .*version' && ok "cw doctor passes the version line from the newest version" || bad "doctor newest: $o"
+echo "$o" | grep -qi 'shim' && echo "$o" | grep -qi 'codex' && echo "$o" | grep -q 'gh auth' && echo "$o" | grep -qi 'branch protection' && ok "cw doctor prints the shim, codex, gh and branch protection lines" || bad "doctor lines: $o"
+cwv 0.2.0-rc5 next | grep -q 'cw doctor' && ok "cw next says to run cw doctor when cw is older" || bad "next old: $(cwv 0.2.0-rc5 next)"
+cwv 0.2.0-rc10 next | grep -q 'cw doctor' && bad "cw next mentions cw doctor from the newest version" || ok "cw next stays quiet from the newest version"
 # 012: cw start takes a fresh base
 sf() { # dir: clone + bare origin; tickets 001 and 003 (blocked by #002) on main
   rm -rf "$1" "$1.git" "$1.o"; git init -q --bare -b main "$1.git"; git init -q -b main "$1"

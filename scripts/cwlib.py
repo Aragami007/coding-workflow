@@ -11,6 +11,35 @@ def sh(args, cwd=None):
     return r.returncode, r.stdout.strip()
 
 
+def ver_key(v):
+    """Sort key for plugin versions: 0.2.0 > 0.2.0-rc10 > 0.2.0-rc9; 0.10.0 > 0.9.0."""
+    core, _, pre = v.partition("-")
+    return (tuple(int(x) for x in core.split(".") if x.isdigit()), not pre,
+            tuple((1, int(x)) if x.isdigit() else (0, x) for x in re.findall(r"\d+|[A-Za-z]+", pre)))
+
+
+def newest_installed():
+    """(version, path) of the newest installed plugin version, or None. CW_PLUGIN_CACHE overrides the cache for tests."""
+    cache = Path(os.environ.get("CW_PLUGIN_CACHE") or Path.home() / ".claude/plugins/cache/coding-workflow/code")
+    found = [d for d in cache.glob("[0-9]*.[0-9]*.[0-9]*") if (d / "scripts/cw").is_file()]
+    return max(((d.name, d) for d in found), key=lambda x: ver_key(x[0]), default=None)
+
+
+def running_version():
+    return json.loads((Path(__file__).resolve().parent.parent / ".claude-plugin/plugin.json").read_text())["version"]
+
+
+def stale_version():
+    """The newest installed version when this cw is older than it, else None."""
+    new = newest_installed()
+    return new[0] if new and ver_key(new[0]) > ver_key(running_version()) else None
+
+
+def codex_companion():
+    found = (Path.home() / ".claude/plugins/cache/openai-codex/codex").glob("*/scripts/codex-companion.mjs")
+    return max(found, key=lambda p: ver_key(p.parent.parent.name), default=None)
+
+
 def ticket_of(path):
     """Return (NNN, worktree_root, main_root) when path is inside a ticket worktree."""
     m = TICKET_RE.search(str(path))
@@ -303,6 +332,11 @@ def sync_issues(root):
 
 
 def next_step(root):
+    step, new = _next_step(root), stale_version()
+    return step + (f"\nThis cw is {running_version()}; {new} is installed. Run `cw doctor`." if new else "")
+
+
+def _next_step(root):
     """The single next step, from files and gh. Order is fixed; first match wins."""
     root = Path(root)
     if not list((root / "docs" / "specs").glob("*.md")):
