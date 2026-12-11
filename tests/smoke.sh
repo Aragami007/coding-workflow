@@ -86,6 +86,13 @@ git -C "$W" revert --no-edit HEAD >/dev/null
 printf '# 006: stacked\nBlocked by: #001\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/006-stacked.md"
 git -C "$T" worktree add -q -b ticket/006 .worktrees/ticket-006 ticket/001; git -C "$T/.worktrees/ticket-006" commit -q --allow-empty -m s6
 [ "$(cd "$T" && python3 "$P/scripts/cw" status base 006)" = "$(git -C "$T" rev-parse ticket/001)" ] && ok "stacked ticket's base is the blocker branch" || bad "stacked base: $(cd "$T" && python3 "$P/scripts/cw" status base 006)"
+# the ticket merged origin/main while local main is stale (023): merged-in files are not the ticket's
+git -C "$T" worktree add -q -b upstream "$T/up" main; echo u > "$T/up/OTHER.md"; git -C "$T/up" add -A; git -C "$T/up" commit -qm up
+git -C "$T" update-ref refs/remotes/origin/main upstream; git -C "$W" merge -q --no-edit upstream
+expect "stop ignores files merged in from origin/main while local main is stale" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+echo y > "$W/stray2.txt"; git -C "$W" add -A; git -C "$W" commit -qm stray2
+expect "stop still blocks the ticket's own stray file after that merge" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+git -C "$W" reset -q --hard HEAD~2; git -C "$T" update-ref -d refs/remotes/origin/main; git -C "$T" worktree remove --force "$T/up"; git -C "$T" branch -qD upstream
 # pre-bash deny anywhere a command starts; per-call log
 pb() { printf '{"cwd":"%s","tool_use_id":"%s","tool_input":{"command":%s}}' "$W" "$2" "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" | $H pre-bash; }
 expect "pre-bash denies cd x && gh pr merge" 2 pb 'cd x && gh pr merge 1' id1
