@@ -606,7 +606,8 @@ cq NONE; o=$(cic ci 001); [ "$o" = pass ] && grep -qi 'no checks' "$CIS/err" && 
 mkdir -p "$CW1/.github/workflows"; : > "$CW1/.github/workflows/ci.yml"; cq NONE; o=$(CW_CI_CALL=0.2 cic ci 001)
 [ "$o" = pending ] && ok "no checks yet but workflows exist: pending, not pass" || bad "ci no checks with workflows: '$o'"
 rm -r "$CW1/.github"
-touch "$CIS/nopr"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 'cw pr 001' "$CIS/err" && ok "no PR yet: no word, exit 1, names cw pr" || bad "ci no PR: rc=$rc '$o' $(cat "$CIS/err")"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null)
+touch "$CIS/nopr"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 'cw pr 001' "$CIS/err" && [ "$(cis phase)" = pr ] && ok "no PR yet: no word, exit 1, names cw pr, phase unchanged" || bad "ci no PR: rc=$rc '$o' phase=$(cis phase) $(cat "$CIS/err")"
 rm "$CIS/nopr"; echo CLOSED > "$CIS/prstate"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && ok "closed PR: no word, exit 1" || bad "ci closed PR: rc=$rc '$o'"
 rm "$CIS/prstate"; touch "$CIS/ciauth"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 401 "$CIS/err" && ok "gh errors three times in a row: exit 1 with the error" || bad "ci gh error: rc=$rc '$o' $(cat "$CIS/err")"
 rm "$CIS/ciauth"
@@ -615,10 +616,15 @@ printf 'test\tSet up job\t2026-12-11T10:00:00.1Z ##[group]Run actions/checkout\n
 cq fail; o=$(cic ci 001 --log)
 [ "$(echo "$o" | grep -c .)" = 3 ] && echo "$o" | grep -q 'FAILED tests/test_a.py::test_x' && echo "$o" | grep -q 'run 555' && ! echo "$o" | grep -qE 'checkout|collected|2026-12-11|lint|shell:' && ok "cw ci --log prints a header and only the error lines, trimmed" || bad "ci --log: $o"
 cq pass; o=$(cic ci 001 --log); rc=$?; [ $rc = 0 ] && [ -z "$o" ] && ok "cw ci --log on a passing PR prints nothing and exits 0" || bad "ci --log pass: rc=$rc '$o'"
+mv "$CIS/runlog" "$CIS/runlog.keep"; cq fail; o=$(cic ci 001 --log); rc=$?; mv "$CIS/runlog.keep" "$CIS/runlog"
+[ $rc = 1 ] && grep -q 'gh run view failed' "$CIS/err" && ok "cw ci --log exits 1 when the log cannot be read" || bad "ci --log unreadable: rc=$rc '$o' $(cat "$CIS/err")"
 # fail, fix, pass: a new head that GitHub has not seen yet is pending; a rerun on the same head is not a fix attempt
 (cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_failed= phase=pr >/dev/null)
 cq fail; o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "cw ci prints fail, phase stays ci" || bad "ci fail: '$o' phase=$(cis phase)"
 o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "a failed rerun on the same commit is not a fix attempt" || bad "ci rerun: '$o' phase=$(cis phase)"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_rerun=wait >/dev/null); cq fail pass; o=$(cic ci 001)
+[ "$o" = pass ] && [ "$(cis ci_rerun)" = done ] && ok "right after a rerun, a stale fail is ignored until the new attempt shows" || bad "ci rerun grace: '$o' ci_rerun=$(cis ci_rerun)"
+cq fail; (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null)
 OLD=$(git -C "$CW1" rev-parse HEAD); git -C "$CW1" commit -q --allow-empty -m "fix 1"; echo "$OLD" > "$CIS/head"; cq pass
 o=$(CW_CI_CALL=0.2 cic ci 001); [ "$o" = pending ] && grep -q 'cw pr 001' "$CIS/err" && ok "PR head behind the local commit: pending, names cw pr" || bad "ci stale head: '$o' $(cat "$CIS/err")"
 rm "$CIS/head"; o=$(cic ci 001); [ "$o" = pass ] && [ "$(cis phase)" = ci-pass ] && ok "fail, fix, push, pass ends at ci-pass" || bad "ci after fix: '$o' phase=$(cis phase)"

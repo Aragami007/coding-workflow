@@ -208,7 +208,10 @@ def ci(n, log=False):
         if prs[0]["state"] != "OPEN":
             sys.exit(f"cw: PR #{prs[0]['number']} is {prs[0]['state'].lower()}")
         tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
-        r = subprocess.run(["gh", "pr", "checks", str(prs[0]["number"]), "--json", "name,bucket,link"], cwd=root, capture_output=True, text=True)
+        try:
+            r = subprocess.run(["gh", "pr", "checks", str(prs[0]["number"]), "--json", "name,bucket,link"], cwd=root, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return None, [], "gh pr checks timed out after 60 s"
         try:
             checks = json.loads(r.stdout)
         except ValueError:
@@ -225,7 +228,7 @@ def ci(n, log=False):
         verdict, checks, note = look()
         if verdict is None:
             sys.exit(f"cw: gh pr checks failed: {note}")
-        seen = set()
+        seen, unread = set(), False
         for c in (c for c in checks if c.get("bucket") in ("fail", "cancel")):
             run = re.search(r"/runs/(\d+)", c.get("link", ""))
             if not run:
@@ -235,24 +238,33 @@ def ci(n, log=False):
                 names = ", ".join(x["name"] for x in checks if x.get("bucket") in ("fail", "cancel") and f"/runs/{run[1]}" in x.get("link", ""))
                 r = subprocess.run(["gh", "run", "view", run[1], "--log-failed"], cwd=root, capture_output=True, text=True)
                 print(f"== run {run[1]}: {names}")
-                print("\n".join(L.ci_error_lines(r.stdout)) if r.returncode == 0 else f"gh run view failed: {r.stderr.strip()}")
-        return
+                unread = unread or r.returncode != 0
+                print("\n".join(L.ci_error_lines(r.stdout)) if r.returncode == 0 else f"gh run view failed: {r.stderr.strip()}", file=sys.stderr if r.returncode else sys.stdout)
+        sys.exit(1 if unread else 0)
     s = L.load(root, n)
-    left = min(per_call, max(0.0, total - float(s.get("ci_waited") or 0)))
-    L.update(root, n, phase="ci", last_activity=L.now())
-    start, errors = time.monotonic(), 0
-    while True:
-        verdict, checks, note = look()
-        errors = errors + 1 if verdict is None else 0
-        if errors >= 3:
-            sys.exit(f"cw: gh pr checks failed: {note}")
-        gone = time.monotonic() - start
-        if verdict in ("pass", "fail") or gone >= left:
-            break
-        time.sleep(min(poll, max(0.0, left - gone)))
-    L.update(root, n, ci_waited=round(float(s.get("ci_waited") or 0) + time.monotonic() - start))
+    waited = float(s.get("ci_waited") or 0)
+    left = min(per_call, max(0.0, total - waited))
+    rerun = s.get("ci_rerun") == "wait"  # a rerun was just requested: the old attempt's fail may still show for a moment
+    start, errors, first = time.monotonic(), 0, True
+    try:
+        while True:
+            verdict, checks, note = look()
+            if first:  # look() exits when there is no open PR, so a missing PR never leaves phase=ci behind
+                L.update(root, n, phase="ci", last_activity=L.now())
+                first = False
+            errors = errors + 1 if verdict is None else 0
+            if errors >= 3:
+                sys.exit(f"cw: gh pr checks failed: {note}")
+            gone = time.monotonic() - start
+            if rerun and verdict == "fail" and gone < 45:
+                verdict = "pending"
+            if verdict in ("pass", "fail") or gone >= left:
+                break
+            time.sleep(min(poll, max(0.0, left - gone)))
+    finally:
+        L.update(root, n, ci_waited=round(waited + time.monotonic() - start), **({"ci_rerun": "done"} if rerun else {}))
     verdict = verdict or "pending"
-    if verdict == "pending" and float(s.get("ci_waited") or 0) + time.monotonic() - start >= total:
+    if verdict == "pending" and waited + time.monotonic() - start >= total:
         note = f"{note}; the {total / 60:g} minute total wait for CI is used up".lstrip("; ")
     if note:
         print(f"cw: {note}", file=sys.stderr)

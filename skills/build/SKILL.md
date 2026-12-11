@@ -24,12 +24,13 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
 8. **CI.** `phase=ci`. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" ci NNN` with a Bash timeout of 600000 ms, as its own Bash call, exactly as written. It waits up to 9 minutes and prints one word:
    - `pass`: `phase=ci-pass`. Done. If stderr says the PR has no checks, say so in your report.
    - `pending`: run it again. Stop with `phase=blocked-ci` when stderr says the total wait is used up, or when stderr says the PR head is not your tip and the step 7 push command did not fix it.
-   - `fail`: if the phase is now `blocked-ci`, stop (below). Otherwise run the same command with `--log` added (own Bash call). It prints the failed job's error lines under `== run <id>: <job>`.
-     1. Run `./check full`. If it passes and you have not yet run `cw status set NNN ci_rerun=1`, the job may be flaky. Run `cw status set NNN ci_rerun=1`, then `gh run rerun <id> --failed` (the only `gh` write you may run yourself), then step 8 again.
-     2. Otherwise reproduce the failure, fix it inside `May edit` (`phase=fixing`), commit with the check evidence, run the step 7 push command (it pushes and adds no second PR), then step 8 again.
-     3. A fix that touches a non-test file gets step 6 again. A test-only fix gets the line `CI fix: <one line>` added to `<state_dir>/NNN.pr.md`; the step 7 push command then updates the PR body.
-   - Before each fix, run `gh pr view <PR number> --json mergeable,mergeStateStatus` (read only). `CONFLICTING` or `BEHIND` means main moved under the PR: stop.
-   - To stop, run `cw status set NNN phase=blocked-ci`, then print: the failing check, its error lines, what you tried, the PR link and one suggested next step. Stop after 2 failed fix attempts (`cw ci` sets `blocked-ci` itself), when the fix needs edits outside `May edit`, or when main moved.
+   - `fail`: run the same command with `--log` added (own Bash call). It prints the failed job's error lines under `== run <id>: <job>`. If it exits 1, the log cannot be read: stop (below). If the phase is `blocked-ci` (`cw ci` set it after 2 failed fix attempts), stop with this log. Otherwise:
+     1. Run `./check full`. If it passes and `cw status NNN` shows no `ci_rerun` line, the job may be flaky. Check the base (below), run `cw status set NNN ci_rerun=wait`, run `gh run rerun <id> --failed` (the only `gh` write you may run yourself), then step 8 again.
+     2. Otherwise check the base (below), reproduce the failure, fix it inside `May edit` (`phase=fixing`) and commit with the check evidence.
+     3. Before the push: a fix that touches a non-test file gets step 6 again. A test-only fix gets the line `CI fix: <one line>` added to `<state_dir>/NNN.pr.md`.
+     4. Run the step 7 push command (it pushes, updates the PR body and adds no second PR), then step 8 again.
+   - Check the base: run `gh pr view <PR number> --json mergeable,mergeStateStatus` (read only). `CONFLICTING` or `BEHIND` means main moved under the PR: stop.
+   - To stop, run `cw status set NNN phase=blocked-ci`, then print: the failing check, its error lines, what you tried, the PR link and one suggested next step. Stop after 2 failed fix attempts, when the log cannot be read, when the fix needs edits outside `May edit`, or when main moved.
 
 Reuse this worktree and branch for every later fix.
 

@@ -127,9 +127,10 @@ git -C "$R" add -A; git -C "$R" commit -qm "textstats: setup, spec, tickets"; gi
 
 if [ "$stage" = real ]; then
   # the whole build, headless: cw start launches claude (wrapper above) with /code:build 001
+  echo '[{"name":"test","bucket":"pass","link":"https://github.com/o/r/actions/runs/1/job/1"}]' > "$GHSTUB/checks.q"   # gh is a stub here: step 8 sees one passing check
   (export PATH="$T/cbin:$PATH"; run_start 001) > "$T/start.out"
   if [ $? = 124 ]; then trap - EXIT; timed_out_report; exit 1; fi
-  eq "state reaches phase=pr" "$(st 001 phase)" pr
+  eq "state reaches phase=ci-pass" "$(st 001 phase)" ci-pass
   eq "state has check=pass" "$(st 001 check)" pass
   W=$R/.worktrees/ticket-001
   bad_files=$(python3 - "$P" "$R" <<'PY'
@@ -214,7 +215,7 @@ cq pending pass; eq "ci: pending then pass prints pass" "$(ci)" pass
 eq "ci: pass sets phase=ci-pass" "$(st 002 phase)" ci-pass
 cq fail; eq "ci: fail prints fail" "$(ci)" fail
 eq "ci: --log names the run and keeps the error line" "$(cd "$R" && python3 "$P/scripts/cw" ci 002 --log | tr '\n' '|')" "== run 555: test|##[error]Process completed with exit code 1.|"
-cw status set 002 ci_failed= >/dev/null; gh run rerun 555 --failed >/dev/null; cq pending pass   # flaky: local checks pass, the job is rerun on the same commit
+cw status set 002 ci_failed= ci_rerun=wait >/dev/null; gh run rerun 555 --failed >/dev/null; cq fail pending pass   # flaky: local checks pass, the job is rerun on the same commit; the old attempt shows first
 eq "ci: flaky, rerun, pass" "$(ci)" pass
 cw status set 002 ci_failed= phase=pr >/dev/null; cq fail
 eq "ci: first failing commit" "$(ci)" fail; git -C "$W2" commit -q --allow-empty -m "002: ci fix 1"; cw pr 002 >/dev/null
