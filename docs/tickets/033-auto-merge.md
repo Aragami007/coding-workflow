@@ -37,8 +37,9 @@ docs PRs and `fix/*` PRs.
 - `cw doctor` gets two checks:
   - the repo allows auto-merge;
   - branch protection on `main` requires branches to be up to date and lists
-    `spec-compliance`, `version` and `blockers`. With no `plugin.json`,
-    `version` is not required.
+    `spec-compliance`, `version` and `blockers`, plus the repo's other CI
+    jobs (`checks`, `validate`, `fresh-repo` here) so auto-merge never merges
+    past a red job. With no `plugin.json`, `version` is not required.
 - Templates for a new repo: `scripts/setup.py` installs `automerge.yml` and
   the check workflows from `templates/ci/`. A new repo's CI has no plugin
   checkout, so setup also copies the three check scripts
