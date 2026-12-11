@@ -32,8 +32,8 @@ Rules:
 
 Finish:
 1. `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint-tickets.py docs/tickets`; fix what it reports.
-2. `${CLAUDE_PLUGIN_ROOT}/scripts/cw issues`. It opens one GitHub issue per ticket and writes `Issue: #<n>` under `Effort:`. Do not write that line yourself. Run it as its own Bash call, exactly as written.
+2. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" issues`. It opens one GitHub issue per ticket and writes `Issue: #<n>` under `Effort:`. Do not write that line yourself. Run it as its own Bash call, exactly as written.
 3. Commit the spec and tickets.
-4. `${CLAUDE_PLUGIN_ROOT}/scripts/cw pr --docs tickets/<feature>`. Run it as its own Bash call, exactly as written.
+4. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" pr --docs tickets/<feature>`. Run it as its own Bash call, exactly as written.
 
 Next: merge the spec and tickets PR, then `cw next`.
