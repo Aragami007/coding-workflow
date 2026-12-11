@@ -58,7 +58,11 @@ if [ "$stage" = stub ]; then
   comp=$HOME/.claude/plugins/cache/openai-codex/codex/1.0.0/scripts/codex-companion.mjs
   mkdir -p "$(dirname "$comp")"; : > "$comp"
   printf '#!/bin/sh\necho "cwd=$PWD effort_env=${CLAUDE_CODE_EFFORT_LEVEL-unset} args=$*" >> "%s/claude.log"\n' "$T" > "$T/bin/claude"
-  printf '#!/bin/sh\necho "node cwd=$PWD args=$*" >> "%s"; echo "REVIEW OUT"\n' "$CALLS" > "$T/bin/node"
+  cat > "$T/bin/node" <<NODE   # the Codex companion: the spec compliance pass (adversarial-review) ends with \$SPEC_OUT
+#!/bin/sh
+echo "node cwd=\$PWD args=\$*" >> "$CALLS"; echo "REVIEW OUT"
+case "\$*" in *adversarial-review*) printf '%s\n' "- \${SPEC_OUT:-spec: pass}";; esac
+NODE
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/uv"   # no network: setup.py and cw start only run uv lock/sync
   printf '#!/bin/sh\nexit 1\n' > "$T/bin/codex"
   chmod +x "$T/bin/claude" "$T/bin/node" "$T/bin/uv" "$T/bin/codex"
@@ -107,7 +111,7 @@ timed_out_report() {
 }
 tree() { (cd "$R" && find . -path ./.git -prune -o -type f -print | sort | xargs md5sum | md5sum); }
 ticket() { # NNN title blocked-by builder effort-line
-  printf '# %s: %s\nBlocked by: %s\nBuilder: %s\n%s## Data shape\n`word_count(text: str) -> int` in src/textstats/words.py.\n## Delivers\n- `word_count` counts whitespace-separated words, with a test in tests/textstats/test_words.py.\n## May edit\n- src/textstats/words.py\n- tests/textstats/test_words.py\n## Must not touch\n- everything else\n## Check\n- `./check full` passes.\n' "$1" "$2" "$3" "$4" "$5" > "$R/docs/tickets/$1-$2.md"
+  printf '# %s: %s\nBlocked by: %s\nBuilder: %s\n%sSpec: docs/specs/textstats.md\n## Data shape\n`word_count(text: str) -> int` in src/textstats/words.py.\n## Delivers\n- `word_count` counts whitespace-separated words, with a test in tests/textstats/test_words.py.\n## May edit\n- src/textstats/words.py\n- tests/textstats/test_words.py\n## Must not touch\n- everything else\n## Check\n- `./check full` passes.\n' "$1" "$2" "$3" "$4" "$5" > "$R/docs/tickets/$1-$2.md"
 }
 
 # 1. setup on a new repo, then --refresh is a no-op
@@ -189,8 +193,10 @@ eq "start 002: no advisor" "$(tail -n1 "$T/claude.log")" "cwd=$W2 effort_env=uns
 
 # 5. cw review 001 hands the derived base to the Codex companion
 out=$(cw review 001)
-eq "review 001: companion called with the derived base" "$(grep '^node' "$CALLS")" "node cwd=$W1 args=$comp review --wait --base $M"
+eq "review 001: companion called with the derived base" "$(grep '^node' "$CALLS" | head -n1)" "node cwd=$W1 args=$comp review --wait --base $M"
+grep '^node' "$CALLS" | sed -n 2p | grep -q "^node cwd=$W1 args=$comp adversarial-review --wait --base $M Spec compliance check" && ok "review 001: then the spec compliance pass with its focus" || bad "spec pass call: $(grep '^node' "$CALLS")"
 echo "$out" | grep -q 'REVIEW OUT' && ok "review 001 prints the review" || bad "review output: $out"
+eq "review 001: spec verdict recorded as pass" "$(st 001 spec_verdict)" pass
 
 # 6. cw pr 001: auth first, push without -u, one PR; a rerun creates nothing
 mkdir -p "$R/.git/coding-workflow/state"; printf 'Summary\n' > "$R/.git/coding-workflow/state/001.pr.md"
@@ -202,6 +208,7 @@ eq "pr 001: push has no -u" "$(grep '^git push' "$CALLS" | sort -u)" "git push o
 eq "pr 001: branch is on the remote, one commit above the build" "$(git --git-dir="$REMOTE" rev-parse ticket/001~1)" "$C1"
 eq "pr 001: the PR branch holds main's version plus one patch" "$(git --git-dir="$REMOTE" show ticket/001:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" 0.2.13
 eq "pr 001: one PR after two runs" "$(grep -c '^gh pr create' "$CALLS")" 1
+eq "pr 001: the body carries one Spec compliance: pass line, written by cw" "$(grep -cE '^Spec compliance: pass [0-9a-f]{40}$' "$R/.git/coding-workflow/state/001.pr.md")" 1
 grep '^gh pr create' "$CALLS" | grep -q -- '--base main --head ticket/001 --title 001: words ' && ok "pr 001: base main, head ticket/001, titled from the ticket" || bad "pr create args: $(grep '^gh pr create' "$CALLS")"
 
 # 7. merge 001: cw clean removes its worktree; 002's base is the merge-base with main
@@ -237,6 +244,19 @@ eq "ci: fix 1 fails too" "$(ci)" fail; eq "ci: still ci after 2 failing commits"
 git -C "$W2" commit -q --allow-empty -m "002: ci fix 2"; cw pr 002 >/dev/null
 eq "ci: fix 2 fails too" "$(ci)" fail; eq "ci: 2 failed fix attempts end in blocked-ci" "$(st 002 phase)" blocked-ci
 eq "ci: the fix commits went to the one PR" "$(grep -c '^gh pr create' "$CALLS")" 2
+
+# 7c. a ticket whose reviewer says `spec: fail`: fixing, then blocked-review after 2 fix attempts, and its PR never gets a pass line
+ticket 004 specfail none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "004: ticket"; git -C "$R" push -q origin main
+cw start 004 >/dev/null; W4=$R/.worktrees/ticket-004
+mkdir -p "$W4/src/textstats"; fixcommit() { echo "def a(): return $1" > "$W4/src/textstats/words.py"; git -C "$W4" add -A; git -C "$W4" commit -qm "004: try $1"; }
+fixcommit 0; export SPEC_OUT='spec: fail: the ticket asks for a test'
+cw review 004 >/dev/null; eq "spec fail: phase=fixing" "$(st 004 phase)" fixing
+fixcommit 1; cw review 004 >/dev/null; eq "spec fail: fix attempt 1 fails, still fixing" "$(st 004 phase)" fixing
+fixcommit 2; out=$(cw review 004); eq "spec fail: 2 failed fix attempts end in blocked-review" "$(st 004 phase)" blocked-review
+echo "$out" | grep -q 'the ticket asks for a test' && ok "spec fail: the reasons are printed" || bad "spec fail output: $out"
+printf 'Summary\n' > "$R/.git/coding-workflow/state/004.pr.md"; cw pr 004 >/dev/null
+grep -qx 'Spec compliance: fail: the ticket asks for a test' "$R/.git/coding-workflow/state/004.pr.md" && ! grep -q '^Spec compliance: pass' "$R/.git/coding-workflow/state/004.pr.md" && ok "spec fail: its PR body has the fail line and never a pass line" || bad "004 body: $(cat "$R/.git/coding-workflow/state/004.pr.md")"
+unset SPEC_OUT
 
 # 8. the time limit: a claude that outlives E2E_TIMEOUT is killed with everything under it, and the report says so
 ticket 003 sleepy none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "003: ticket"; git -C "$R" push -q origin main

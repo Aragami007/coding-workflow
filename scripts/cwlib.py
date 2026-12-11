@@ -325,6 +325,56 @@ def review_base(root, n):
     return out
 
 
+PLUGIN_JSON = ".claude-plugin/plugin.json"
+VERSION_VALUE = re.compile(r'("version"\s*:\s*")[^"]*(")')
+
+
+def fingerprint(cwd, base):
+    """git patch-id --stable of the diff from `base` to HEAD, without a change that only sets the version in
+    plugin.json: the ticket's own change. '' when there is no diff. -U0 and diff-tree (plumbing, so no user diff config) keep it
+    the same after a merge of main, on any machine. Spec compliance: the verdict is tied to this value."""
+    r = subprocess.run(["git", "diff-tree", "-p", "-U0", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD"],
+                       cwd=cwd, capture_output=True, text=True)
+    if r.returncode or not r.stdout:
+        return ""
+    files, cur = [], None
+    for line in r.stdout.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            cur = [line]
+            files.append(cur)
+        elif cur is not None:
+            cur.append(line)
+    out = []
+    for f in files:
+        if not f[0].rstrip("\n").endswith(PLUGIN_JSON):
+            out += f
+            continue
+        head = [i for i, ln in enumerate(f) if ln.startswith("@@")]
+        if not head:
+            out += f
+            continue
+        kept = f[:head[0]]
+        for a, b in zip(head, head[1:] + [len(f)]):
+            body = [VERSION_VALUE.sub(r"\1V\2", ln) for ln in f[a + 1:b]]  # any version reads the same
+            if [ln[1:] for ln in body if ln[:1] == "-"] != [ln[1:] for ln in body if ln[:1] == "+"]:  # else only the version changed
+                kept += [f[a]] + body
+        if len(kept) > head[0]:  # a hunk is left; a version-only change leaves none and the file drops out
+            out += kept
+    if not out:
+        return ""
+    p = subprocess.run(["git", "patch-id", "--stable"], cwd=cwd, input="".join(out), capture_output=True, text=True)
+    return p.stdout.split()[0] if p.returncode == 0 and p.stdout.split() else ""
+
+
+def stray(wt):
+    """Uncommitted or untracked paths in a worktree (porcelain lines), without sandbox placeholders:
+    an empty file in a dot path is not work."""
+    lines = subprocess.run(["git", "status", "--porcelain"], cwd=wt, capture_output=True, text=True).stdout.splitlines()
+    return [f for f in lines
+            if not (f.startswith("?? ") and any(x.startswith(".") for x in Path(f[3:]).parts)
+                    and (Path(wt) / f[3:]).is_file() and (Path(wt) / f[3:]).stat().st_size == 0)]
+
+
 def transcripts_of(s):
     """Transcript paths of a state dict; an old state file's single transcript_path counts as one."""
     if "transcripts" in s:
