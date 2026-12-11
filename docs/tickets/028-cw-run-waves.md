@@ -1,5 +1,5 @@
 # 028: `cw run` starts tickets wave by wave in tmux windows
-Blocked by: none
+Blocked by: #033
 Builder: claude
 Effort: medium
 Issue: #63
@@ -7,8 +7,7 @@ Issue: #63
 ## Data shape
 Build this only after the merge-queue tickets have merged: once the queue
 merges compliant PRs by itself, starting the next wave is the last manual
-step. When those tickets exist, set `Blocked by:` above to the last of them.
-It also relies on `blockers_of` from `fix/multiple-blockers` (every ticket in
+step. It also relies on `blockers_of` from `fix/multiple-blockers` (every ticket in
 `Blocked by:` counts).
 
 A **wave** is the set of named tickets that are ready to start at one
