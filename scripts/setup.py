@@ -6,6 +6,8 @@ from pathlib import Path
 T = Path(__file__).resolve().parent.parent / "templates"
 root = Path.cwd()
 added = []
+refresh = "--refresh" in sys.argv[1:]
+args = [a for a in sys.argv[1:] if a != "--refresh"]
 
 
 def put(src, dst, mode=None):
@@ -44,7 +46,7 @@ for d in ("docs/adr", "docs/specs", "docs/tickets"):
         keep.touch(); added.append(f"{d}/.gitkeep")
 
 if mode == "new":
-    pkg = re.sub(r"[^a-z0-9]+", "_", (sys.argv[1] if len(sys.argv) > 1 else root.name).lower()).strip("_") or "app"
+    pkg = re.sub(r"[^a-z0-9]+", "_", (args[0] if args else root.name).lower()).strip("_") or "app"
     sk = T / "skeleton" / "python"
     for f in sk.rglob("*"):
         if f.is_file():
@@ -73,28 +75,37 @@ if add:
     gi.write_text(txt + ("\n" if txt and not txt.endswith("\n") else "") + "\n".join(add) + "\n")
     added.append(".gitignore (+" + ",".join(add) + ")")
 
-# settings: merge deny rules and sandbox without removing what is there
-sp = root / ".claude" / "settings.json"
-new = json.loads((T / "settings.json").read_text())
-cur = json.loads(sp.read_text()) if sp.exists() else {}
-deny = cur.setdefault("permissions", {}).setdefault("deny", [])
-before = (list(deny), json.loads(json.dumps(cur.get("sandbox"))))
-deny += [d for d in new["permissions"]["deny"] if d not in deny]
-def merge(dst, src):  # add missing keys and list items; never remove or overwrite
+# settings: add what the template has and the repo lacks; never remove or overwrite
+def merge(dst, src, path=""):  # returns one label per entry added
+    out = []
     for k, v in src.items():
         if isinstance(v, dict):
-            merge(dst.setdefault(k, {}), v)
+            out += merge(dst.setdefault(k, {}), v, f"{path}{k}.")
         elif isinstance(v, list):
-            dst.setdefault(k, []).extend(x for x in v if x not in dst[k])
-        else:
-            dst.setdefault(k, v)
+            cur_l = dst.setdefault(k, [])
+            for x in v:
+                if x not in cur_l:
+                    cur_l.append(x); out.append(f"{path}{k}: {x}")
+        elif k not in dst:
+            dst[k] = v; out.append(f"{path}{k}={json.dumps(v)}")
+    return out
 
 
-merge(cur.setdefault("sandbox", {}), new["sandbox"])
-if (deny, cur.get("sandbox")) != before:
+sp = root / ".claude" / "settings.json"
+cur = json.loads(sp.read_text()) if sp.exists() else {}
+entries = merge(cur, json.loads((T / "settings.json").read_text()))
+if entries:
     sp.parent.mkdir(exist_ok=True)
     sp.write_text(json.dumps(cur, indent=2) + "\n")
     added.append(".claude/settings.json (merged)")
+
+if refresh:  # one line per entry; silent when the repo is current
+    for a in added:
+        if not a.startswith(".claude/settings.json"):
+            print("added " + a)
+    for e in entries:
+        print("settings: added " + e)
+    sys.exit(0)
 
 print(f"mode: {mode}")
 print("added: " + (", ".join(added) if added else "nothing (already set up)"))
