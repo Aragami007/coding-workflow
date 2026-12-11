@@ -145,6 +145,31 @@ def pr_of(root, n):
         return None  # no gh, no remote or no PR: treated as not merged
 
 
+def ci_verdict(checks):
+    """pass, fail or pending for a list of gh check runs (their `bucket` field). Fail waits until nothing is pending."""
+    b = {c.get("bucket") for c in checks}
+    if b - {"pass", "skipping", "fail", "cancel"}:  # pending, or a bucket this code does not know
+        return "pending"
+    return "fail" if b & {"fail", "cancel"} else "pass"
+
+
+CI_ERR = re.compile(r"##\[error\]|\b(error|errors|fail|failed|failure|fatal|panic|traceback|exception|assert\w*)\b|exit code|✗|✘", re.I)
+CI_NOISE = re.compile(r"^##\[(group|endgroup|debug|warning)\]|^(shell|env):|^\s*$")
+
+
+def ci_error_lines(log, cap=25):
+    """The error lines of a `gh run view --log-failed` text, without job/step/timestamp prefixes or setup noise.
+    No line looks like an error: the last 10 non-noise lines. At most `cap` lines."""
+    rows = []
+    for line in log.splitlines():
+        text = re.sub(r"\x1b\[[0-9;]*m", "", line.split("\t", 2)[-1])
+        text = re.sub(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?", "", text).rstrip()
+        if not CI_NOISE.search(text):
+            rows.append(text)
+    errs = [t for t in rows if CI_ERR.search(t)] or rows[-10:]
+    return errs[:cap]
+
+
 def blocker_of(main_root, n, text=None):
     """The blocker ticket number from 'Blocked by:', or None."""
     if text is None:

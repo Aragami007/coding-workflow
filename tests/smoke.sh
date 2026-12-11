@@ -565,4 +565,98 @@ rm "$RC/.code/lint-tickets.py"; o=$(cd "$RC" && python3 "$P/scripts/setup.py" --
 echo "# outside" > "$RC/outside.py"; rm "$RC/.code/lint-tickets.py"; ln -s ../outside.py "$RC/.code/lint-tickets.py"
 (cd "$RC" && python3 "$P/scripts/setup.py" --refresh >/dev/null 2>&1)
 [ "$(cat "$RC/outside.py")" = "# outside" ] && ok "refresh never writes through a symlink out of .code/" || bad "refresh wrote outside .code/"
+# 022: cw ci waits for the PR's checks (stub gh with a scripted queue of check results)
+CI=$T/ci; CIS=$T/cis; mkdir -p "$CIS" "$T/cibin"; mkr "$CI"
+cat > "$T/cibin/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+D, a = os.environ["CIS"], sys.argv[1:]
+open(D + "/calls.log", "a").write("gh " + " ".join(a) + "\n")
+def has(f): return os.path.exists(D + "/" + f)
+def opt(k): return a[a.index(k) + 1] if k in a else None
+if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
+elif a[:2] == ["pr", "list"]:
+    head = open(D + "/head").read().strip() if has("head") else subprocess.run(["git", "rev-parse", "refs/heads/" + opt("--head")], capture_output=True, text=True).stdout.strip()
+    st = open(D + "/prstate").read().strip() if has("prstate") else "OPEN"
+    print("[]" if has("nopr") else json.dumps([{"number": 9, "state": st, "headRefOid": head}]))
+elif a[:2] == ["pr", "checks"]:
+    if has("ciauth"): print("HTTP 401: Bad credentials", file=sys.stderr); sys.exit(4)
+    if has("slow"): import time; time.sleep(30)
+    q = open(D + "/checks.q").read().splitlines()
+    if len(q) > 1: open(D + "/checks.q", "w").write("\n".join(q[1:]) + "\n")
+    if q[0] == "NONE": print("no checks reported on the 'ticket/001' branch", file=sys.stderr); sys.exit(1)
+    print(q[0]); sys.exit(0 if '"fail"' not in q[0] else 1)
+elif a[:2] == ["run", "view"] and "--log-failed" in a: sys.stdout.write(open(D + "/runlog").read())
+else: sys.exit(1)
+PY
+chmod +x "$T/cibin/gh"
+J='{"name":"test","bucket":"%s","link":"https://github.com/o/r/actions/runs/555/job/777"},{"name":"lint","bucket":"pass","link":"https://github.com/o/r/actions/runs/555/job/778"}'
+cq() { : > "$CIS/checks.q"; for b in "$@"; do if [ "$b" = NONE ]; then echo NONE >> "$CIS/checks.q"; else printf "[$J]\n" "$b" >> "$CIS/checks.q"; fi; done; }
+cic() { (cd "$CI" && CIS="$CIS" CW_CI_POLL=0.05 PATH="$T/cibin:$PATH" python3 "$P/scripts/cw" "$@" 2>"$CIS/err"); }   # stdout only; stderr in $CIS/err
+cis() { python3 -c "import json;print(json.load(open('$CI/.git/coding-workflow/state/001.json')).get('$1',''))"; }
+(cd "$CI" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 001 >/dev/null 2>&1); CW1="$CI/.worktrees/ticket-001"
+cq pass; o=$(cic ci 001); [ "$o" = pass ] && [ "$(cis phase)" = ci-pass ] && ok "cw ci prints pass and sets phase=ci-pass" || bad "ci pass: '$o' phase=$(cis phase)"
+cq pending pending pass; : > "$CIS/calls.log"; o=$(cic ci 001); [ "$o" = pass ] && [ "$(grep -c '^gh pr checks' "$CIS/calls.log")" = 3 ] && ok "cw ci polls until the checks settle" || bad "ci polling: '$o' $(grep -c '^gh pr checks' "$CIS/calls.log")"
+grep -q -- '^gh pr checks' "$CIS/calls.log" && ! grep -qE '^gh (pr (merge|edit|create)|run rerun|api)' "$CIS/calls.log" && ok "cw ci only reads" || bad "ci wrote: $(cat "$CIS/calls.log")"
+cq pending; o=$(CW_CI_CALL=0.3 cic ci 001); [ "$o" = pending ] && [ "$(cis phase)" = ci ] && [ "$(cis ci_waited)" -ge 0 ] && ok "per-call limit prints pending, phase stays ci" || bad "ci per-call limit: '$o' phase=$(cis phase)"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_waited=1800 >/dev/null); : > "$CIS/calls.log"; o=$(cic ci 001)
+[ "$o" = pending ] && [ "$(grep -c '^gh pr checks' "$CIS/calls.log")" = 1 ] && grep -q 'used up' "$CIS/err" && ok "after the 30 minute total cw ci reads once, prints pending and says the wait is used up" || bad "ci total limit: '$o' $(grep -c '^gh pr checks' "$CIS/calls.log")"
+cq pass; o=$(cic ci 001); [ "$o" = pass ] && ok "after the total a settled run still prints pass" || bad "ci after total: '$o'"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_waited=0 >/dev/null)
+touch "$CIS/slow"; cq pending; t0=$(date +%s); o=$(CW_CI_CALL=6 cic ci 001); t1=$(date +%s)
+[ "$o" = pending ] && [ $((t1 - t0)) -lt 15 ] && grep -q 'timed out' "$CIS/err" && ok "a gh call that outlasts the per-call limit is cut off: pending within the limit" || bad "ci slow gh: '$o' $((t1 - t0)) s $(cat "$CIS/err")"
+rm "$CIS/slow"; (cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_waited=0 >/dev/null)
+cq NONE; o=$(cic ci 001); [ "$o" = pass ] && grep -qi 'no checks' "$CIS/err" && ok "no checks and no workflows: pass, and says so" || bad "ci no checks: '$o' $(cat "$CIS/err")"
+mkdir -p "$CW1/.github/workflows"; : > "$CW1/.github/workflows/ci.yml"; cq NONE; o=$(CW_CI_CALL=0.2 cic ci 001)
+[ "$o" = pending ] && ok "no checks yet but workflows exist: pending, not pass" || bad "ci no checks with workflows: '$o'"
+rm -r "$CW1/.github"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null)
+touch "$CIS/nopr"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 'cw pr 001' "$CIS/err" && [ "$(cis phase)" = pr ] && ok "no PR yet: no word, exit 1, names cw pr, phase unchanged" || bad "ci no PR: rc=$rc '$o' phase=$(cis phase) $(cat "$CIS/err")"
+rm "$CIS/nopr"; echo CLOSED > "$CIS/prstate"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && ok "closed PR: no word, exit 1" || bad "ci closed PR: rc=$rc '$o'"
+rm "$CIS/prstate"; touch "$CIS/ciauth"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 401 "$CIS/err" && ok "gh errors three times in a row: exit 1 with the error" || bad "ci gh error: rc=$rc '$o' $(cat "$CIS/err")"
+rm "$CIS/ciauth"
+# --log: only the failed job's error lines
+printf 'test\tSet up job\t2026-12-11T10:00:00.1Z ##[group]Run actions/checkout\ntest\tRun tests\t2026-12-11T10:00:01.0Z shell: /usr/bin/bash -e {0}\ntest\tRun tests\t2026-12-11T10:00:02.0Z collected 3 items\ntest\tRun tests\t2026-12-11T10:00:03.0Z FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\ntest\tRun tests\t2026-12-11T10:00:04.0Z ##[error]Process completed with exit code 1.\n' > "$CIS/runlog"
+cq fail; o=$(cic ci 001 --log)
+[ "$(echo "$o" | grep -c .)" = 3 ] && echo "$o" | grep -q 'FAILED tests/test_a.py::test_x' && echo "$o" | grep -q 'run 555' && ! echo "$o" | grep -qE 'checkout|collected|2026-12-11|lint|shell:' && ok "cw ci --log prints a header and only the error lines, trimmed" || bad "ci --log: $o"
+cq pass; o=$(cic ci 001 --log); rc=$?; [ $rc = 0 ] && [ -z "$o" ] && ok "cw ci --log on a passing PR prints nothing and exits 0" || bad "ci --log pass: rc=$rc '$o'"
+mv "$CIS/runlog" "$CIS/runlog.keep"; cq fail; o=$(cic ci 001 --log); rc=$?; mv "$CIS/runlog.keep" "$CIS/runlog"
+[ $rc = 1 ] && grep -q 'gh run view failed' "$CIS/err" && ok "cw ci --log exits 1 when the log cannot be read" || bad "ci --log unreadable: rc=$rc '$o' $(cat "$CIS/err")"
+# fail, fix, pass: a new head that GitHub has not seen yet is pending; a rerun on the same head is not a fix attempt
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_failed= phase=pr >/dev/null)
+cq fail; o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "cw ci prints fail, phase stays ci" || bad "ci fail: '$o' phase=$(cis phase)"
+o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "a failed rerun on the same commit is not a fix attempt" || bad "ci rerun: '$o' phase=$(cis phase)"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_rerun=wait >/dev/null); cq fail pass; o=$(cic ci 001)
+[ "$o" = pass ] && [ "$(cis ci_rerun)" = done ] && ok "right after a rerun, a stale fail is ignored until the new attempt shows" || bad "ci rerun grace: '$o' ci_rerun=$(cis ci_rerun)"
+cq fail; (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null)
+OLD=$(git -C "$CW1" rev-parse HEAD); git -C "$CW1" commit -q --allow-empty -m "fix 1"; echo "$OLD" > "$CIS/head"; cq pass
+o=$(CW_CI_CALL=0.2 cic ci 001); [ "$o" = pending ] && grep -q 'cw pr 001' "$CIS/err" && ok "PR head behind the local commit: pending, names cw pr" || bad "ci stale head: '$o' $(cat "$CIS/err")"
+rm "$CIS/head"; o=$(cic ci 001); [ "$o" = pass ] && [ "$(cis phase)" = ci-pass ] && ok "fail, fix, push, pass ends at ci-pass" || bad "ci after fix: '$o' phase=$(cis phase)"
+# two failed fix attempts: blocked-ci on the third failing commit
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null); cq fail
+o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "second failing commit: still ci" || bad "ci 2nd failing commit: '$o' phase=$(cis phase)"
+git -C "$CW1" commit -q --allow-empty -m "fix 2"; o=$(cic ci 001)
+[ "$o" = fail ] && [ "$(cis phase)" = blocked-ci ] && grep -q 'blocked' "$CIS/err" && ok "2 failed fix attempts: phase=blocked-ci, fail printed, reason on stderr" || bad "ci blocked: '$o' phase=$(cis phase) $(cat "$CIS/err")"
+o=$(cd "$CI" && python3 "$P/scripts/cw" status show); echo "$o" | grep -E '^ 001 ' | grep -q 'BLOCKED-CI' && ok "cw status shows blocked-ci prominently" || bad "status blocked-ci: $o"
+# cw start with phase=ci resumes at step 8; any other phase starts over
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null)
+o=$(cd "$CI" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 001 2>&1 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 001 --resume-ci" ] && [ "$(cis phase)" = ci ] && ok "cw start at phase=ci passes --resume-ci and keeps phase=ci" || bad "start resume: '$o' phase=$(cis phase)"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=blocked-ci >/dev/null)
+o=$(cd "$CI" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 001 2>&1 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 001" ] && [ "$(cis phase)" = queued ] && ok "cw start at another phase starts over" || bad "start no resume: '$o' phase=$(cis phase)"
+# cw pr on an existing PR: updates the body when the body file changed, keeps Closes
+mkdir -p "$CI/.git/coding-workflow/state"; printf '## Summary\nx\n' > "$CI/.git/coding-workflow/state/001.pr.md"
+cat > "$T/cibin/gh" <<GH
+#!/bin/sh
+echo "gh \$*" >> "$CIS/calls.log"
+case "\$1 \$2" in
+  "auth status") echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" ;;
+  "pr list") echo '[{"number":9,"url":"https://example.test/pull/9"}]' ;;
+esac
+GH
+printf '#!/bin/sh\nif [ "$1" = push ]; then exit 0; fi\nexec %s "$@"\n' "$REAL_GIT" > "$T/cibin/git"; chmod +x "$T/cibin/git"
+(cd "$CI" && python3 "$P/scripts/cw" status set 001 pr_body= >/dev/null); : > "$CIS/calls.log"
+cic pr 001 >/dev/null; [ "$(grep -c '^gh pr edit' "$CIS/calls.log")" = 0 ] && ok "cw pr on an old PR with no stored body hash edits nothing" || bad "pr edit without hash: $(cat "$CIS/calls.log")"
+cic pr 001 >/dev/null; [ "$(grep -c '^gh pr edit' "$CIS/calls.log")" = 0 ] && ok "cw pr rerun with the same body edits nothing" || bad "pr edit same body: $(cat "$CIS/calls.log")"
+printf '## Summary\nx\n\nCI fix: pin the lint version\n' > "$CI/.git/coding-workflow/state/001.pr.md"; cic pr 001 >/dev/null
+grep -q "^gh pr edit 9 --body-file $CI/.git/coding-workflow/state/001.pr.md$" "$CIS/calls.log" && ok "cw pr rerun with a changed body updates the PR body" || bad "pr edit changed body: $(cat "$CIS/calls.log")"
 exit $fails

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|next|review|doctor|status|watch. Standard library only; safe to rerun."""
-import json, os, re, shutil, subprocess, sys, time
+"""cw start|clean|issues|pr|pr --docs|next|review|ci|doctor|status|watch. Standard library only; safe to rerun."""
+import hashlib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
 
 
 EFFORTS = L.EFFORTS
-LATE = ("review", "fixing", "blocked-review", "pr", "merged")
+LATE = ("review", "fixing", "blocked-review", "pr", "ci", "ci-pass", "blocked-ci", "merged")
 
 
 def repo():
@@ -60,12 +60,13 @@ def start(n, flags=()):
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     advisor = "opus" if builder == "claude" else None
-    L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", phase="queued",
-             advisor=advisor, effort=effort, transcripts=[], advisor_calls=0)
+    resume = L.load(root, n).get("phase") == "ci"  # PR is open and CI is running: build step 8 only
+    L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", advisor=advisor, effort=effort,
+             **({} if resume else dict(phase="queued", transcripts=[], advisor_calls=0)))
     os.chdir(wt)
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}  # it would override --effort
     cmd = ["claude", "--model", "sonnet", "--effort", effort] + (["--advisor", advisor] if advisor else [])
-    os.execvpe("claude", cmd + [" ".join([f"/code:build {n}", *flags])], env)
+    os.execvpe("claude", cmd + [" ".join([f"/code:build {n}", *flags, *(["--resume-ci"] if resume else [])])], env)
 
 
 def clean(closed):
@@ -93,7 +94,7 @@ def states(root):
 def stalled(s):
     pid = s.get("pid")
     alive = bool(pid) and Path(f"/proc/{pid}").exists()
-    return not alive and L.now() - s.get("last_activity", 0) > 600 and s.get("phase") not in ("merged", "pr")
+    return not alive and L.now() - s.get("last_activity", 0) > 600 and s.get("phase") not in ("merged", "pr", "ci-pass") and not s.get("phase", "").startswith("blocked-")
 
 
 def ago(t):
@@ -140,10 +141,11 @@ def watch(n=None, once=False):
             out.append(f"{merged}/{len(ss)} tickets merged\n")
             out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'adv':4} {'PR':5} active")
             for s in ss:
-                ph = "stalled" if stalled(s) else s.get("phase", "-")
+                ph = "stalled" if stalled(s) else s.get("phase", "-").upper() if s.get("phase", "").startswith("blocked-") else s.get("phase", "-")
                 out.append(f" {s['ticket']:4} {title_of(root, s['ticket'])[:26]:26} {s.get('builder', '-'):8} {ph:10} "
                            f"{s.get('check', '-'):6} {adv_cell(s):4} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
                            + ("  NO ADVISOR CALLS" if no_advisor(s) else "")
+                           + ("  NEEDS YOU" if s.get("phase", "").startswith("blocked-") else "")
                            + ("  worktree left behind" if s.get("merged") and Path(s.get("worktree", "/x")).exists() else ""))
         if tick % 6 == 0:
             nxt = L.next_step(root)
@@ -167,12 +169,18 @@ def pr(n):
     if L.push(root, branch):
         sys.exit(1)
     old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
+    issue = L.issue_of(tf.read_text())
+    if issue and f"Closes #{issue}" not in body.read_text():  # not appended twice after a failed create
+        body.write_text(body.read_text().rstrip("\n") + f"\n\nCloses #{issue}\n")
+    digest = hashlib.sha256(body.read_bytes()).hexdigest()
     if old:
         url, num = old[0].get("url", ""), old[0]["number"]
+        known = L.load(root, n).get("pr_body")
+        if known and known != digest:  # the body file changed (a CI fix note): update the PR; a body edited on GitHub is kept otherwise
+            r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(body)], cwd=root, capture_output=True, text=True)
+            if r.returncode:
+                sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
     else:
-        issue = L.issue_of(tf.read_text())
-        if issue and f"Closes #{issue}" not in body.read_text():  # not appended twice after a failed create
-            body.write_text(body.read_text().rstrip("\n") + f"\n\nCloses #{issue}\n")
         r = subprocess.run(["gh", "pr", "create", "--base", L.base_branch(root, n).removeprefix("origin/"), "--head", branch,
                             "--title", f"{n}: {L.ticket_title(tf)}", "--body-file", str(body)],
                            cwd=root, capture_output=True, text=True)
@@ -181,7 +189,110 @@ def pr(n):
         url = r.stdout.strip().splitlines()[-1]
         num = int(url.rstrip("/").rsplit("/", 1)[-1]) if url.rstrip("/").rsplit("/", 1)[-1].isdigit() else None
     print(url)
-    L.update(root, n, pr=num, pr_url=url)
+    L.update(root, n, pr=num, pr_url=url, pr_body=digest)
+
+
+def ci(n, log=False):
+    """Wait for the PR's checks; print pass, fail or pending. --log prints the failed job's error lines instead.
+    Reads only. Limits in seconds, CW_CI_POLL, CW_CI_CALL and CW_CI_TOTAL override them (tests): poll 20, per call 540, per ticket 1800."""
+    root, branch = repo(), f"ticket/{n}"
+    L.need_gh(root)
+    poll, per_call, total = (float(os.environ.get(k, d)) for k, d in (("CW_CI_POLL", 20), ("CW_CI_CALL", 540), ("CW_CI_TOTAL", 1800)))
+    wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    flows = (wt if wt.is_dir() else Path(root)) / ".github" / "workflows"
+
+    def gh(args, budget):  # (returncode, stdout, stderr); returncode None when gh ran past its time
+        try:
+            r = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True, timeout=budget)
+            return r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired:
+            return None, "", f"gh {' '.join(args[:2])} timed out after {budget:g} s"
+
+    def look(budget=60):  # (verdict, checks, note); verdict None = gh failed. Every gh call here stops at `budget` seconds.
+        rc, out, err = gh(["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid", "--limit", "1"], budget)
+        if rc is None or (rc and not out.strip()):
+            return None, [], err.strip()
+        try:
+            prs = json.loads(out)
+        except ValueError:
+            return None, [], out.strip()
+        if not prs:
+            sys.exit(f"cw: no PR for {branch} yet; run cw pr {n}")
+        if prs[0]["state"] != "OPEN":
+            sys.exit(f"cw: PR #{prs[0]['number']} is {prs[0]['state'].lower()}")
+        tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
+        rc, out, err = gh(["pr", "checks", str(prs[0]["number"]), "--json", "name,bucket,link"], budget)
+        if rc is None:
+            return None, [], err
+        try:
+            checks = json.loads(out)
+        except ValueError:
+            checks = [] if "no checks reported" in err else None
+        if checks is None:
+            return None, [], (err or out).strip()
+        if prs[0].get("headRefOid") != tip:  # the push is new: GitHub still shows the old head's checks
+            return "pending", checks, f"PR head {str(prs[0].get('headRefOid'))[:9]} is not the local tip {tip[:9]}; if the push is missing, run cw pr {n}"
+        if not checks:
+            return ("pending", checks, "no checks yet; the repo has workflows") if flows.is_dir() else ("pass", checks, "the PR has no checks")
+        return L.ci_verdict(checks), checks, ""
+
+    if log:
+        verdict, checks, note = look()
+        if verdict is None:
+            sys.exit(f"cw: gh pr checks failed: {note}")
+        seen, unread = set(), False
+        for c in (c for c in checks if c.get("bucket") in ("fail", "cancel")):
+            run = re.search(r"/runs/(\d+)", c.get("link", ""))
+            if not run:
+                print(f"== {c['name']}: {c.get('link', 'no link')}")
+            elif run[1] not in seen:
+                seen.add(run[1])
+                names = ", ".join(x["name"] for x in checks if x.get("bucket") in ("fail", "cancel") and f"/runs/{run[1]}" in x.get("link", ""))
+                rc, out, err = gh(["run", "view", run[1], "--log-failed"], 60)
+                print(f"== run {run[1]}: {names}")
+                unread = unread or rc != 0
+                print("\n".join(L.ci_error_lines(out)) if rc == 0 else f"gh run view failed: {err.strip()}", file=sys.stderr if rc else sys.stdout)
+        sys.exit(1 if unread else 0)
+    s = L.load(root, n)
+    waited = float(s.get("ci_waited") or 0)
+    left = min(per_call, max(0.0, total - waited))
+    rerun = s.get("ci_rerun") == "wait"  # a rerun was just requested: the old attempt's fail may still show for a moment
+    start, errors, first = time.monotonic(), 0, True
+    try:
+        while True:
+            gone = time.monotonic() - start
+            if not first and left - gone < 5:  # a poll that cannot finish before the deadline is not started
+                break
+            verdict, checks, note = look(min(60.0, max(5.0, left - gone)))
+            if first:  # look() exits when there is no open PR, so a missing PR never leaves phase=ci behind
+                L.update(root, n, phase="ci", last_activity=L.now())
+                first = False
+            errors = errors + 1 if verdict is None else 0
+            if errors >= 3:
+                sys.exit(f"cw: gh pr checks failed: {note}")
+            gone = time.monotonic() - start
+            if rerun and verdict == "fail" and gone < 45:
+                verdict = "pending"
+            if verdict in ("pass", "fail") or gone >= left:
+                break
+            time.sleep(min(poll, max(0.0, left - gone)))
+    finally:
+        L.update(root, n, ci_waited=round(waited + time.monotonic() - start), **({"ci_rerun": "done"} if rerun else {}))
+    verdict = verdict or "pending"
+    if verdict == "pending" and waited + time.monotonic() - start >= total:
+        note = f"{note}; the {total / 60:g} minute total wait for CI is used up".lstrip("; ")
+    if note:
+        print(f"cw: {note}", file=sys.stderr)
+    if verdict == "pass":
+        L.update(root, n, phase="ci-pass")
+    elif verdict == "fail":
+        tip, failed = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1], list(L.load(root, n).get("ci_failed") or [])
+        failed = failed if tip in failed else failed + [tip]
+        L.update(root, n, ci_failed=failed)
+        if len(failed) >= 3:  # the first failure plus 2 fix attempts
+            L.update(root, n, phase="blocked-ci")
+            print(f"cw: blocked: CI failed on {len(failed)} commits (2 fix attempts). Stop and tell the user.", file=sys.stderr)
+    print(verdict)
 
 
 def review(n, focus=None):
@@ -317,10 +428,11 @@ def main():
     elif c == "pr" and len(a) == 2: pr(a[1])
     elif c == "issues": L.need_gh(repo()); print("\n".join(L.sync_issues(repo())))
     elif c == "next": print(L.next_step(repo()))
+    elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(a[1], len(a) == 3)
     elif c == "doctor": doctor()
     elif c == "review" and len(a) >= 2: review(a[1], a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
     elif c == "watch": watch(a[1] if len(a) > 1 else None)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | doctor | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":
