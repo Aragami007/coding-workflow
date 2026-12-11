@@ -287,13 +287,24 @@ grep -qx "node $comp adversarial-review --wait --base $want auth flow" "$T/node.
 (cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
 o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
-# cw review is the Codex review: it must refuse a ticket that Codex built (031 was reviewed by its own builder)
-(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"
-o=$(cwx review 001); rc=$?
-[ $rc -ne 0 ] && echo "$o" | grep -q 'reviewer' && [ ! -s "$T/node.log" ] && ok "cw review refuses a Codex-built ticket and names the reviewer agent" || bad "review of codex-built ticket: rc=$rc $o $(cat "$T/node.log")"
-o=$(cwx review 001 --adversarial "x"); rc=$?
-[ $rc -ne 0 ] && [ ! -s "$T/node.log" ] && ok "cw review --adversarial refuses a Codex-built ticket too" || bad "adversarial codex-built: rc=$rc $o"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null)
+# cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
+mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
+cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
+o=$(cwr 001); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q '^CLAUDE REVIEW$' && [ ! -s "$T/node.log" ] && ok "cw review of a Codex-built ticket runs Claude, not Codex" || bad "codex-built review: rc=$rc $o $(cat "$T/node.log")"
+echo "$o" | grep -q 'built by codex; reviewed by claude' && ok "cw review names the builder and the reviewer" || bad "review banner: $o"
+grep -q -- '--tools Read,Grep,Glob' "$T/claude.log" && grep -q -- "--add-dir $W" "$T/claude.log" && grep -q -- '--model sonnet' "$T/claude.log" && ok "Claude review: read-only tools, worktree via --add-dir, the reviewer agent's model" || bad "claude args: $(head -1 "$T/claude.log")"
+! grep -q "^pwd $W" "$T/claude.log" && grep -q 'env CLAUDECODE=unset' "$T/claude.log" && ok "Claude review runs outside the worktree (no ticket hooks) and not as a nested session" || bad "claude cwd/env: $(grep -E '^(pwd|env)' "$T/claude.log")"
+grep -q '^diff --git' "$T/claude.log" && grep -q 'docs/tickets/001-demo.md' "$T/claude.log" && grep -q 'You never edit' "$T/claude.log" && ok "Claude review gets the diff, the ticket path and the reviewer rules" || bad "claude prompt: $(cat "$T/claude.log" | head -20)"
+: > "$T/claude.log"; cwr 001 --adversarial "auth flow" >/dev/null
+grep -q 'Adversarial focus: auth flow' "$T/claude.log" && ok "Claude review --adversarial passes the focus" || bad "claude adversarial: $(cat "$T/claude.log" | head -5)"
+CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claude's code" || bad "claude review exit code"
+: > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --same-vendor-review); rc=$?
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && echo "$o" | grep -q 'same-vendor override' && ok "--same-vendor-review on a Codex-built ticket runs Codex and says so" || bad "same-vendor: rc=$rc $o"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
+o=$(cwr 001); rc=$?
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review of a Claude-built ticket runs Codex, not Claude" || bad "claude-built review: rc=$rc $o $(cat "$T/claude.log")"
 # exclusions match the exact commands the build skill runs, quotes and rtk prefix included
 cp "$P/templates/settings.json" "$W/.claude/settings.json"
 for c in 'python3 "/p/code/0.2.0-rc1/scripts/cw" review 001' 'python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk git push -u origin ticket/001' 'rtk gh pr create --base main'; do

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """cw start|clean|issues|pr|pr --docs|restack|next|review|ci|doctor|status|watch. Standard library only; safe to rerun."""
-import hashlib, json, os, re, shutil, subprocess, sys, time
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
@@ -422,25 +422,52 @@ def ci(n, log=False):
     print(verdict)
 
 
-def review(n, focus=None):
-    """Cross-vendor review of ticket NNN through the Codex companion. Runs outside the sandbox."""
+def review(n, focus=None, same_vendor=False):
+    """Cross-vendor review of ticket NNN: the vendor that did not build it reviews it. Runs outside the sandbox.
+    Builder claude: the Codex companion. Builder codex: a headless Claude with the reviewer agent's instructions.
+    same_vendor (the user's --same-vendor-review override only) picks the builder's own vendor instead."""
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     if not wt.is_dir():
         sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
-    if L.load(root, n).get("builder") == "codex":  # the review must come from the vendor that did not build
-        sys.exit(f"cw: ticket {n} was built by Codex, so Codex must not review it. "
-                 "Spawn the `reviewer` agent with the ticket and the diff instead (build step 6).")
-    comp = L.codex_companion()
-    if not comp:
-        sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
     try:
         base = L.review_base(wt, n)
     except L.NoBase as e:
         sys.exit(f"cw: {e}")
-    args = ["review", "--wait", "--base", base] if focus is None else ["adversarial-review", "--wait", "--base", base] + ([focus] if focus else [])
-    sys.exit(subprocess.run(["node", str(comp)] + args, cwd=wt).returncode)
+    builder = L.load(root, n).get("builder") or "claude"
+    reviewer = builder if same_vendor else ("claude" if builder == "codex" else "codex")
+    print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (same-vendor override)' if same_vendor else ''}", file=sys.stderr)
+    if reviewer == "codex":
+        comp = L.codex_companion()
+        if not comp:
+            sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
+        args = ["review", "--wait", "--base", base] if focus is None else ["adversarial-review", "--wait", "--base", base] + ([focus] if focus else [])
+        sys.exit(subprocess.run(["node", str(comp)] + args, cwd=wt).returncode)
+    sys.exit(claude_review(wt, n, base, focus))
 
+
+def claude_review(wt, n, base, focus):
+    """A read-only headless Claude review, printed verbatim. It runs from a scratch folder, not the worktree,
+    so the ticket hooks (scope guard, Stop backstop) stay out of it; it reads the worktree through --add-dir."""
+    agent = (Path(__file__).resolve().parent.parent / "agents" / "reviewer.md").read_text()
+    rules = agent.split("---", 2)[2].strip() if agent.startswith("---") else agent
+    model = (re.search(r"^model:\s*(\S+)", agent, re.M) or [None, "sonnet"])[1]
+    tf = L.ticket_file(wt, n)
+    diff = L.sh(["git", "diff", f"{base}...HEAD"], wt)[1]
+    prompt = (f"Review ticket {n}. Worktree: {wt}\nTicket: {tf or 'docs/tickets/' + n + '-*.md (missing)'}\n"
+              f"Review base: {base}\nRead the ticket, CODING_STANDARDS.md and GLOSSARY.md in the worktree if present.\n"
+              + (f"Adversarial focus: {focus or 'the riskiest change'}. Look hard for ways this breaks.\n" if focus is not None else "")
+              + f"\nDiff (git diff {base[:9]}...HEAD):\n{diff}\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")}
+    cmd = ["claude", "-p", "--model", model, "--append-system-prompt", rules, "--tools", "Read,Grep,Glob",
+           "--allowedTools", "Read,Grep,Glob", "--add-dir", str(wt), "--strict-mcp-config",
+           "--disable-slash-commands", "--no-session-persistence"]
+    with tempfile.TemporaryDirectory(prefix="cw-review-") as tmp:
+        try:
+            return subprocess.run(cmd, cwd=tmp, input=prompt, text=True, env=env).returncode
+        except OSError as e:
+            print(f"cw: cannot run claude for the review: {e}", file=sys.stderr)
+            return 1
 
 def settings_missing(root):
     """Count template entries the repo's .claude/settings.json lacks (lists: items; scalars: absent keys)."""
@@ -567,11 +594,14 @@ def main():
     elif c == "next": print(L.next_step(repo()))
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
     elif c == "doctor": doctor()
-    elif c == "review" and len(a) >= 2: review(pad(a[1]), a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
+    elif c == "review" and len(a) >= 2:
+        rest = [x for x in a[2:] if x != "--same-vendor-review"]
+        review(pad(a[1]), rest[1] if len(rest) > 1 and rest[0] == "--adversarial" else "" if rest[:1] == ["--adversarial"] else None,
+               same_vendor="--same-vendor-review" in a[2:])
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | review NNN [--adversarial FOCUS] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | review NNN [--adversarial FOCUS] [--same-vendor-review] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":

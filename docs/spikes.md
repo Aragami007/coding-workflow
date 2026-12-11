@@ -141,6 +141,6 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 
 ## A Codex-built ticket reviewed by Codex (031, 0.2.14)
 
-- Symptom: ticket 031 (`Builder: codex`) reported "Codex built it" and then "cw review ran the review with Codex". The PR (#72) carried only Codex review notes. Build step 6 says a Codex-built ticket is reviewed by the `reviewer` agent; `cw review` is the Codex review for Claude-built tickets.
-- Root cause: `cw review` never checked the builder, so a session that took the wrong branch of step 6 was not stopped.
-- Fix: `cw review` (plain and `--adversarial`) refuses when the ticket's state says `builder: codex`, names the `reviewer` agent, and calls nothing. Smoke: two cases, failing before the fix. Version 0.2.14, leaving 0.2.13 to ticket 029, which merges first.
+- Symptom: ticket 031 (`Builder: codex`) reported "Codex built it" and then "cw review ran the review with Codex". PR #72 carried only Codex review notes.
+- Root cause: the review had two doors. `cw review` always called Codex; for a Codex build, build step 6 asked the session to spawn the `reviewer` agent instead. The session took the wrong door and nothing stopped it.
+- Fix: one door. `cw review NNN` reads the builder from the ticket state and calls the other vendor: the Codex companion for a Claude build, a headless read-only Claude (`claude -p`, the `reviewer` agent's rules and model, tools Read/Grep/Glob, the worktree through `--add-dir`) for a Codex build. The Claude review runs from a scratch folder so the ticket hooks stay out, and without `CLAUDECODE` so it is not refused as a nested session. `--same-vendor-review` (user override only) picks the builder's vendor. Build step 6 is one command for both builders. Smoke: 9 cases, 8 failing before the fix. A live Claude review was not run here (no sign-in in the cloud workspace); the CLI accepted every flag.

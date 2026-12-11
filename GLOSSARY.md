@@ -15,7 +15,7 @@ The vendor that writes a ticket's code, set per ticket by its `Builder:` line: `
 _Avoid_: implementer, coder
 
 **Reviewer**:
-The vendor that did not build a ticket and reviews its diff; Codex via `cw review` for Claude-built tickets, the `reviewer` agent for Codex-built ones.
+The vendor that did not build a ticket and reviews its diff. `cw review NNN` picks it from the ticket's builder: Codex for a Claude build, a headless Claude with the `reviewer` agent's rules for a Codex build.
 _Avoid_: checker, auditor
 
 **Cross-vendor review**:
