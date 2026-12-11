@@ -509,4 +509,27 @@ o=$(cd "$T/r9" && GHAUTH=keyring CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH"
 echo "$o" | grep -q '^FAIL gh auth: token in the system keyring' && ok "cw doctor fails a keyring-only gh token" || bad "doctor keyring: $o"
 o=$(cd "$T/r9" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1)
 echo "$o" | grep -q '^ok   gh auth: logged in, token in a file' && ok "cw doctor passes a file-stored gh token" || bad "doctor file token: $o"
+# 016: setup.py --refresh brings an old settings file up to the template
+RF=$T/rf; mkdir -p "$RF/.claude"; (cd "$RF" && git init -q -b main . && python3 "$P/scripts/setup.py" >/dev/null)
+printf '{"permissions":{"deny":["Bash(custom:*)"]},"sandbox":{"allowUnsandboxedCommands":true,"excludedCommands":["mine *"]}}\n' > "$RF/.claude/settings.json"
+o=$(cd "$RF" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); echo "$o" | grep -q '^FAIL settings.*lack [0-9]* template entries.*--refresh' && ok "cw doctor fails the settings line before refresh" || bad "doctor settings before: $o"
+cp "$RF/.claude/settings.json" "$T/rf.good"; echo '{bad' > "$RF/.claude/settings.json"
+o=$(cd "$RF" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); echo "$o" | grep -q '^FAIL settings.*not valid JSON' && ok "cw doctor names invalid settings JSON" || bad "doctor bad json: $o"
+cp "$T/rf.good" "$RF/.claude/settings.json"
+o=$(cd "$RF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+echo "$o" | grep -q 'rtk git push' && ok "refresh prints one line per entry added" || bad "refresh output: $o"
+python3 - "$RF/.claude/settings.json" "$P/templates/settings.json" <<'PY' && ok "refresh adds every template entry, keeps custom rule, order and scalar" || bad "refresh merge result"
+import json, sys
+c, t = (json.load(open(f)) for f in sys.argv[1:])
+def chk(c, t):
+    for k, v in t.items():
+        if isinstance(v, dict): chk(c[k], v)
+        elif isinstance(v, list): assert all(x in c[k] for x in v)
+chk(c, t)
+assert c["permissions"]["deny"][0] == "Bash(custom:*)" and c["sandbox"]["excludedCommands"][0] == "mine *"
+assert c["sandbox"]["allowUnsandboxedCommands"] is True and c["sandbox"]["enabled"] is True
+PY
+o=$(cd "$RF" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); echo "$o" | grep -q '^ok   settings' && ok "cw doctor passes the settings line after refresh" || bad "doctor settings after: $o"
+b=$(md5sum "$RF/.claude/settings.json"); o=$(cd "$RF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+[ -z "$o" ] && [ "$b" = "$(md5sum "$RF/.claude/settings.json")" ] && ok "second refresh prints nothing and changes nothing" || bad "second refresh: $o"
 exit $fails

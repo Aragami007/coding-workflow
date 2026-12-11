@@ -14,6 +14,7 @@ Put the `cw` shim on your PATH: `install -m755 <plugin dir>/scripts/cw-shim ~/.l
 ## Flow
 `/code:setup-workflow` (once per repo) → `/code:grill-with-docs` → `/code:to-spec` → `/code:tickets` → `cw start NNN` (runs `/code:build NNN` in `.worktrees/ticket-NNN`) → you merge → `cw clean` → `/code:retro`.
 `cw watch` shows the dashboard.
+Repo set up with an older plugin version? Run `python3 <plugin dir>/scripts/setup.py --refresh` to add the template's new settings entries. `cw doctor` tells you when.
 
 ## Develop
 ```bash
