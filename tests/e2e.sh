@@ -37,7 +37,7 @@ elif a[:2] == ["pr", "list"]:
     print(json.dumps([dict(p, headRefOid=tip) for p in prs if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper())]))
 elif a[:2] == ["pr", "create"]:
     n = len(prs) + 1
-    prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "reviewDecision": "",
+    prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "baseRefName": opt("--base"), "reviewDecision": "",
                 "url": f"https://github.com/o/r/pull/{n}"})
     json.dump(prs, open(D + "/prs", "w")); print(prs[-1]["url"])
 elif a[:2] == ["pr", "edit"]: pass
@@ -213,7 +213,7 @@ out=$(cw restack 002); rc=$?
 eq "restack 002: exits 0" "$rc" 0
 eq "restack 002: only its own commit sits on origin/main" "$(git -C "$W2" log --format=%s origin/main..HEAD)" "002: work"
 eq "restack 002: branch pushed to the remote" "$(git --git-dir="$REMOTE" rev-parse ticket/002)" "$(git -C "$W2" rev-parse HEAD)"
-eq "restack 002: one leased push, to ticket/002 only" "$(grep '^git push --force-with-lease' "$CALLS")" "git push --force-with-lease=refs/heads/ticket/002: origin ticket/002:ticket/002"
+eq "restack 002: one leased push, to ticket/002 only" "$(grep '^git push --no-follow-tags' "$CALLS")" "git push --no-follow-tags --force-with-lease=refs/heads/ticket/002: origin ticket/002:ticket/002"
 eq "restack 002: phase unchanged" "$(st 002 phase)" green
 
 # 7b. CI after the PR opens (step 8 of the build skill): the stub gh scripts the check results, the commands are the ones the skill runs

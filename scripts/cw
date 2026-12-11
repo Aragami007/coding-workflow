@@ -221,12 +221,14 @@ def restack(n):
     b = b.zfill(3)
     if git("branch", "--show-current")[1] != branch:
         sys.exit(f"cw: {wt} must have {branch} checked out")
-    if git("status", "--porcelain", "--untracked-files=no")[1]:
-        sys.exit(f"cw: {wt} has uncommitted changes; commit or discard them, then rerun")
+    stray = [f for f in git("status", "--porcelain")[1].splitlines()  # a sandbox placeholder is an empty file in a dot path: not work
+             if not (f.startswith("?? ") and any(x.startswith(".") for x in Path(f[3:]).parts) and (wt / f[3:]).is_file() and (wt / f[3:]).stat().st_size == 0)]
+    if stray:
+        sys.exit(f"cw: {wt} has uncommitted or untracked files ({stray[0][3:]}); commit or discard them, then rerun")
     L.need_gh(root)
-    merged = L.gh_json(["pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "number,headRefOid", "--limit", "1"], root, [])
-    if not merged:
-        sys.exit(f"cw: the PR of blocker ticket {b} is not merged (or gh cannot say); restack after it merges")
+    merged = L.gh_json(["pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "number,headRefOid,baseRefName", "--limit", "1"], root, [])
+    if not merged or merged[0].get("baseRefName") != "main":
+        sys.exit(f"cw: the PR of blocker ticket {b} is not merged into main (or gh cannot say); restack after it merges")
     if subprocess.run(["git", "fetch", "-q", "origin"], cwd=wt).returncode:
         sys.exit("cw: git fetch origin failed")
     rev = lambda ref: L._rev(wt, f"{ref}^{{commit}}")
@@ -235,24 +237,30 @@ def restack(n):
         sys.exit("cw: origin/main does not exist")
     oid = merged[0].get("headRefOid")  # the merged PR's last commit; the branches may be deleted
     blocker = next((r for r in (oid and rev(oid), rev(f"origin/ticket/{b}"), rev(f"ticket/{b}")) if r), None)
-    prev = L.load(root, n).get("restack_old") or None  # tip before an earlier restack whose check failed: it was not pushed
-    if remote and not anc(remote, old) and remote != prev:
+    st = L.load(root, n)
+    prev_old, prev_remote = st.get("restack_old") or None, st.get("restack_remote") or None  # an earlier restack that was not pushed
+    if remote and not anc(remote, old) and remote != prev_remote:
         sys.exit(f"cw: origin/{branch} has commits that {branch} lacks (someone pushed). Nothing changed; merge or reset first.")
     pr_url = lambda: next(iter(L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], root, [])), {}).get("url", "no open PR")
     already = anc(m, old) and (not blocker or anc(blocker, m) or not anc(blocker, old))
     if not already:
-        if not blocker or not anc(blocker, old):
-            sys.exit(f"cw: the tip of blocker {b} is not in {branch}'s history; this ticket is not stacked on it")
-        r = subprocess.run(["git", "rebase", "--onto", m, blocker], cwd=wt, capture_output=True, text=True)
+        if not blocker:
+            sys.exit(f"cw: cannot find the tip of blocker {b}; fetch it, then rerun")
+        base = git("merge-base", blocker, old)[1]  # where the ticket left the blocker's branch; the blocker may have advanced since
+        if not base or git("rev-list", "--count", f"{base}..{old}")[1] != git("rev-list", "--count", f"{base}..{old}", f"^{m}")[1]:
+            sys.exit(f"cw: {branch} does not sit on blocker {b} alone (it holds commits of origin/main); rebase by hand or reset it, then rerun")
+        if git("rev-list", "--merges", f"{base}..{old}")[1]:
+            sys.exit(f"cw: {branch} has merge commits above blocker {b}; a rebase would drop their edits. Rebase by hand, then rerun")
+        L.update(root, n, restack_old=old, restack_remote=remote or "")
+        r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "rebase", "--onto", m, base], cwd=wt, capture_output=True, text=True)
         if r.returncode:
             files = git("diff", "--name-only", "--diff-filter=U")[1] or (r.stderr or r.stdout).strip()
             git("rebase", "--abort")
             L.update(root, n, phase="blocked-rebase", last_activity=L.now())
             print(f"cw: rebase of {branch} onto origin/main conflicts; aborted, branch left at {old}"
                   f"{'' if rev('HEAD') == old else ' (WARNING: tip differs, check git reflog)'}.\nconflicting files:\n{files}\n"
-                  f"PR: {pr_url()}\nnext: in {wt} run `git rebase --onto origin/main {blocker[:9]}`, resolve the conflicts, then `cw restack {n}`.", file=sys.stderr)
+                  f"PR: {pr_url()}\nnext: in {wt} run `git rebase --onto origin/main {base[:9]}`, resolve the conflicts, then `cw restack {n}`.", file=sys.stderr)
             sys.exit(1)
-        L.update(root, n, restack_old=old)
     new = rev("HEAD")
     if already and remote == new:
         print(f"cw: {branch} is already on origin/main and pushed; nothing to do")
@@ -262,16 +270,22 @@ def restack(n):
             print(((r.stdout + r.stderr).strip() if r else "no ./check in the worktree") + f"\ncw: ./check full failed after the restack; nothing pushed.\n"
                   f"old tip {old}, rebased tip {new}. To undo: git -C {wt} reset --hard {old}", file=sys.stderr)
             sys.exit(1)
-        r = subprocess.run(["git", "push", f"--force-with-lease=refs/heads/{branch}:{remote or ''}", "origin", f"{branch}:{branch}"],
+        r = subprocess.run(["git", "push", "--no-follow-tags", f"--force-with-lease=refs/heads/{branch}:{remote or ''}", "origin", f"{branch}:{branch}"],
                            cwd=wt, capture_output=True, text=True)
         if r.returncode:
             print(f"{(r.stderr or r.stdout).strip()}\ncw: push rejected (the lease); nothing else changed.\nold tip {old}, rebased tip {new}.", file=sys.stderr)
             sys.exit(1)
-        L.update(root, n, restack_old="")
+        L.update(root, n, restack_old="", restack_remote="")
         body = L.state_dir(root) / f"{n}.pr.md"
-        if body.exists() and not already:
-            body.write_text(body.read_text().rstrip("\n") + f"\n\nBranch rewrite: `cw restack` rebased {branch} onto main and force-pushed it (old tip {old[:9]}, new tip {new[:9]}).\n")
-    prs = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,baseRefName", "--limit", "1"], root, [])
+        if body.exists() and (not already or prev_old):
+            body.write_text(body.read_text().rstrip("\n") + f"\n\nBranch rewrite: `cw restack` rebased {branch} onto main and force-pushed it (old tip {(prev_old or old)[:9]}, new tip {new[:9]}).\n")
+    r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,baseRefName", "--limit", "1"], cwd=root, capture_output=True, text=True)
+    try:
+        prs = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        prs = None
+    if prs is None:
+        sys.exit(f"cw: pushed {branch}, but the PR lookup failed: {(r.stderr or r.stdout).strip()}. Rerun cw restack {n} to retarget the PR.")
     if prs and prs[0].get("baseRefName") == f"ticket/{b}":
         r = subprocess.run(["gh", "pr", "edit", str(prs[0]["number"]), "--base", "main"], cwd=root, capture_output=True, text=True)
         if r.returncode:
