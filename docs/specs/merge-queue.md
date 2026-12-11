@@ -161,13 +161,18 @@ by the user.
   attempts, the phase is `blocked-review` and the build stops.
 
 ### Fingerprint
-- The fingerprint is `git patch-id --stable` of the ticket's own diff against
-  its Review base. For a PR into `main`, the Review base is
+- The fingerprint is a hash of the ticket's own diff against its Review base,
+  with 3 lines of context and without hunk line numbers or blob ids, so a
+  whitespace edit or a moved hunk changes it (`git patch-id --stable` ignored
+  both; changed in ticket 030 after review). The diff is read from the reviewed
+  commit, not the current `HEAD`. For a PR into `main`, the Review base is
   `merge-base(origin/main, HEAD)`. For a stacked PR, it is the merge-base with
   the PR's base branch. After a restack, both give the same diff.
-- The diff leaves out the `version` line of `.claude-plugin/plugin.json`. So
-  merging `main` in, or setting the version again, keeps the fingerprint.
-  Any change to the ticket's own code changes it.
+- The diff leaves out only the top-level `version` of `.claude-plugin/plugin.json`. So
+  merging `main` in, or setting the version again, keeps the fingerprint,
+  unless `main` changed lines within 3 lines of a ticket hunk: then the verdict
+  is stale and the ticket is reviewed again. Any change to the ticket's own code
+  changes it.
 - One function computes the fingerprint. `cw review`, `cw pr` and the
   `spec-compliance` check all call it.
 
