@@ -92,6 +92,18 @@ l3=$(pb ls "" | grep -o '[^ "]*\.log' | head -1); l4=$(pb ls "" | grep -o '[^ "]
 grep -q 'run: ./check full' "$P/.github/workflows/check.yml" && ok "CI runs ./check full" || bad "check.yml does not run ./check full"
 expect "./check full fails when smoke.sh crashes" 2 sh -c "cd $P && SMOKE_CRASH=1 ./check full"
 expect "pre-push fails when smoke.sh crashes" 1 sh -c "cd $P && SMOKE_CRASH=1 bash .githooks/pre-push"
+# pre-push validate step (013): accepts the CLAUDE.md-at-root warning only
+mkdir "$T/vb"; cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
+pv() { sh -c "cd $P && PATH=$T/vb:\$PATH CW_VALIDATE_ONLY=1 CW_NO_VALIDATE= bash .githooks/pre-push"; }
+W1='{"path":"root","message":"CLAUDE.md at the plugin root is not loaded as project context. x","code":null}'
+printf '#!/bin/sh\necho "error: broken manifest"\nexit 1\n' > "$T/vb/claude"; chmod +x "$T/vb/claude"
+expect "pre-push fails when validate reports an error" 1 pv
+cv '{"contents":{"errors":[],"warnings":['"$W1"']},"failure":null}' 1
+expect "pre-push accepts only the CLAUDE.md root warning" 0 pv
+cv '{"contents":{"errors":[],"warnings":['"$W1"',{"path":"x","message":"other"}]},"failure":null}' 1
+expect "pre-push fails on any other warning" 1 pv
+cv '{"contents":{"errors":["bad"],"warnings":[]},"failure":null}' 1
+expect "pre-push fails on a JSON error entry" 1 pv
 # settings template lint: rtk twins on every exclusion and Bash deny rule, no broad exclusions
 lint_settings() { python3 - "$1" <<'PY'
 import json, re, sys

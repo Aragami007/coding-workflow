@@ -59,3 +59,10 @@ Sample line (other keys trimmed):
 - ENOENT evidence from 011: `cw review 011` run inside the sandbox ended with `ENOENT: no such file or directory, mkdir '/home/kausthuba-belagod/.claude/plugins/data/codex-openai-codex/state/ticket-011-92e8fc23931059fa/jobs'` (log `011.toolu_01SyqT7SyBZtWxz9bdBA1S6G.log` in the state dir). The Codex companion could not create its job directory because the sandbox does not allow writes there. This is the same limit as Q6 and the reason `cw review` must run outside the sandbox.
 - `cw start` could base a worktree on a stale local `main`, and a piped `| tail` hid the exit code. Fixed in 012: fetch and fast-forward first, refuse a diverged `main` or a ticket missing on the base, and block a last-stage `| tail` or `| head`.
 - `./check full` reached api.anthropic.com and datadoghq.com through the `claude` CLI (`claude plugin validate` in pre-push, `claude plugin list` in `setup.py`). Both are skipped now: pre-push honours `CW_NO_VALIDATE`; smoke puts a failing stub `claude` first on PATH.
+
+## `claude plugin validate` and CLAUDE.md at the root (ticket 013)
+
+- `claude plugin validate . --strict` warns "CLAUDE.md at the plugin root is not loaded as project context". This repo is plugin and project, so it keeps `CLAUDE.md` (`@AGENTS.md`) at the root.
+- `validate --help` lists `--json`, `--profile` and `--strict` only. No flag, manifest key or ignore file accepts one warning. Checked 2026-12-11.
+- Fix (option 2): pre-push runs `validate --strict --json` and accepts exactly one warning (path `root`, message starting with the CLAUDE.md text). Any other warning, any error, a `failure` value or non-JSON output fails the push. Smoke covers each case with a stub `claude`.
+- Inside the Claude sandbox `validate` also warns `.mcp.json` is not a regular file (a sandbox placeholder), so a full pass needs a normal shell.
