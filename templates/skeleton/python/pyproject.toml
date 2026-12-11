@@ -13,6 +13,7 @@ build-backend = "hatchling.build"
 
 [tool.ruff]
 line-length = 100
+extend-exclude = [".code"]   # the plugin's own tools, copied in by setup.py
 
 [tool.basedpyright]
 include = ["src", "tests"]
