@@ -182,7 +182,7 @@ def pr(n):
     L.need_gh(root)
     wt, pj = Path(root) / ".worktrees" / f"ticket-{n}", ".claude-plugin/plugin.json"
     st = L.load(root, n)
-    if st.get("spec_fingerprint"):  # nothing is pushed on a review of other code than the diff to merge
+    if st.get("spec_fingerprint") is not None:  # recorded, even empty: nothing is pushed on a review of other code than the diff to merge
         if not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
             sys.exit(f"cw: {wt} must have {branch} checked out: the spec compliance verdict is checked against that branch")
         try:
@@ -199,7 +199,7 @@ def pr(n):
         if subprocess.run(["git", "fetch", "-q", "origin", "main"], cwd=wt).returncode:
             sys.exit("cw: git fetch origin main failed; the version is set from origin/main")
         v, txt = L.version_above(wt), (wt / pj).read_text()
-        new = re.sub(r'("version"\s*:\s*")[^"]*"', rf'\g<1>{v}"', txt, count=1)
+        new = L.set_version(txt.encode(), v.encode()).decode() if v else txt  # the top-level version, wherever it sits
         if v and new != txt:
             (wt / pj).write_text(new)
             r = subprocess.run(["git", "commit", "-q", "-m", f"Version {v}", "--", pj], cwd=wt, capture_output=True, text=True)
@@ -483,16 +483,13 @@ def tip_of(wt):
 
 
 def record_verdict(root, wt, n, text, tip, source, base):
-    """Parse the verdict in `text` (`source`: entry or claude), record it with the fingerprint of the committed diff, set the
-    phase on a fail. `tip` and `base` are what the reviewer saw; a branch or base that moved since is not recorded."""
-    try:
-        now = L.fingerprint_base(wt, n)
-    except L.NoBase as e:
-        sys.exit(f"cw: {e}")
-    if not tip or not base or tip != tip_of(wt) or base != now:
-        sys.exit(f"cw: the branch or its base moved while ticket {n} was reviewed; nothing recorded. Run the review again.")
+    """Parse the verdict in `text` (`source`: entry or claude), record it with the fingerprint of the diff the reviewer saw:
+    `base` to `tip`, read from those commits and not from the checkout. A branch that moved since is not hidden: cw pr
+    compares the branch with the recorded fingerprint and refuses the stale one."""
+    if not tip or not base:
+        sys.exit(f"cw: no review of ticket {n} to record a verdict for; run the review first.")
     verdict, reasons = parse_verdict(text, source)
-    fp = L.fingerprint(wt, base)
+    fp = L.fingerprint(wt, base, tip)
     if not fp:
         verdict, reasons = "fail", "the branch has no diff against the review base"
     failed = list(L.load(root, n).get("spec_failed") or [])

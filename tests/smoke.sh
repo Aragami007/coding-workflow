@@ -179,7 +179,8 @@ scfix() { # main holds plugin.json 0.2.12 and two 30-line files; ticket/050 chan
   printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$T/sc/.claude-plugin/plugin.json"; seq 1 30 > "$T/sc/src/a.txt"; seq 1 30 > "$T/sc/src/b.txt"
   sg add -A; sg commit -qm base; sg checkout -qb ticket/050; sed -i '10s/.*/ten/' "$T/sc/src/a.txt"; sg commit -qam work
 }
-scfp() { (cd "$T/sc" && git diff-tree -p -U0 --no-renames main HEAD | git patch-id --stable | cut -d' ' -f1); }   # the plain diff: no plugin.json in it
+fpl() { (cd "${FPDIR:-$T/sc}" && python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.fingerprint('.', *sys.argv[1:]))" "$@"); }   # cwlib.fingerprint(base [, tip]) in a repo
+scfp() { fpl "$(cd "$T/sc" && git merge-base main HEAD)"; }
 scx() { (cd "$T/sc" && printf '%s\n' "$2" | bash "$P/scripts/check-spec-compliance.sh" "${3:-ticket/050}" "${4:-main}" - 2>&1); }   # name-less: body head base
 scfix; FP=$(scfp); [ -n "$FP" ] && ok "fingerprint fixture has a diff" || bad "no fingerprint"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance passes on a matching line" || bad "spec-compliance match: $o"
@@ -200,7 +201,7 @@ o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance fails 
 # a stacked ticket: its base is the blocker's branch; after the blocker merges and the ticket is rebased onto main the fingerprint is the same
 scfix; sg checkout -q main; sg checkout -qb ticket/049; sed -i '5s/.*/five/' "$T/sc/src/b.txt"; sg commit -qam blocker
 sg checkout -q -b ticket/051; sed -i '20s/.*/twenty/' "$T/sc/src/a.txt"; sg commit -qam stacked
-FP=$(cd "$T/sc" && git diff-tree -p -U0 --no-renames ticket/049 HEAD | git patch-id --stable | cut -d' ' -f1)
+FP=$(fpl ticket/049)
 o=$(scx x "Spec compliance: pass $FP" ticket/051 ticket/049); [ $? = 0 ] && ok "spec-compliance passes a stacked PR against its blocker's branch" || bad "spec-compliance stacked: $o"
 sg checkout -q main; sed -i '1s/.*/one/' "$T/sc/src/b.txt"; sg commit -qam "main moves"; sg merge -q --no-ff --no-edit ticket/049
 sg checkout -q ticket/051; sg rebase -q --onto main ticket/049 ticket/051
@@ -213,6 +214,22 @@ o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: a ver
 scfix; sg checkout -q main; printf '{\n  "name": "x",\n  "version": "0.2.12",\n  "dependencies": [{"name": "d", "version": "1"}]\n}\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam deps
 sg checkout -q ticket/050; sg merge -q --no-edit main; FP=$(scfp); sed -i 's/"version": "1"/"version": "2"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "dependency 2"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a change to a nested version is a change" || bad "spec-compliance nested version: $o"
+# whitespace and where a hunk sits are part of the fingerprint (git patch-id ignores both)
+scfix; printf 'label = "New York"\n' >> "$T/sc/src/a.txt"; sg commit -qam label; FP=$(scfp); sed -i 's/New York/NewYork/' "$T/sc/src/a.txt"; sg commit -qam "no space"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a space inside a string literal is part of the fingerprint" || bad "spec-compliance literal space: $o"
+scfix; printf 'if x:\n    y = 1\n' >> "$T/sc/src/a.txt"; sg commit -qam block; FP=$(scfp); sed -i 's/^    y = 1/y = 1/' "$T/sc/src/a.txt"; sg commit -qam dedent
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: indentation is part of the fingerprint" || bad "spec-compliance indentation: $o"
+scfix; sed -i '5a dup' "$T/sc/src/b.txt"; sg commit -qam "dup after 5"; FP=$(scfp); sg checkout -q main -- src/b.txt; sed -i '15a dup' "$T/sc/src/b.txt"; sg commit -qam "dup after 15"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: the same line added at another place is a change" || bad "spec-compliance moved hunk: $o"
+# the top-level version is masked whatever the key order; a nested version is not
+scfix; sg checkout -q main; printf '{\n  "dependencies": [{"name": "d", "version": "1"}],\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "manifest"
+sg checkout -q ticket/050; sg merge -q --no-edit main; FP=$(scfp); sed -i 's/"version": "0.2.12"/"version": "0.2.13"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.13"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: the top-level version after a nested one is masked" || bad "spec-compliance version order: $o"
+sed -i 's/"version": "1"/"version": "2"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "dependency 2"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a nested version before the top-level one is a change" || bad "spec-compliance nested first: $o"
+# the fingerprint is of the commit that was reviewed, whatever HEAD is now
+scfix; X=$(git -C "$T/sc" rev-parse HEAD); B=$(git -C "$T/sc" merge-base main HEAD); FP=$(fpl "$B"); sed -i '20s/.*/later/' "$T/sc/src/b.txt"; sg commit -qam later
+[ -n "$FP" ] && [ "$(fpl "$B" "$X")" = "$FP" ] && [ "$(fpl "$B" HEAD)" != "$FP" ] && ok "fingerprint of a given commit ignores the current HEAD" || bad "fingerprint of tip: want=$FP got=$(fpl "$B" "$X") head=$(fpl "$B" HEAD)"
 # only the root manifest is exempt: a manifest of the same name in another folder is code
 scfix; FP=$(scfp); mkdir -p "$T/sc/fixtures/.claude-plugin"; printf '{"version": "1"}\n' > "$T/sc/fixtures/.claude-plugin/plugin.json"; sg add -A; sg commit -qm "a fixture manifest"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a plugin.json in another folder is part of the fingerprint" || bad "spec-compliance other manifest: $o"
@@ -336,10 +353,11 @@ pvfix() { # dir plugin(yes|no): a repo with a bare origin, main at 0.2.14, ticke
   d=$1; rm -rf "$d" "$d.git"; git init -q --bare -b main "$d.git"; git init -q -b main "$d"; git -C "$d" config user.email t@t; git -C "$d" config user.name t
   git -C "$d" remote add origin "$d.git"; mkdir -p "$d/docs/tickets" "$d/scripts"; echo a > "$d/scripts/a.sh"
   [ "$2" = yes ] && { mkdir -p "$d/.claude-plugin"; printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$d/.claude-plugin/plugin.json"; }
+  [ "$2" = nested ] && { mkdir -p "$d/.claude-plugin"; printf '{\n  "dependencies": [{"name": "d", "version": "1"}],\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$d/.claude-plugin/plugin.json"; }
   printf '# 040: ver demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- scripts/\n## Must not touch\nx\n## Check\nx\n' > "$d/docs/tickets/040-v.md"
   git -C "$d" add -A; git -C "$d" commit -qm base; git -C "$d" push -q origin main
   git -C "$d" worktree add -q -b ticket/040 "$d/.worktrees/ticket-040" main; echo b >> "$d/.worktrees/ticket-040/scripts/a.sh"; git -C "$d/.worktrees/ticket-040" commit -qam work
-  [ "$2" = yes ] && { sed -i 's/0.2.12/0.2.14/' "$d/.claude-plugin/plugin.json"; git -C "$d" commit -qam "main moves"; git -C "$d" push -q origin main; }
+  [ "$2" != no ] && { sed -i 's/0.2.12/0.2.14/' "$d/.claude-plugin/plugin.json"; git -C "$d" commit -qam "main moves"; git -C "$d" push -q origin main; }
   mkdir -p "$d/.git/coding-workflow/state"; printf '## Summary\nx\n' > "$d/.git/coding-workflow/state/040.pr.md"
 }
 pvcw() { (cd "$1" && PATH="$T/vbin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" pr 040 2>&1); }
@@ -358,7 +376,7 @@ pvfix "$T/pn" no; o=$(pvcw "$T/pn"); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$T/pn.git" log -1 --format=%s ticket/040)" = work ] && ok "cw pr with no plugin.json pushes with no version commit" || bad "no plugin.json: rc=$rc $o"
 # 030: cw pr writes the Spec compliance line from the state file, replaces an older one and refuses a stale fingerprint
 pvstate() { (cd "$1" && python3 "$P/scripts/cw" status set 040 "${@:2}" >/dev/null); }
-pvfp() { (cd "$1/.worktrees/ticket-040" && git diff-tree -p -U0 --no-renames "$(git merge-base main HEAD)" HEAD | git patch-id --stable | cut -d' ' -f1); }
+pvfp() { FPDIR="$1/.worktrees/ticket-040" fpl "$(git -C "$1/.worktrees/ticket-040" merge-base main HEAD)"; }
 pvfix "$T/ps" yes; rm -f "$T/gh.created"; PB="$T/ps/.git/coding-workflow/state/040.pr.md"; FP=$(pvfp "$T/ps")
 pvcw "$T/ps" >/dev/null; [ "$(grep -c '^Spec compliance' "$PB")" = 0 ] && ok "cw pr with no recorded verdict leaves the body alone" || bad "line without verdict: $(cat "$PB")"
 rm -f "$T/gh.created"; pvfix "$T/ps" yes; pvstate "$T/ps" spec_verdict=pass spec_fingerprint="$FP"; o=$(pvcw "$T/ps"); rc=$?
@@ -377,6 +395,12 @@ grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.
 rm -f "$T/gh.live" "$T/gh.viewfail"
 pvfix "$T/pt" yes; rm -f "$T/gh.created"; pvstate "$T/pt" spec_verdict=pass spec_fingerprint=0123456789abcdef0123456789abcdef01234567; o=$(pvcw "$T/pt"); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pt.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a stale fingerprint and pushes nothing" || bad "stale fingerprint: rc=$rc $o"
+# an empty recorded fingerprint is a recorded one: cw pr still checks the branch against it
+pvfix "$T/pe" yes; rm -f "$T/gh.created"; pvstate "$T/pe" spec_verdict=pass spec_fingerprint=; o=$(pvcw "$T/pe"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pe.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a branch with a diff after an empty recorded fingerprint" || bad "empty fingerprint: rc=$rc $o"
+# the version cw pr sets is the top-level one, whatever the key order
+pvfix "$T/pvn" nested; rm -f "$T/gh.created"; o=$(pvcw "$T/pvn"); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$T/pvn.git" show ticket/040:.claude-plugin/plugin.json | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["version"],d["dependencies"][0]["version"])')" = "0.2.15 1" ] && ok "cw pr sets the top-level version and leaves a nested version before it alone" || bad "nested version: rc=$rc $o"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
 cat > "$T/nodejson.py" <<'PYJ'
@@ -407,7 +431,7 @@ o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" revi
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
 # 030: after the plain review, cw review runs a spec-compliance pass and records verdict, reasons and fingerprint
 r1() { python3 -c "import json;print(json.load(open('$SD/001.json')).get('$1',''))"; }
-wfp() { (cd "$W" && git diff-tree -p -U0 --no-renames "$(git merge-base main HEAD)" HEAD | git patch-id --stable | cut -d' ' -f1); }
+wfp() { FPDIR="$W" fpl "$(git -C "$W" merge-base main HEAD)"; }
 wcommit() { echo "$1" > "$W/src/spec$1.py"; git -C "$W" add src; git -C "$W" commit -qm "spec$1"; }
 H0=$(git -C "$W" rev-parse HEAD); : > "$T/node.log"; o=$(cwx review 001); rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && [ -n "$(wfp)" ] && ok "cw review records a pass with the fingerprint of the diff" || bad "spec pass: rc=$rc verdict=$(r1 spec_verdict) fp=$(r1 spec_fingerprint) want=$(wfp) $o"
@@ -436,7 +460,7 @@ SPEC_OUT='- spec: pass: with extra words' cwx review 001 >/dev/null; [ "$(r1 spe
 [ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree with uncommitted files and calls nobody" || bad "dirty review: rc=$rc $o $(cat "$T/node.log")"
 rm "$W/src/dirty.py"; git -C "$W" reset -q --hard "$H0"; git -C "$W" clean -qfd src
 # cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
-mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; [ -z "${CLAUDE_SPEC:-}" ] || echo "$CLAUDE_SPEC"; [ -z "${CLAUDE_COMMIT:-}" ] || git -C "$CLAUDE_COMMIT" commit -q --allow-empty -m moved; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
+mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; [ -z "${CLAUDE_SPEC:-}" ] || echo "$CLAUDE_SPEC"; [ -z "${CLAUDE_COMMIT:-}" ] || { echo moved > "$CLAUDE_COMMIT/src/moved.py"; git -C "$CLAUDE_COMMIT" add src; git -C "$CLAUDE_COMMIT" commit -q -m moved; }; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
 cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
@@ -453,8 +477,8 @@ st1() { (cd "$T" && python3 "$P/scripts/cw" status set 001 "$@" >/dev/null); }
 st1 phase=review spec_failed= spec_verdict= spec_reasons=; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null
 [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw reads the headless Claude's final spec line itself and records it" || bad "claude auto pass: $(r1 spec_verdict) $(r1 spec_fingerprint)"
 CLAUDE_SPEC='spec: fail: edge case missing' cwr 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "edge case missing" ] && [ "$(r1 phase)" = fixing ] && ok "a Claude spec: fail line records the reasons and sets phase=fixing" || bad "claude auto fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
-st1 phase=review spec_verdict=none; o=$(CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001); rc=$?; git -C "$W" reset -q --hard "$H0"
-[ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a branch that moved during the Claude review records nothing" || bad "branch moved: rc=$rc $(r1 spec_verdict) $o"
+st1 phase=review spec_verdict=none; HM=$(git -C "$W" rev-parse HEAD); FM=$(wfp); CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null; rc=$?; FN=$(wfp); git -C "$W" reset -q --hard "$H0"
+[ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$FM" ] && [ "$FN" != "$FM" ] && [ "$(r1 spec_reviewed_tip)" = "$HM" ] && ok "a branch that moved during the Claude review records the fingerprint of the commit that was reviewed" || bad "branch moved: rc=$rc $(r1 spec_verdict) fp=$(r1 spec_fingerprint) reviewed=$FM now=$FN"
 st1 phase=review spec_failed= spec_verdict=; cwr 001 >/dev/null; cwr 001 --verdict 'spec: pass' >/dev/null; rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw review --verdict records a pass with the fingerprint" || bad "verdict pass: rc=$rc $(r1 spec_verdict) $(r1 spec_fingerprint)"
 cwr 001 --verdict 'spec: fail: the edge case is missing' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "the edge case is missing" ] && [ "$(r1 phase)" = fixing ] && ok "cw review --verdict records a fail and sets phase=fixing" || bad "verdict fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"

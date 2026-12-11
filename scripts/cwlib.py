@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import json, sys, os, re, subprocess, tempfile, time
+import hashlib, json, sys, os, re, subprocess, tempfile, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -326,7 +326,36 @@ def review_base(root, n):
 
 
 PLUGIN_JSON = ".claude-plugin/plugin.json"
-VERSION_VALUE = re.compile(rb'("version"\s*:\s*")[^"]*(")')  # the first match is the release version, as in cw pr
+STRING = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
+ENTRY = re.compile(rb'\s*:\s*')
+
+
+def version_span(b):
+    """(start, end) of the text between the quotes of the release version in plugin.json bytes: the "version" key of the
+    top-level object, whatever its position. None when there is no such string value."""
+    depth, i = 0, 0
+    while i < len(b):
+        c = b[i:i + 1]
+        if c == b'"':
+            m = STRING.match(b, i)
+            if not m:
+                return None
+            i = m.end()
+            if depth == 1 and m.group()[1:-1] == b"version":
+                e = ENTRY.match(b, i)
+                v = STRING.match(b, e.end()) if e else None
+                if v:
+                    return v.start() + 1, v.end() - 1
+        else:
+            depth += 1 if c in (b"{", b"[") else -1 if c in (b"}", b"]") else 0
+            i += 1
+    return None
+
+
+def set_version(b, value):
+    """plugin.json bytes with the release version replaced by `value` (bytes); unchanged when there is none."""
+    span = version_span(b)
+    return b[:span[0]] + value + b[span[1]:] if span else b
 
 
 def fingerprint_base(root, n):
@@ -337,29 +366,48 @@ def fingerprint_base(root, n):
     return out if rc == 0 and out else review_base(root, n)
 
 
-def _manifest_hunks(cwd, base):
-    """The hunks of plugin.json from `base` to HEAD with its release version masked in both copies: None when a copy is
-    missing (kept as git shows it), [] when only the version changed."""
-    blobs = [subprocess.run(["git", "show", f"{ref}:{PLUGIN_JSON}"], cwd=cwd, capture_output=True) for ref in (base, "HEAD")]
+def _normal(f):
+    """One file of a diff, without what depends on the surrounding code and not on the change: the blob ids of its index
+    line (binary files keep the new one, as they have no hunks) and the numbers of its hunk headers. What is left is the
+    change with its context lines, so a hunk is anchored by its neighbours and not by a line number."""
+    out, hunks = [], False
+    for line in f:
+        if line.startswith(b"@@"):
+            hunks = True
+            out.append(b"@@\n")
+        elif not hunks and line.startswith(b"index "):
+            ids = line.split()[1].split(b"..")
+            if any(ln.startswith(b"Binary files") or ln.startswith(b"GIT binary patch") for ln in f):
+                out.append(b"index ..%s\n" % ids[-1])
+        else:
+            out.append(line)
+    return out
+
+
+def _manifest_diff(cwd, base, tip):
+    """The plugin.json section of the diff from `base` to `tip` with its release version masked in both copies: None when
+    a copy is missing (kept as git shows it), [] when only the version changed."""
+    blobs = [subprocess.run(["git", "show", f"{ref}:{PLUGIN_JSON}"], cwd=cwd, capture_output=True) for ref in (base, tip)]
     if any(b.returncode for b in blobs):
         return None
-    old, new = (VERSION_VALUE.sub(rb"\1V\2", b.stdout, count=1) for b in blobs)
+    old, new = (set_version(b.stdout, b"V") for b in blobs)
     if old == new:
         return []
     with tempfile.TemporaryDirectory(prefix="cw-fp-") as tmp:
         (Path(tmp) / "a").write_bytes(old)
         (Path(tmp) / "b").write_bytes(new)
-        r = subprocess.run(["git", "diff", "--no-index", "-U0", "--no-color", "--no-ext-diff", "a", "b"], cwd=tmp, capture_output=True)
+        r = subprocess.run(["git", "diff", "--no-index", "-U1", "--no-color", "--no-ext-diff", "a", "b"], cwd=tmp, capture_output=True)
     lines = r.stdout.splitlines(keepends=True)
     return lines[next((i for i, ln in enumerate(lines) if ln.startswith(b"@@")), len(lines)):]
 
 
-def fingerprint(cwd, base):
-    """git patch-id --stable of the diff from `base` to HEAD, with plugin.json compared without its release version: the
-    ticket's own change. '' when there is no diff. -U0 and diff-tree (plumbing, so no user diff config) keep it the same
-    after a merge of main, on any machine. The diff stays bytes: a file need not be UTF-8.
+def fingerprint(cwd, base, tip="HEAD"):
+    """The fingerprint of a ticket's own change: a hash of the diff from `base` to `tip` (a commit; every read is of that
+    commit, never of the checkout), with one line of context and no hunk numbers or blob ids, so a merge of main elsewhere
+    keeps it and a whitespace edit or a hunk moved to other lines does not. plugin.json is compared without its release
+    version. '' when there is no diff. Plumbing (diff-tree), so no user diff config; the diff stays bytes.
     Spec compliance: the verdict is tied to this value."""
-    r = subprocess.run(["git", "diff-tree", "-p", "-U0", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD"],
+    r = subprocess.run(["git", "diff-tree", "-p", "-U1", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", base, tip],
                        cwd=cwd, capture_output=True)
     if r.returncode or not r.stdout:
         return ""
@@ -370,18 +418,14 @@ def fingerprint(cwd, base):
             files.append(cur)
         elif cur is not None:
             cur.append(line)
-    out = []
+    head, out = b"diff --git a/%s b/%s" % (PLUGIN_JSON.encode(), PLUGIN_JSON.encode()), []
     for f in files:
-        hunks = _manifest_hunks(cwd, base) if f[0].rstrip(b"\r\n") == b"diff --git a/%s b/%s" % (PLUGIN_JSON.encode(), PLUGIN_JSON.encode()) else None
+        hunks = _manifest_diff(cwd, base, tip) if f[0].rstrip(b"\r\n") == head else None
         if hunks is None:
-            out += f
+            out += _normal(f)
         elif hunks:  # a version-only change leaves none and the file drops out
-            out += f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))] + hunks
-    if not out:
-        return ""
-    p = subprocess.run(["git", "patch-id", "--stable"], cwd=cwd, input=b"".join(out), capture_output=True)
-    words = p.stdout.decode().split()
-    return words[0] if p.returncode == 0 and words else ""
+            out += [f[0], b"--- a/%s\n" % PLUGIN_JSON.encode(), b"+++ b/%s\n" % PLUGIN_JSON.encode()] + _normal(hunks)
+    return hashlib.sha256(b"".join(out)).hexdigest()[:40] if out else ""
 
 
 def stray(wt):
