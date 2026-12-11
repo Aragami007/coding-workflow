@@ -2,6 +2,7 @@
 Blocked by: none
 Builder: claude
 Effort: medium
+Issue: #20
 
 `claude plugin validate . --strict` fails on main: "root: CLAUDE.md at the plugin
 root is not loaded as project context". CLAUDE.md came with the self-host commit

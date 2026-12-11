@@ -2,6 +2,7 @@
 Blocked by: none
 Builder: claude
 Effort: medium
+Issue: #23
 
 ## Data shape
 `.claude/settings.json` in a repo set up earlier keeps its old lists, because

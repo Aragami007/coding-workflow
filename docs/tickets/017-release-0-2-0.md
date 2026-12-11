@@ -2,6 +2,7 @@
 Blocked by: #005, #015
 Builder: claude
 Effort: medium
+Issue: #24
 
 ## Data shape
 The release records evidence for each "Done when" item in

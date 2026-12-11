@@ -2,6 +2,7 @@
 Blocked by: none
 Builder: codex
 Effort: medium
+Issue: #22
 
 ## Data shape
 `fresh_base(root, n)` decides the base from the ticket's `Blocked by:` line.
