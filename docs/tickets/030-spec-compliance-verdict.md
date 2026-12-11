@@ -42,9 +42,15 @@ The PR body carries one line, written by `cw`, never by the session:
   verdict, reasons and fingerprint in the state file. A missing or
   unparsable final line counts as fail.
 - `agents/reviewer.md` (Codex built): the agent does the same check and ends
-  its report with the same final line. The driver passes it to `cw` with
-  `cw review NNN --verdict "<line>"`, which records it like the above.
-  (Known gap, kept: the session could forge this line.)
+  its report with the same final line. `cw review NNN` runs it as a headless
+  Claude, reads that line itself and records it like the above. No option of
+  `cw review` takes a verdict, and `cw status set` refuses every `spec_*`
+  key, so no caller can hand `cw` a verdict. For either vendor, `cw review`
+  records nothing when the branch tip moved during the review.
+- A fail verdict also replaces the `Spec compliance:` line of the ticket's
+  open PR at once. If that update fails (`gh pr list`, reading or writing the
+  body), the fail stays recorded and `cw review` exits non-zero with a retry
+  message.
 - `cw pr NNN` puts the `Spec compliance:` line into the PR body from the
   state file, and replaces an older one. The fingerprint is recomputed at PR
   time; if it differs from the recorded one, `cw pr` refuses and says the

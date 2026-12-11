@@ -247,6 +247,10 @@ sed -i 's/\["a"\]/["a", "b"]/' "$T/sc/.claude-plugin/plugin.json"; printf 'one\n
 printf '[diff]\n\tsuppressBlankEmpty = true\n\tnoprefix = true\n\tmnemonicPrefix = true\n\trelative = true\n' > "$T/difflayout.cfg"
 F1=$(fpl "$B"); F2=$(GIT_CONFIG_GLOBAL="$T/difflayout.cfg" fpl "$B"); F3=$(GIT_CONFIG_GLOBAL="$T/difflayout.cfg" FPDIR="$T/sc/src" fpl "$B")
 [ -n "$F1" ] && [ "$F1" = "$F2" ] && [ "$F1" = "$F3" ] && ok "fingerprint: diff layout settings in the user's git config (also from a subfolder) do not change it" || bad "diff layout config: $F1 $F2 $F3"
+# the git calls of the fingerprint run in an isolated config: a low core.bigFileThreshold (files read as binary), GIT_DIFF_OPTS, and a global or system config do not change it
+printf '[core]\n\tbigFileThreshold = 10\n' > "$T/bigfile.cfg"
+F4=$(GIT_CONFIG_GLOBAL="$T/bigfile.cfg" fpl "$B"); F5=$(GIT_DIFF_OPTS=--unified=0 fpl "$B"); F6=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.bigFileThreshold GIT_CONFIG_VALUE_0=10 fpl "$B"); F7=$(GIT_EXTERNAL_DIFF=/bin/false fpl "$B")
+[ -n "$F1" ] && [ "$F1" = "$F4" ] && [ "$F1" = "$F5" ] && [ "$F1" = "$F6" ] && [ "$F1" = "$F7" ] && ok "fingerprint: a low core.bigFileThreshold, GIT_DIFF_OPTS and GIT_EXTERNAL_DIFF do not change it" || bad "isolated git config: $F1 big=$F4 opts=$F5 env-config=$F6 ext=$F7"
 # a mode change of plugin.json is part of the fingerprint
 scfix; FP=$(scfp); chmod +x "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "mode"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a mode change of plugin.json is a change" || bad "manifest mode: $o"
@@ -341,7 +345,8 @@ cat > "$T/bin/gh" <<GH
 echo "gh \$*" >> "$T/gh.log"
 case "\$1 \$2" in
   "auth status") [ "\${GHAUTH:-ok}" = ok ] && echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" || { echo "You are not logged into any GitHub hosts" >&2; exit 1; } ;;
-  "pr list") if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
+  "pr list") [ -f "$T/gh.listfail" ] && { echo "HTTP 502" >&2; exit 1; }; if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
+  "pr edit") [ -f "$T/gh.editfail" ] && { echo "HTTP 500" >&2; exit 1; }; exit 0 ;;
   "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
   "pr view") [ -f "$T/gh.viewfail" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$T/gh.live" 2>/dev/null; exit 0 ;;
 esac
@@ -507,8 +512,8 @@ st1() { seed "$T" 001 "$@"; }
 st1 phase=review spec_failed= spec_verdict= spec_reasons=; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null
 [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw reads the headless Claude's final spec line itself and records it" || bad "claude auto pass: $(r1 spec_verdict) $(r1 spec_fingerprint)"
 CLAUDE_SPEC='spec: fail: edge case missing' cwr 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "edge case missing" ] && [ "$(r1 phase)" = fixing ] && ok "a Claude spec: fail line records the reasons and sets phase=fixing" || bad "claude auto fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
-st1 phase=review spec_verdict=none; HM=$(git -C "$W" rev-parse HEAD); FM=$(wfp); CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null; rc=$?; FN=$(wfp); git -C "$W" reset -q --hard "$H0"
-[ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$FM" ] && [ "$FN" != "$FM" ] && [ "$(r1 spec_reviewed_tip)" = "$HM" ] && ok "a branch that moved during the Claude review records the fingerprint of the commit that was reviewed" || bad "branch moved: rc=$rc $(r1 spec_verdict) fp=$(r1 spec_fingerprint) reviewed=$FM now=$FN"
+st1 phase=review spec_verdict=none; o=$(CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001); rc=$?; git -C "$W" reset -q --hard "$H0"
+[ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Claude review runs records nothing" || bad "claude branch moved: rc=$rc $(r1 spec_verdict) $o"
 # 030: the headless Claude is shown the diff of the tip cw captured, not the live HEAD
 CT=$(git -C "$W" rev-parse HEAD); CB=$(git -C "$W" merge-base main HEAD); BR=$(git -C "$W" branch --show-current); wcommit 8; : > "$T/claude.log"
 (cd "$T" && PATH="$T/clbin:$PATH" python3 - "$P/scripts/cw" "$W" "$CB" "$CT" <<'PY' >/dev/null 2>&1
@@ -524,20 +529,26 @@ grep -q '^diff --git' "$T/claude.log" && ! grep -q 'spec8.py' "$T/claude.log" &&
 # 030: a fail verdict replaces the Spec compliance line of the open PR's body, so an old pass cannot stay live
 SDR="$T/.git/coding-workflow/state"; cwr 001 >/dev/null; : > "$T/gh.log"; touch "$T/gh.created"
 printf 'Summary\nA remote edit\n\nSpec compliance: pass %s\n' "$(wfp)" > "$T/gh.live"
-o=$(cwr 001 --verdict 'spec: fail: edge case missing'); rc=$?
+o=$(CLAUDE_SPEC='spec: fail: edge case missing' cwr 001); rc=$?
 [ $rc = 0 ] && grep -q "^gh pr edit 7 --body-file $SDR/001.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$SDR/001.pr.live.md" && grep -qx 'Spec compliance: fail: edge case missing' "$SDR/001.pr.live.md" && ! grep -q 'Spec compliance: pass' "$SDR/001.pr.live.md" && ok "a fail verdict puts the fail line into the open PR's body and keeps the rest" || bad "fail line in PR: rc=$rc $o $(cat "$T/gh.log") $(cat "$SDR/001.pr.live.md" 2>&1)"
-: > "$T/gh.log"; cwr 001 --verdict 'spec: pass' >/dev/null; ! grep -q '^gh pr edit' "$T/gh.log" && ok "a pass verdict leaves the PR body to cw pr" || bad "pass edited the PR: $(cat "$T/gh.log")"
-rm -f "$T/gh.created"; : > "$T/gh.log"; o=$(cwr 001 --verdict 'spec: fail: again'); rc=$?
+: > "$T/gh.log"; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null; ! grep -q '^gh pr edit' "$T/gh.log" && ok "a pass verdict leaves the PR body to cw pr" || bad "pass edited the PR: $(cat "$T/gh.log")"
+rm -f "$T/gh.created"; : > "$T/gh.log"; o=$(CLAUDE_SPEC='spec: fail: again' cwr 001); rc=$?
 [ $rc = 0 ] && ! grep -q '^gh pr edit' "$T/gh.log" && ok "a fail verdict with no open PR edits nothing" || bad "fail without PR: rc=$rc $o $(cat "$T/gh.log")"
-touch "$T/gh.created" "$T/gh.viewfail"; : > "$T/gh.log"; o=$(cwr 001 --verdict 'spec: fail: again'); rc=$?
+touch "$T/gh.created" "$T/gh.viewfail"; : > "$T/gh.log"; o=$(CLAUDE_SPEC='spec: fail: again' cwr 001); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q 'cw pr 001' && ! grep -q '^gh pr edit' "$T/gh.log" && [ "$(r1 spec_verdict)" = fail ] && ok "a PR body that cannot be read stops cw review with the way to fix it, the verdict stays recorded" || bad "fail with unreadable PR: rc=$rc $o"
-rm -f "$T/gh.created" "$T/gh.viewfail" "$T/gh.live"; : > "$T/gh.log"
-st1 phase=review spec_failed= spec_verdict=; cwr 001 >/dev/null; cwr 001 --verdict 'spec: pass' >/dev/null; rc=$?
-[ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw review --verdict records a pass with the fingerprint" || bad "verdict pass: rc=$rc $(r1 spec_verdict) $(r1 spec_fingerprint)"
-cwr 001 --verdict 'spec: fail: the edge case is missing' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "the edge case is missing" ] && [ "$(r1 phase)" = fixing ] && ok "cw review --verdict records a fail and sets phase=fixing" || bad "verdict fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
-cwr 001 --verdict 'looks fine to me' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" != "the edge case is missing" ] && ok "an unparsable --verdict line counts as a fail" || bad "verdict garbage: $(r1 spec_verdict) '$(r1 spec_reasons)'"
-seed "$T" 001 builder=claude spec_verdict=none; o=$(cwr 001 --verdict 'spec: pass'); rc=$?
-[ $rc != 0 ] && [ "$(r1 spec_verdict)" = none ] && ok "--verdict is refused for a Claude-built ticket (Codex reviews it itself)" || bad "verdict on claude build: rc=$rc $(r1 spec_verdict) $o"
+# 030: when the open PR's line cannot be updated after a fail (gh pr list, body read, body write), the fail stays recorded and cw review exits non-zero with the way to retry
+for f in listfail viewfail editfail; do
+  seed "$T" 001 phase=review spec_failed= spec_verdict=; touch "$T/gh.created" "$T/gh.$f"; : > "$T/gh.log"; o=$(CLAUDE_SPEC='spec: fail: again' cwr 001); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q 'cw pr 001' && echo "$o" | grep -q 'recorded' && [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 phase)" = fixing ] && ok "gh $f after a fail: verdict kept, exit non-zero, retry message" || bad "gh $f: rc=$rc $(r1 spec_verdict) $(r1 phase) $o"
+  rm -f "$T/gh.$f"
+done
+rm -f "$T/gh.created" "$T/gh.live"; : > "$T/gh.log"
+# 030: there is no way to hand cw a verdict: --verdict is not an option, for either builder; nothing is recorded and nobody is called
+for b in codex claude; do
+  seed "$T" 001 builder=$b phase=review spec_verdict=none; : > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --verdict 'spec: pass'); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q 'usage' && [ "$(r1 spec_verdict)" = none ] && [ ! -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review --verdict is refused for a $b-built ticket: nothing recorded, nobody called" || bad "--verdict ($b): rc=$rc $(r1 spec_verdict) $o"
+done
+o=$(cwr 001 --bogus); [ $? != 0 ] && echo "$o" | grep -q 'usage' && ok "cw review refuses an unknown option" || bad "unknown option: $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null)
 CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claude's code" || bad "claude review exit code"
 : > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --same-vendor-review); rc=$?

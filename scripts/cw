@@ -199,17 +199,23 @@ def put_spec_line(root, n, num, line):
 
 def fail_line_to_pr(root, n):
     """After a fail verdict: an open PR of ticket NNN gets the fail line at once (as cw pr would write it), so an older pass
-    line cannot stay live. No open PR: nothing to do. A PR that cannot be looked up is said, not hidden."""
+    line cannot stay live. No open PR: nothing to do. When the PR cannot be looked up, read or written, the fail stays
+    recorded and cw exits non-zero with the way to retry: a pass line must not stay live unseen."""
+    def stop(why):
+        sys.exit(f"{why}\ncw: the fail of ticket {n} is recorded, but its open PR's Spec compliance line was not updated. Retry: cw pr {n} (it writes the recorded line), or fix gh and run cw review {n} again.")
     try:
         r = subprocess.run(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "open", "--json", "number", "--limit", "1"],
                            cwd=root, capture_output=True, text=True)
         found = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, ValueError):
-        found = None
+        found, r = None, None
     if found is None:
-        print(f"cw: could not look up the PR of ticket {n}; if one is open, run cw pr {n} so its Spec compliance line shows this fail.", file=sys.stderr)
-    elif found:
-        put_spec_line(root, n, found[0]["number"], spec_line_of(L.load(root, n)))
+        stop(f"cw: could not look up the PR of ticket {n}: {((r.stderr or r.stdout).strip() if r else 'gh not found') or 'no output'}")
+    if found:
+        try:
+            put_spec_line(root, n, found[0]["number"], spec_line_of(L.load(root, n)))
+        except SystemExit as e:
+            stop(str(e.code))
 
 
 def pr(n):
@@ -518,8 +524,6 @@ def record_verdict(root, wt, n, text, tip, source, base):
     """Parse the verdict in `text` (`source`: entry or claude), record it with the fingerprint of the diff the reviewer saw:
     `base` to `tip`, read from those commits and not from the checkout. A branch that moved since is not hidden: cw pr
     compares the branch with the recorded fingerprint and refuses the stale one."""
-    if not tip or not base:
-        sys.exit(f"cw: no review of ticket {n} to record a verdict for; run the review first.")
     verdict, reasons = parse_verdict(text, source)
     fp = L.fingerprint(wt, base, tip)
     if not fp:
@@ -561,10 +565,10 @@ def spec_report(res):
     return "\n".join(out)
 
 
-def review(n, focus=None, same_vendor=False, verdict=None):
+def review(n, focus=None, same_vendor=False):
     """Cross-vendor review of ticket NNN: the vendor that did not build it reviews it. Runs outside the sandbox.
     Builder claude: the Codex companion, then a spec compliance pass whose verdict cw records. Builder codex: a headless
-    Claude with the reviewer agent's instructions; cw reads its final line too (--verdict "<line>" gives one by hand).
+    Claude with the reviewer agent's instructions; cw reads its final line too. No caller can hand cw a verdict.
     same_vendor (the user's --same-vendor-review override only) picks the builder's own vendor instead."""
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
@@ -579,13 +583,7 @@ def review(n, focus=None, same_vendor=False, verdict=None):
     stray = L.stray(wt)
     if stray:  # the verdict is tied to the committed diff
         sys.exit(f"cw: {wt} has uncommitted or untracked files ({stray[0][3:]}); commit your work first: the spec compliance verdict covers the committed diff")
-    if verdict is not None:  # a line given by hand: only for a review by Claude, of the commit that review saw
-        if reviewer != "claude":  # a Codex review is read by cw itself; the session never hands it a verdict
-            sys.exit(f"cw: --verdict is for a review by Claude; ticket {n} is reviewed by {reviewer}, and cw reads that verdict itself")
-        s = L.load(root, n)
-        return record_verdict(root, wt, n, verdict, s.get("spec_reviewed_tip"), "claude", s.get("spec_reviewed_base"))
     tip = tip_of(wt)
-    L.update(root, n, spec_reviewed_tip=tip, spec_reviewed_base=base)
     print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (same-vendor override)' if same_vendor else ''}", file=sys.stderr)
     if reviewer == "codex":
         comp = L.codex_companion()
@@ -617,7 +615,9 @@ def review(n, focus=None, same_vendor=False, verdict=None):
     sys.stdout.write(out)
     if rc or focus is not None:
         sys.exit(rc)
-    record_verdict(root, wt, n, out, tip, "claude", base)  # cw reads the final line itself; --verdict is for a line given by hand
+    if tip_of(wt) != tip:  # the verdict must cover the diff the reviewer was shown: as on the Codex path, a moved branch records nothing
+        sys.exit(f"cw: the branch moved while ticket {n} was reviewed ({tip[:9]} -> {tip_of(wt)[:9]}); nothing recorded. Run the review again.")
+    record_verdict(root, wt, n, out, tip, "claude", base)  # cw reads the final line itself
 
 
 def claude_review(wt, n, base, focus, tip):
@@ -775,17 +775,12 @@ def main():
     elif c == "next": print(L.next_step(repo()))
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
     elif c == "doctor": doctor()
-    elif c == "review" and len(a) >= 2:
-        rest = [x for x in a[2:] if x != "--same-vendor-review"]
-        if rest[:1] == ["--verdict"] and len(rest) == 2:
-            review(pad(a[1]), same_vendor="--same-vendor-review" in a[2:], verdict=rest[1])
-        else:
-            review(pad(a[1]), rest[1] if len(rest) > 1 and rest[0] == "--adversarial" else "" if rest[:1] == ["--adversarial"] else None,
-                   same_vendor="--same-vendor-review" in a[2:])
+    elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
+        review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | review NNN [--adversarial FOCUS | --verdict LINE] [--same-vendor-review] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":

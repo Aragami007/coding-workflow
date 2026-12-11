@@ -327,8 +327,18 @@ def review_base(root, n):
 
 PLUGIN_JSON = ".claude-plugin/plugin.json"
 CONTEXT = 3  # lines of context in a fingerprint: where a hunk sits is told by its neighbours
-DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff", "--no-textconv"]  # the same hunks on any machine
-GIT_PINS = ["-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false"]  # a user's layout settings
+DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff", "--no-textconv", "--text"]  # the same hunks on any machine; --text: never "Binary files differ"
+GIT_PINS = ["-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false",
+            "-c", "core.bigFileThreshold=512m"]  # a user's layout settings, and big files read as binary
+GIT_ENV_DROP = ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+
+
+def git_env():
+    """The environment of the git calls that make a fingerprint (and the diff a reviewer reads): no system or global config,
+    no config from the environment, no GIT_DIFF_OPTS or GIT_EXTERNAL_DIFF, so a machine's git settings cannot change it."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP and not re.fullmatch(r"GIT_CONFIG_(KEY|VALUE)_\d+", k)}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
 STRING = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
 ENTRY = re.compile(rb'\s*:\s*')
 
@@ -399,7 +409,7 @@ def _manifest_diff(cwd, base, tip):
     with tempfile.TemporaryDirectory(prefix="cw-fp-") as tmp:
         (Path(tmp) / "a").write_bytes(old)
         (Path(tmp) / "b").write_bytes(new)
-        r = subprocess.run(["git", *GIT_PINS, "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True)
+        r = subprocess.run(["git", *GIT_PINS, "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True, env=git_env())
     if r.returncode not in (0, 1):
         raise RuntimeError(f"git diff --no-index failed: {r.stderr.decode(errors='replace').strip()}")
     lines = r.stdout.splitlines(keepends=True)
@@ -413,7 +423,7 @@ def fingerprint(cwd, base, tip="HEAD"):
     version. '' when there is no diff. Plumbing (diff-tree) with the diff settings pinned, so no user diff config counts; the diff stays bytes.
     Spec compliance: the verdict is tied to this value."""
     r = subprocess.run(["git", *GIT_PINS, "diff-tree", "-p", f"-U{CONTEXT}", "--full-index", "--no-renames", *DIFF_FLAGS, base, tip],
-                       cwd=cwd, capture_output=True)
+                       cwd=cwd, capture_output=True, env=git_env())
     if r.returncode or not r.stdout:
         return ""
     files, cur = [], None
