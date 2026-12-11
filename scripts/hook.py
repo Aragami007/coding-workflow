@@ -20,6 +20,26 @@ CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issu
 PIPE_TRIM = re.compile(r"(?<!\|)\|(?!\|)\s*(?:rtk\s+)?(?:head|tail)\b(?:[^|;&\n]|2>&1)*$")
 
 
+def unquote_seps(cmd):
+    """Blank command separators inside quotes, so a grep pattern such as "a\\|cw issues" is not read as a pipe into cw."""
+    out, q, esc = [], None, False
+    for ch in cmd:
+        if esc:
+            esc = False
+            if q and ch in ";&|(\n":
+                ch = " "
+        elif ch == "\\" and q != "'":
+            esc = True
+        elif q and ch == q:
+            q = None
+        elif not q and ch in "'\"":
+            q = ch
+        elif q and ch in ";&|(\n":
+            ch = " "
+        out.append(ch)
+    return "".join(out)
+
+
 def block(msg):
     print(msg, file=sys.stderr)
     sys.exit(2)
@@ -48,8 +68,8 @@ def main():
         block("Denied: merging and pushing to main are yours to do.")
 
     cmd0 = ti.get("command", "").strip()
-    if ev == "pre-bash" and not CW_CANON.match(cmd0) and CW_CALL.search(cmd0):  # every repo
-        m = CW_CALL.search(cmd0)
+    if ev == "pre-bash" and not CW_CANON.match(cmd0) and CW_CALL.search(unquote_seps(cmd0)):  # every repo
+        m = CW_CALL.search(unquote_seps(cmd0))
         root_cw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cw")
         block("cw must run as its own Bash call, exactly like this (the sandbox exclusion matches the whole command):\n"
               f'python3 "{root_cw}" {m.group(1)}' + (f" {m.group(2).strip()}" if m.group(2).strip() else ""))
