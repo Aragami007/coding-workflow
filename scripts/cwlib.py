@@ -116,15 +116,93 @@ def pr_of(root, n):
         return None  # no gh, no remote or no PR: treated as not merged
 
 
-def base_branch(main_root, n):
-    """main, or ticket/<blocker> while the blocker's PR is not merged."""
-    tf = ticket_file(main_root, n)
-    m = re.search(r"^Blocked by:\s*#?(\d+)", tf.read_text(), re.M) if tf else None
-    if m and sh(["git", "rev-parse", "--verify", f"ticket/{m.group(1)}"], main_root)[0] == 0:
-        pr = pr_of(main_root, m.group(1))
-        if not pr or pr["state"] != "MERGED":
-            return f"ticket/{m.group(1)}"
+def blocker_of(main_root, n, text=None):
+    """The blocker ticket number from 'Blocked by:', or None."""
+    if text is None:
+        tf = ticket_file(main_root, n)
+        text = tf.read_text() if tf else ""
+    m = re.search(r"^Blocked by:\s*#?(\d+)", text, re.M)
+    return m.group(1) if m else None
+
+
+def stack_ref(main_root, b):
+    """The branch ref a stacked ticket builds on: local ticket/<b>, or origin/ticket/<b> when only that exists."""
+    for ref in (f"ticket/{b}", f"origin/ticket/{b}"):
+        if sh(["git", "rev-parse", "--verify", "-q", ref], main_root)[0] == 0:
+            return ref
+    return None
+
+
+def base_branch(main_root, n, text=None):
+    """main, or the blocker's branch while the blocker's PR is not merged."""
+    b = blocker_of(main_root, n, text)
+    ref = stack_ref(main_root, b) if b else None
+    if ref:
+        pr = pr_of(main_root, b)
+        if not pr or pr.get("state") != "MERGED":
+            return ref
     return "main"
+
+
+def _is_ancestor(root, a, b):
+    return sh(["git", "merge-base", "--is-ancestor", a, b], root)[0] == 0
+
+
+def _rev(root, ref):
+    rc, out = sh(["git", "rev-parse", "--verify", "-q", ref], root)
+    return out if rc == 0 else None
+
+
+def fresh_base(root, n):
+    """Fetch, then return (commit, label, ticket_text) to base a new ticket worktree on.
+    main is fast-forwarded to origin/main when behind; a diverged main raises NoBase.
+    Raises NoBase when docs/tickets/<n>-*.md is not on the chosen commit."""
+    if sh(["git", "remote", "get-url", "origin"], root)[0] == 0:
+        r = subprocess.run(["git", "fetch", "-q", "origin"], cwd=root, capture_output=True, text=True)
+        if r.returncode:
+            raise NoBase(f"git fetch origin failed: {(r.stderr or r.stdout).strip()}")
+    tf = ticket_file(root, n)
+    b = base_branch(root, n, tf.read_text() if tf else None)
+    if b == "main":
+        local, remote = _rev(root, "main"), _rev(root, "origin/main")
+        if local and remote and local != remote:
+            if _is_ancestor(root, local, remote):
+                where = next((w for w, br in _worktrees(root) if br == "refs/heads/main"), None)
+                rc = (sh(["git", "-C", where, "merge", "--ff-only", "-q", "origin/main"])[0] if where
+                      else sh(["git", "update-ref", "-m", "cw start: fast-forward", "refs/heads/main", remote, local], root)[0])
+                if rc:
+                    raise NoBase("cannot fast-forward local main to origin/main; commit or stash changes there, then rerun.")
+            elif not _is_ancestor(root, remote, local):
+                raise NoBase("local main has diverged from origin/main. Rebase or reset it, then rerun.")
+        elif remote and not local:
+            local = remote
+        ref, label = "main", "main"
+    else:  # stacked: prefer the pushed blocker branch unless the local one is ahead of it
+        bn = b.split("ticket/", 1)[1]
+        ref, label = b, b
+        rem = _rev(root, f"origin/ticket/{bn}")
+        loc = _rev(root, f"ticket/{bn}")
+        if rem and (not loc or not _is_ancestor(root, rem, loc)):
+            ref, label = f"origin/ticket/{bn}", f"origin/ticket/{bn}"
+    sha = _rev(root, ref)
+    if not sha:
+        raise NoBase(f"base {label} does not exist.")
+    rc, out = sh(["git", "ls-tree", "--name-only", sha, "docs/tickets/"], root)
+    path = next((x for x in out.splitlines() if re.fullmatch(rf"docs/tickets/{re.escape(n)}-[^/]*\.md", x)), None)
+    if not path:
+        raise NoBase(f"docs/tickets/{n}-*.md does not exist on {label} ({sha[:9]}). Commit and push the ticket to {label}, then rerun.")
+    return sha, label, sh(["git", "show", f"{sha}:{path}"], root)[1]
+
+
+def _worktrees(root):
+    """(path, branch ref) of every worktree."""
+    out, cur = [], None
+    for line in sh(["git", "worktree", "list", "--porcelain"], root)[1].splitlines():
+        if line.startswith("worktree "):
+            cur = line[9:]
+        elif line.startswith("branch ") and cur:
+            out.append((cur, line[7:]))
+    return out
 
 
 class NoBase(Exception):

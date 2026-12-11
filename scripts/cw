@@ -24,10 +24,17 @@ pr_of = L.pr_of
 def start(n, flags=()):
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
-    tf = L.ticket_file(root, n)
-    base, builder, effort = L.base_branch(root, n), "claude", "medium"
-    if tf:
-        txt = tf.read_text()
+    base, builder, effort, txt = None, "claude", "medium", None
+    new_branch = not wt.exists() and L.sh(["git", "rev-parse", "--verify", f"ticket/{n}"], root)[0] != 0
+    if new_branch:
+        try:
+            base, label, txt = L.fresh_base(root, n)
+        except L.NoBase as e:
+            sys.exit(f"cw: ticket {n}: {e}")
+    else:
+        tf = L.ticket_file(root, n)
+        txt = tf.read_text() if tf else None
+    if txt:
         b = re.search(r"^Builder:\s*(\w+)", txt, re.M)
         builder = b.group(1) if b else builder
         e = re.search(r"^Effort:\s*(\S+)", txt, re.M)
@@ -39,8 +46,7 @@ def start(n, flags=()):
             if os.environ.get(var):
                 sys.exit(f"cw: {var} is set; it disables the advisor. Unset it to build ticket {n} with Claude.")
     if not wt.exists():
-        has = L.sh(["git", "rev-parse", "--verify", f"ticket/{n}"], root)[0] == 0
-        args = ["git", "worktree", "add"] + ([str(wt), f"ticket/{n}"] if has else ["-b", f"ticket/{n}", str(wt), base])
+        args = ["git", "worktree", "add"] + (["-b", f"ticket/{n}", str(wt), base] if new_branch else [str(wt), f"ticket/{n}"])
         if subprocess.run(args, cwd=root).returncode:
             sys.exit(1)
     inc = Path(root) / ".worktreeinclude"
@@ -166,7 +172,7 @@ def pr(n):
         issue = L.issue_of(tf.read_text())
         if issue and f"Closes #{issue}" not in body.read_text():  # not appended twice after a failed create
             body.write_text(body.read_text().rstrip("\n") + f"\n\nCloses #{issue}\n")
-        r = subprocess.run(["gh", "pr", "create", "--base", L.base_branch(root, n), "--head", branch,
+        r = subprocess.run(["gh", "pr", "create", "--base", L.base_branch(root, n).removeprefix("origin/"), "--head", branch,
                             "--title", f"{n}: {L.ticket_title(tf)}", "--body-file", str(body)],
                            cwd=root, capture_output=True, text=True)
         if r.returncode:
