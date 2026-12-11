@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import json, sys, os, re, subprocess, time
+import json, sys, os, re, subprocess, tempfile, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -325,27 +325,39 @@ def review_base(root, n):
     return out
 
 
-PLUGIN_JSON = b".claude-plugin/plugin.json"
-VERSION_VALUE = re.compile(rb'("version"\s*:\s*")[^"]*(")')
-VERSION_LINE = re.compile(rb'^[+-]\s*"version"\s*:\s*"[^"]*"\s*,?\s*$')  # a changed line that holds nothing but the version
-HUNK_HEAD = re.compile(rb"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", re.S)
+PLUGIN_JSON = ".claude-plugin/plugin.json"
+VERSION_VALUE = re.compile(rb'("version"\s*:\s*")[^"]*(")')  # the first match is the release version, as in cw pr
 
 
 def fingerprint_base(root, n):
-    """The commit a ticket's fingerprint is taken against: merge-base(origin/main, HEAD) for a PR into main, as CI computes it,
-    else (a stacked ticket, or a repo with no origin/main) the review base."""
+    """The commit a ticket's fingerprint and review are taken against: merge-base(origin/<base>, HEAD), as CI computes it
+    (origin/main for a PR into main, origin/ticket/MMM for a stacked PR). Without that remote ref: the review base."""
     t = ticket_of(root)
-    if base_branch(t[2] if t else root, n) == "main":
-        rc, out = sh(["git", "merge-base", "origin/main", "HEAD"], root)
-        if rc == 0 and out:
-            return out
-    return review_base(root, n)
+    rc, out = sh(["git", "merge-base", f"origin/{base_branch(t[2] if t else root, n)}", "HEAD"], root)
+    return out if rc == 0 and out else review_base(root, n)
+
+
+def _manifest_hunks(cwd, base):
+    """The hunks of plugin.json from `base` to HEAD with its release version masked in both copies: None when a copy is
+    missing (kept as git shows it), [] when only the version changed."""
+    blobs = [subprocess.run(["git", "show", f"{ref}:{PLUGIN_JSON}"], cwd=cwd, capture_output=True) for ref in (base, "HEAD")]
+    if any(b.returncode for b in blobs):
+        return None
+    old, new = (VERSION_VALUE.sub(rb"\1V\2", b.stdout, count=1) for b in blobs)
+    if old == new:
+        return []
+    with tempfile.TemporaryDirectory(prefix="cw-fp-") as tmp:
+        (Path(tmp) / "a").write_bytes(old)
+        (Path(tmp) / "b").write_bytes(new)
+        r = subprocess.run(["git", "diff", "--no-index", "-U0", "--no-color", "--no-ext-diff", "a", "b"], cwd=tmp, capture_output=True)
+    lines = r.stdout.splitlines(keepends=True)
+    return lines[next((i for i, ln in enumerate(lines) if ln.startswith(b"@@")), len(lines)):]
 
 
 def fingerprint(cwd, base):
-    """git patch-id --stable of the diff from `base` to HEAD, without a change that only sets the version in
-    plugin.json: the ticket's own change. '' when there is no diff. -U0 and diff-tree (plumbing, so no user diff config) keep it
-    the same after a merge of main, on any machine. The diff stays bytes: a file need not be UTF-8.
+    """git patch-id --stable of the diff from `base` to HEAD, with plugin.json compared without its release version: the
+    ticket's own change. '' when there is no diff. -U0 and diff-tree (plumbing, so no user diff config) keep it the same
+    after a merge of main, on any machine. The diff stays bytes: a file need not be UTF-8.
     Spec compliance: the verdict is tied to this value."""
     r = subprocess.run(["git", "diff-tree", "-p", "-U0", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD"],
                        cwd=cwd, capture_output=True)
@@ -360,20 +372,11 @@ def fingerprint(cwd, base):
             cur.append(line)
     out = []
     for f in files:
-        head = [i for i, ln in enumerate(f) if ln.startswith(b"@@")]
-        if not f[0].rstrip(b"\n").endswith(PLUGIN_JSON) or not head:
+        hunks = _manifest_hunks(cwd, base) if f[0].rstrip(b"\n").endswith(PLUGIN_JSON.encode()) else None
+        if hunks is None:
             out += f
-            continue
-        kept = f[:head[0]]
-        for a, b in zip(head, head[1:] + [len(f)]):
-            # a line that holds only the version goes; a version inside a longer line (one-line manifest) reads the same whatever it is
-            body = [VERSION_VALUE.sub(rb"\1V\2", ln) for ln in f[a + 1:b] if not VERSION_LINE.match(ln.rstrip(b"\r\n"))]
-            minus, plus = [ln[1:] for ln in body if ln[:1] == b"-"], [ln[1:] for ln in body if ln[:1] == b"+"]
-            if minus != plus:  # else only the version changed
-                m = HUNK_HEAD.match(f[a])  # patch-id reads the line counts: keep them true
-                kept += ([b"@@ -%s,%d +%s,%d @@%s" % (m[1], len(minus), m[2], len(plus), m[3])] if m else [f[a]]) + body
-        if len(kept) > head[0]:  # a hunk is left; a version-only change leaves none and the file drops out
-            out += kept
+        elif hunks:  # a version-only change leaves none and the file drops out
+            out += f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))] + hunks
     if not out:
         return ""
     p = subprocess.run(["git", "patch-id", "--stable"], cwd=cwd, input=b"".join(out), capture_output=True)

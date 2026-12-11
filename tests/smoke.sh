@@ -209,6 +209,10 @@ o=$(scx x "Spec compliance: pass $FP" ticket/051 main); [ $? = 0 ] && ok "spec-c
 scfix; sed -i 's/"name": "x"/"name": "y"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "rename"; FP=$(scfp)
 sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.13"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: a version bump in the hunk of a manifest edit keeps the fingerprint" || bad "spec-compliance manifest hunk: $o"
+# only the release version is masked: a version inside the manifest (a dependency) is part of the fingerprint
+scfix; sg checkout -q main; printf '{\n  "name": "x",\n  "version": "0.2.12",\n  "dependencies": [{"name": "d", "version": "1"}]\n}\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam deps
+sg checkout -q ticket/050; sg merge -q --no-edit main; FP=$(scfp); sed -i 's/"version": "1"/"version": "2"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "dependency 2"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a change to a nested version is a change" || bad "spec-compliance nested version: $o"
 rm -rf "$T/sc" "$T/sc.body"
 # scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
@@ -370,10 +374,20 @@ pvfix "$T/pt" yes; rm -f "$T/gh.created"; pvstate "$T/pt" spec_verdict=pass spec
 [ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pt.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a stale fingerprint and pushes nothing" || bad "stale fingerprint: rc=$rc $o"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
+cat > "$T/nodejson.py" <<'PYJ'
+import json, os
+so = os.environ.get("SPEC_OUT")  # the entries of next_steps, one per line, a "- " bullet optional; unset: a pass
+steps = ["spec: pass"] if so is None else [s[2:] if s.startswith("- ") else s for s in so.split("\n") if s]
+if os.environ.get("NODE_RAW"):
+    print(json.dumps({"review": "Adversarial Review", "result": None, "parseError": "bad json", "rawOutput": "- spec: pass"}))
+else:
+    print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [], "next_steps": steps}}))
+PYJ
 cat > "$T/bin/node" <<NODE
 #!/bin/sh
-echo "node \$*" >> "$T/node.log"; echo "REVIEW OUT in \$(pwd)"
-case "\$*" in *adversarial-review*) [ -z "\${NODE_RAW:-}" ] || { echo "Codex did not return valid structured JSON."; echo "Next steps:"; echo "- spec: pass"; exit 0; }; echo "Verdict: needs-attention"; echo; echo "Next steps:"; [ -n "\${SPEC_OUT-x}" ] && printf '%s\n' "\${SPEC_OUT-- spec: pass}"; echo; echo "reasoning trailer";; esac
+echo "node \$*" >> "$T/node.log"
+case "\$*" in *adversarial-review*) python3 "$T/nodejson.py"; exit \${NODE_RC:-0};; esac
+echo "REVIEW OUT in \$(pwd)"
 exit \${NODE_RC:-0}
 NODE
 chmod +x "$T/bin/node"
@@ -392,7 +406,7 @@ wfp() { (cd "$W" && git diff-tree -p -U0 --no-renames "$(git merge-base main HEA
 wcommit() { echo "$1" > "$W/src/spec$1.py"; git -C "$W" add src; git -C "$W" commit -qm "spec$1"; }
 H0=$(git -C "$W" rev-parse HEAD); : > "$T/node.log"; o=$(cwx review 001); rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && [ -n "$(wfp)" ] && ok "cw review records a pass with the fingerprint of the diff" || bad "spec pass: rc=$rc verdict=$(r1 spec_verdict) fp=$(r1 spec_fingerprint) want=$(wfp) $o"
-[ "$(wc -l < "$T/node.log")" = 2 ] && sed -n 1p "$T/node.log" | grep -qx "node $comp review --wait --base $want" && sed -n 2p "$T/node.log" | grep -q "^node $comp adversarial-review --wait --base $want .*docs/tickets/001-demo.md.*docs/specs/demo.md.*spec: fail: <reasons" && ok "cw review runs the plain review, then the focus pass naming the ticket, the spec and the final line" || bad "spec pass args: $(cat "$T/node.log")"
+[ "$(wc -l < "$T/node.log")" = 2 ] && sed -n 1p "$T/node.log" | grep -qx "node $comp review --wait --base $want" && sed -n 2p "$T/node.log" | grep -q "^node $comp adversarial-review --json --wait --base $want .*docs/tickets/001-demo.md.*docs/specs/demo.md.*spec: fail: <reasons" && ok "cw review runs the plain review, then the focus pass naming the ticket, the spec and the final line" || bad "spec pass args: $(cat "$T/node.log")"
 echo "$o" | grep -q 'REVIEW OUT' && echo "$o" | grep -q 'spec compliance: pass' && ok "cw review prints the review and the verdict" || bad "spec pass output: $o"
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "no test for the empty case" ] && [ "$(r1 phase)" = fixing ] && ok "a fail verdict records the reasons, sets phase=fixing and exits 0" || bad "spec fail: rc=$rc $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"

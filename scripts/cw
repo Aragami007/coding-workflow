@@ -232,16 +232,19 @@ def pr(n):
     if old:
         url, num = old[0].get("url", ""), old[0]["number"]
         known = L.load(root, n).get("pr_body")
-        line_only = bool(known and known != digest and spec_line and L.load(root, n).get("pr_body_core") == core)  # only the verdict line changed
+        bare = re.sub(r"^Spec compliance:.*\n?", "", body.read_text(), flags=re.M).rstrip("\n")
+        line_only = bool(known and known != digest and spec_line and (  # only the verdict line changed
+            L.load(root, n).get("pr_body_core") == core  # since the last run
+            or known in {hashlib.sha256((bare + end).encode()).hexdigest() for end in ("", "\n")}))  # or since a PR made before there was a verdict line
         if known and known != digest and not line_only:  # the body file changed (a CI fix note): update the PR; a body edited on GitHub is kept otherwise
             edit(num, body)
         elif spec_line:  # a body edited on GitHub may have lost or changed the verdict line: put back that line only, keep the rest
             live = subprocess.run(["gh", "pr", "view", str(num), "--json", "body", "--jq", ".body"], cwd=root, capture_output=True, text=True)
             lt = live.stdout.replace("\r", "")
-            if live.returncode == 0 and lt.strip():
+            if live.returncode == 0:  # an empty body is a body too
                 if [x for x in lt.splitlines() if x.startswith("Spec compliance:")] != [spec_line]:
                     fix = L.state_dir(root) / f"{n}.pr.live.md"
-                    fix.write_text(re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + f"\n\n{spec_line}\n")
+                    fix.write_text((re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + "\n\n").lstrip("\n") + f"{spec_line}\n")
                     edit(num, fix)
             elif line_only:  # the live body cannot be read: the local body is the next best
                 edit(num, body)
@@ -456,32 +459,17 @@ def ci(n, log=False):
     print(verdict)
 
 
-VERDICT_LINE = re.compile(r"spec:\s*(?:(pass)|fail(?:\s*:\s*(\S.*?))?)\s*", re.I)
+VERDICT_LINE = re.compile(r"spec:[ \t]*(?:(pass)|fail(?:[ \t]*:[ \t]*(\S.*?))?)[ \t]*", re.I)
 REVIEW_FIXES = 2  # fix attempts after a failed spec compliance verdict; a third failing diff is blocked-review
 
 
-def final_line(text, source):
-    """The line that holds the verdict: for Codex the last entry of the `Next steps:` list its structured review ends with
-    (a trailer may follow the list), for Claude, or a line given by hand, the last non-blank line."""
-    lines = (text or "").splitlines()
-    if source == "codex":  # only the structured form counts: it has a `Verdict:` header before `Next steps:`; the raw fallbacks do not
-        head = next((i for i, ln in enumerate(lines) if re.fullmatch(r"Verdict: (approve|needs-attention)\s*", ln)), None)
-        at = max((i for i, ln in enumerate(lines) if ln.strip() == "Next steps:"), default=None)
-        if head is None or at is None or at < head or any(ln.startswith(("Codex did not return valid structured JSON", "Codex returned JSON with an unexpected")) for ln in lines):
-            return ""
-        last = ""
-        for ln in lines[at + 1:]:
-            if not ln.startswith("- "):
-                break
-            last = ln
-        return last
-    return next((ln for ln in reversed(lines) if ln.strip()), "")
-
-
 def parse_verdict(text, source):
-    """(verdict, reasons): the final line must read `spec: pass` or `spec: fail: <reasons>` (a list marker or backticks
-    allowed). No final line, or a malformed one: a fail."""
-    t = re.sub(r"^(?:[-*+>]|\d+[.)])\s+", "", re.sub(r"[`*]", "", final_line(text, source)).strip())
+    """(verdict, reasons) from the final line: `source` entry is one string (Codex's last next_steps entry, which must be one
+    line), claude is a report whose last non-blank line counts. It must read `spec: pass` or `spec: fail: <reasons>`
+    (a list marker or backticks allowed). No final line, or a malformed one: a fail."""
+    lines = (text or "").strip().splitlines()
+    last = (text or "").strip() if source == "entry" else lines[-1] if lines else ""
+    t = re.sub(r"^(?:[-*+>]|\d+[.)])\s+", "", re.sub(r"[`*]", "", last).strip())
     if not t:
         return "fail", "the review did not end with a 'spec: pass' or 'spec: fail: <reasons>' line"
     m = VERDICT_LINE.fullmatch(t)
@@ -531,6 +519,16 @@ def spec_focus(wt, n):
               "`spec: fail: <reasons on one line>`, with nothing after it.")
 
 
+def spec_report(res):
+    """The spec compliance pass, as text, from the companion's structured result."""
+    out = [f"# Codex spec compliance pass\n\nVerdict: {res.get('verdict')}\n\n{res.get('summary', '')}\n"]
+    for f in res.get("findings") or []:
+        if isinstance(f, dict):
+            out.append(f"- [{f.get('severity')}] {f.get('title')} ({f.get('file')}:{f.get('line_start')})\n  {f.get('body')}")
+    out += ["\nNext steps:"] + [f"- {s}" for s in res.get("next_steps") or []]
+    return "\n".join(out)
+
+
 def review(n, focus=None, same_vendor=False, verdict=None):
     """Cross-vendor review of ticket NNN: the vendor that did not build it reviews it. Runs outside the sandbox.
     Builder claude: the Codex companion, then a spec compliance pass whose verdict cw records. Builder codex: a headless
@@ -541,7 +539,7 @@ def review(n, focus=None, same_vendor=False, verdict=None):
     if not wt.is_dir():
         sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
     try:
-        base = L.review_base(wt, n)
+        base = L.fingerprint_base(wt, n)  # the reviewer reads the diff the fingerprint and CI cover
     except L.NoBase as e:
         sys.exit(f"cw: {e}")
     builder = L.load(root, n).get("builder") or "claude"
@@ -566,12 +564,19 @@ def review(n, focus=None, same_vendor=False, verdict=None):
         rc = run("review", "--wait", "--base", base).returncode
         if rc:
             sys.exit(rc)
-        r = subprocess.run(["node", str(comp), "adversarial-review", "--wait", "--base", base, spec_focus(wt, n)], cwd=wt, capture_output=True, text=True)
-        sys.stdout.write(r.stdout)
+        r = subprocess.run(["node", str(comp), "adversarial-review", "--json", "--wait", "--base", base, spec_focus(wt, n)], cwd=wt, capture_output=True, text=True)
         sys.stderr.write(r.stderr)
         if r.returncode:
+            sys.stdout.write(r.stdout)
             sys.exit(r.returncode)  # the pass could not run: nothing is recorded
-        record_verdict(root, wt, n, r.stdout, tip, "codex")
+        try:
+            res = json.loads(r.stdout).get("result")
+        except (ValueError, AttributeError):
+            res = None
+        res = res if isinstance(res, dict) else {}
+        steps = res.get("next_steps") if isinstance(res.get("next_steps"), list) else []
+        print(spec_report(res) if res else f"Codex returned no structured review:\n{r.stdout.strip()[:2000]}")
+        record_verdict(root, wt, n, steps[-1] if steps and isinstance(steps[-1], str) else "", tip, "entry")  # the last entry, as one string
         return
     rc, out = claude_review(wt, n, base, focus)
     sys.stdout.write(out)

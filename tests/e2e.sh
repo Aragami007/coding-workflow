@@ -58,10 +58,15 @@ if [ "$stage" = stub ]; then
   comp=$HOME/.claude/plugins/cache/openai-codex/codex/1.0.0/scripts/codex-companion.mjs
   mkdir -p "$(dirname "$comp")"; : > "$comp"
   printf '#!/bin/sh\necho "cwd=$PWD effort_env=${CLAUDE_CODE_EFFORT_LEVEL-unset} args=$*" >> "%s/claude.log"\n' "$T" > "$T/bin/claude"
-  cat > "$T/bin/node" <<NODE   # the Codex companion: the spec compliance pass (adversarial-review) ends with \$SPEC_OUT
+  cat > "$T/nodejson.py" <<'PYJ'   # the Codex companion's structured result: its last next_steps entry is $SPEC_OUT
+import json, os
+print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [], "next_steps": [os.environ.get("SPEC_OUT") or "spec: pass"]}}))
+PYJ
+  cat > "$T/bin/node" <<NODE
 #!/bin/sh
-echo "node cwd=\$PWD args=\$*" >> "$CALLS"; echo "REVIEW OUT"
-case "\$*" in *adversarial-review*) echo "Verdict: approve"; echo "Next steps:"; printf '%s\n' "- \${SPEC_OUT:-spec: pass}";; esac
+echo "node cwd=\$PWD args=\$*" >> "$CALLS"
+case "\$*" in *adversarial-review*) python3 "$T/nodejson.py"; exit 0;; esac
+echo "REVIEW OUT"
 NODE
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/uv"   # no network: setup.py and cw start only run uv lock/sync
   printf '#!/bin/sh\nexit 1\n' > "$T/bin/codex"
@@ -194,7 +199,7 @@ eq "start 002: no advisor" "$(tail -n1 "$T/claude.log")" "cwd=$W2 effort_env=uns
 # 5. cw review 001 hands the derived base to the Codex companion
 out=$(cw review 001)
 eq "review 001: companion called with the derived base" "$(grep '^node' "$CALLS" | head -n1)" "node cwd=$W1 args=$comp review --wait --base $M"
-grep '^node' "$CALLS" | sed -n 2p | grep -q "^node cwd=$W1 args=$comp adversarial-review --wait --base $M Spec compliance check" && ok "review 001: then the spec compliance pass with its focus" || bad "spec pass call: $(grep '^node' "$CALLS")"
+grep '^node' "$CALLS" | sed -n 2p | grep -q "^node cwd=$W1 args=$comp adversarial-review --json --wait --base $M Spec compliance check" && ok "review 001: then the spec compliance pass with its focus" || bad "spec pass call: $(grep '^node' "$CALLS")"
 echo "$out" | grep -q 'REVIEW OUT' && ok "review 001 prints the review" || bad "review output: $out"
 eq "review 001: spec verdict recorded as pass" "$(st 001 spec_verdict)" pass
 
