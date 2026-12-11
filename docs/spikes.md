@@ -84,4 +84,4 @@ Sample line (other keys trimmed):
 ## Sandbox mount-point files trip the scope backstop (ticket 005 run)
 
 - Long sandboxed commands left empty files in the worktree for paths the sandbox protects: `.claude/agents`, `.claude/commands`, `.claude/hooks`, `.claude/launch.json`, `.claude/loop.md`, `.mcp.json`. The Stop hook listed them as changes outside May edit.
-- Fix (0.2.0-rc7): the backstop ignores an untracked file when it is empty and its path has a dot component. A non-empty file there, or an empty file outside dot folders, still blocks.
+- Fix (0.2.0-rc8): the backstop ignores an untracked file when it is empty and its path has a dot component. A non-empty file there, or an empty file outside dot folders, still blocks.
