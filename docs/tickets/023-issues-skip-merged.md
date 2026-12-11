@@ -1,6 +1,7 @@
 # 023: `cw issues` skips merged tickets and updates titles
 Blocked by: none
-Builder: codex
+Builder: claude
+Builder note: Codex builder blocked by sandbox, see 023 session
 Effort: low
 Issue: #45
 

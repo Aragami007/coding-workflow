@@ -318,6 +318,34 @@ sd=$(git -C "$T" rev-parse --path-format=absolute --git-common-dir)/coding-workf
 printf '{"ticket":"004","advisor":"opus","phase":"review","transcript_path":"%s"}' "$T/tr1.jsonl" > "$sd/004.json"
 o=$(cd "$T" && python3 "$P/scripts/cw" status show); [ "$(st 004 advisor_calls)" = 2 ] && echo "$o" | grep -E '^ 004 ' | grep -qv 'NO ADVISOR CALLS' && ok "old state with transcript_path is still counted" || bad "legacy state: $o"
 rm "$sd/004.json"
+# usage per ticket: fixture transcripts with known counts
+python3 - "$T" <<'PY'
+import json, sys
+def msg(i, a, b, c, d):
+    return json.dumps({"type": "assistant", "message": {"id": i, "usage": {"input_tokens": a, "output_tokens": b, "cache_creation_input_tokens": c, "cache_read_input_tokens": d}}})
+open(sys.argv[1] + "/u1.jsonl", "w").write("\n".join([msg("m1", 1, 2, 3, 4), msg("m1", 1, 2, 3, 4), msg("m2", 100, 200, 300, 400_000)]) + '\n{"type":"assistant","message":{"id":"m3","usa')
+open(sys.argv[1] + "/u1copy.jsonl", "wb").write(open(sys.argv[1] + "/u1.jsonl", "rb").read() + b'\xe2\x82')
+open(sys.argv[1] + "/u2.jsonl", "w").write(msg("m4", 5, 5, 5, 5) + "\n")
+PY
+python3 - "$P" "$T" <<'PY' && ok "usage counts four fields once per message id, skips bad lines and files" || bad "usage counter"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+T = sys.argv[2]
+assert L.usage_total({"transcripts": [T + "/u1.jsonl"]}) == {"input": 101, "output": 202, "cache_write": 303, "cache_read": 400_004}
+assert L.usage_total({"transcripts": ["/nonexistent"]}) is None and L.usage_total({}) is None
+assert L.usage_total({"transcripts": [T + "/u1.jsonl", T + "/u1copy.jsonl"]})["input"] == 101   # a forked copy counts once
+assert L.usage_total({"transcripts": [T + "/u1.jsonl", T + "/u2.jsonl", "/nonexistent"]})["input"] == 106
+assert L.usage_total({"transcript_path": T + "/u2.jsonl"})["output"] == 5
+assert [L.tok(n) for n in (0, 999, 1000, 340_000, 1_234_567)] == ["0", "999", "1.0k", "340k", "1.2M"], [L.tok(n) for n in (0, 999, 1000, 340_000, 1_234_567)]
+PY
+W5="$T/.worktrees/ticket-002"
+pe "$W5" "$T/u1.jsonl"; pe "$W5" "$T/u2.jsonl"
+o=$(cd "$T" && python3 "$P/scripts/cw" watch --once); echo "$o" | grep -q ' tok ' && echo "$o" | grep -E '^ 002 ' | grep -q ' 400k ' && ok "status shows the usage column (sum 400k)" || bad "usage column: $o"
+printf '{"ticket":"005","phase":"red","transcripts":["/nonexistent"]}' > "$sd/005.json"
+o=$(cd "$T" && python3 "$P/scripts/cw" status show); echo "$o" | grep -E '^ 005 ' | grep -qE 'stalled +- +- +- +- ' && ok "status shows - for a ticket without transcript" || bad "usage dash: $o"
+[ "$(st 002 usage)" = "{'input': 106, 'output': 207, 'cache_write': 308, 'cache_read': 400009}" ] && ok "usage stored in state" || bad "usage state: $(st 002 usage)"
+rm "$sd/005.json"
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
@@ -352,9 +380,14 @@ elif a[:2] == ["issue", "create"]:
     i = rd("issues", {}); n = len(i) + 1
     i[str(n)] = {"title": opt("--title"), "body": sys.stdin.read(), "labels": opt("--label", True)}; wr("issues", i)
     print(f"https://github.com/o/r/issues/{n}")
-elif a[:2] == ["issue", "view"]: print(json.dumps({"body": rd("issues", {})[a[2]]["body"]}))
+elif a[:2] == ["issue", "view"]: print(json.dumps({k: rd("issues", {})[a[2]][k] for k in ("title", "body")}))
+elif a[:2] == ["issue", "edit"] and os.environ.get("GHEDITFAIL"): sys.exit(1)
 elif a[:2] == ["issue", "edit"]:
-    i = rd("issues", {}); i[a[2]]["body"] = sys.stdin.read(); wr("issues", i)
+    i = rd("issues", {})
+    if opt("--title"): i[a[2]]["title"] = opt("--title")
+    if "--body-file" in a: i[a[2]]["body"] = sys.stdin.read()
+    wr("issues", i)
+elif a[:2] == ["pr", "list"] and os.environ.get("GHPRFAIL"): sys.exit(1)
 elif a[:2] == ["pr", "list"]:
     h, st = opt("--head"), opt("--state") or "open"
     print(json.dumps([p for p in rd("prs", []) if (not h or p["headRefName"] == h)
@@ -390,6 +423,25 @@ python3 "$P/scripts/lint-tickets.py" "$R/docs/tickets" && ok "lint accepts ticke
 [ "$(cnt 'issue create')" = 0 ] && [ "$(cnt 'issue edit')" = 0 ] && ok "cw issues second run changes nothing" || bad "second run not idempotent: $(cat "$GH/log")"
 sed -i 's/^x$/changed/' "$R/docs/tickets/001-alpha.md"; : > "$GH/log"; cwx issues >/dev/null
 [ "$(cnt 'issue create')" = 0 ] && [ "$(cnt 'issue edit')" = 1 ] && ok "changed ticket triggers one body update" || bad "edit count: $(cat "$GH/log")"
+# 023: merged tickets get no issue; a renamed ticket's issue title is edited once
+R9=$R; GH9=$GH; R=$T/r23; GH=$T/ghs23; mkdir -p "$GH"; mkr "$R"; cwx issues >/dev/null
+mkt() { printf '# %s: %s\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n' "$1" "$2" > "$R/docs/tickets/$1-$2.md"; }
+mkt 003 gamma; mkt 004 delta
+echo '[{"number":60,"state":"MERGED","headRefName":"ticket/003"},{"number":61,"state":"MERGED","headRefName":"ticket/002"}]' > "$GH/prs"
+mkdir -p "$R/.git/coding-workflow/state"; echo '{"phase":"merged"}' > "$R/.git/coding-workflow/state/004.json"
+sed -i '1s/alpha/alpha2/' "$R/docs/tickets/001-alpha.md"; sed -i '1s/beta/beta2/' "$R/docs/tickets/002-beta.md"
+: > "$GH/log"; o=$(cwx issues)
+echo "$o" | grep -q '^003: skipped (merged)' && echo "$o" | grep -q '^004: skipped (merged)' && [ "$(cnt 'issue create')" = 0 ] && ok "cw issues skips merged tickets (PR and state file), no issue created" || bad "merged skip: $o"
+echo "$o" | grep -q '^001: retitled #1' && echo "$o" | grep -q '^002: retitled #2' && [ "$(ghj issues "d['1']['title']")" = "001: alpha2" ] && ok "renamed ticket (merged or not) gets its issue title edited" || bad "retitle: $o"
+: > "$GH/log"; o=$(cwx issues)
+echo "$o" | grep -qE 'created|retitled' && bad "second run changed things: $o" || ok "cw issues rerun prints no created or retitled"
+[ "$(cnt 'issue edit')" = 0 ] && [ "$(cnt 'issue create')" = 0 ] || bad "rerun wrote: $(cat "$GH/log")"
+mkt 005 eps; o=$(GHPRFAIL=1 cwx issues); echo "$o" | grep -q '^005: created' && ok "failed PR lookup counts as not merged, no crash" || bad "pr lookup failure: $o"
+mkt 006 zeta; echo '[{"number":70,"state":"MERGED","headRefName":"ticket/006"},{"number":71,"state":"CLOSED","headRefName":"ticket/006"}]' > "$GH/prs"
+o=$(cwx issues); echo "$o" | grep -q '^006: skipped (merged)' && ok "older merged PR still counts when a newer PR is closed" || bad "merged then closed: $o"
+sed -i '1s/alpha2/alpha3/' "$R/docs/tickets/001-alpha.md"; o=$(GHEDITFAIL=1 cwx issues)
+echo "$o" | grep -q '^001: #1 edit failed' && ok "rejected title edit is not reported as retitled" || bad "edit failure: $o"
+R=$R9; GH=$GH9
 git -C "$R" add -A; git -C "$R" commit -qm issues; git -C "$R" checkout -q -b tickets/x
 cwx pr --docs tickets/x >/dev/null; cwx pr --docs tickets/x >/dev/null
 [ "$(ghj prs 'len(d)')" = 1 ] && ok "cw pr --docs opens one PR, idempotent" || bad "docs PRs: $(ghj prs 'len(d)')"

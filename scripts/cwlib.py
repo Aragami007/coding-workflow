@@ -307,7 +307,41 @@ def transcripts_of(s):
 
 def advisor_total(s):
     return sum(advisor_calls(p) for p in transcripts_of(s))
-    return sh(["git", "merge-base", base_branch(t[2] if t else root, n), "HEAD"], root)[1]
+
+
+USAGE_KEYS = (("input", "input_tokens"), ("output", "output_tokens"),
+              ("cache_write", "cache_creation_input_tokens"), ("cache_read", "cache_read_input_tokens"))
+
+
+def usage_total(s):
+    """Token counts over the ticket's transcripts, or None when none can be read.
+    A message id counts once across all transcripts (last line wins). Unreadable files and half-written lines are skipped."""
+    seen, readable = {}, False
+    for path in transcripts_of(s):
+        try:
+            with open(path, "rb") as f:
+                for raw in f:
+                    if b'"usage"' not in raw:
+                        continue
+                    try:
+                        m = json.loads(raw.decode()).get("message", {})
+                        if m.get("id") and isinstance(m.get("usage"), dict):
+                            seen[m["id"]] = m["usage"]
+                    except (ValueError, AttributeError):  # includes UnicodeDecodeError
+                        continue
+            readable = True
+        except (OSError, TypeError):
+            continue
+    return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS} if readable else None
+
+
+def tok(n):
+    """Short count: 999, 1.0k, 340k, 1.2M."""
+    if n < 1000:
+        return str(n)
+    if n < 1_000_000:
+        return f"{n / 1000:.1f}k" if n < 10_000 else f"{n // 1000}k"
+    return f"{n / 1_000_000:.1f}M"
 
 
 def tickets(root):
@@ -368,6 +402,17 @@ def run_in(args, cwd, stdin):
     return r.returncode, r.stdout.strip()
 
 
+def is_merged(root, n):
+    """A merged ticket/NNN PR (any of several) or phase=merged in the state file. A failed lookup is not merged."""
+    try:
+        if load(root, n).get("phase") == "merged":
+            return True
+    except OSError:  # state dir missing and not creatable: fall back to GitHub
+        pass
+    return bool(
+        gh_json(["pr", "list", "--head", f"ticket/{n}", "--state", "merged", "--json", "number", "--limit", "1"], root, []))
+
+
 def sync_issues(root):
     """Create or update one GitHub issue per ticket file. Returns one line per ticket."""
     have = {x["name"] for x in gh_json(["label", "list", "--json", "name", "--limit", "200"], root, [])}
@@ -381,7 +426,9 @@ def sync_issues(root):
                 sh(["gh", "label", "create", lab], root)
                 have.add(lab)
         body, num = issue_body(f), issue_of(text)
-        if num is None:
+        if num is None and is_merged(root, n):
+            lines.append(f"{n}: skipped (merged)")
+        elif num is None:
             rc, out = run_in(["gh", "issue", "create", "--title", f"{n}: {ticket_title(f)}", "--body-file", "-",
                               "--label", labels[0], "--label", labels[1]], root, body)
             num = out.rstrip("/").rsplit("/", 1)[-1] if rc == 0 else None
@@ -395,12 +442,16 @@ def sync_issues(root):
             f.write_text("".join(out_lines))
             lines.append(f"{n}: created #{num}")
         else:
-            cur = gh_json(["issue", "view", num, "--json", "body"], root, {}).get("body")
+            view = gh_json(["issue", "view", num, "--json", "title,body"], root, {})
+            cur, title = view.get("body"), f"{n}: {ticket_title(f)}"
             if cur is None:
                 lines.append(f"{n}: #{num} unreadable")
-            elif cur.strip() != body.strip():
-                run_in(["gh", "issue", "edit", num, "--body-file", "-"], root, body)
-                lines.append(f"{n}: updated #{num}")
+            elif view.get("title") != title or cur.strip() != body.strip():
+                retitle = view.get("title") != title
+                args = ["gh", "issue", "edit", num] + (["--title", title] if retitle else []) \
+                    + (["--body-file", "-"] if cur.strip() != body.strip() else [])
+                rc = run_in(args, root, body)[0]  # one call: title and body change together or not at all
+                lines.append(f"{n}: #{num} edit failed" if rc else f"{n}: {'retitled' if retitle else 'updated'} #{num}")
             else:
                 lines.append(f"{n}: ok #{num}")
     return lines
