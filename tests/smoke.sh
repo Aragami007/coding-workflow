@@ -344,9 +344,14 @@ elif a[:2] == ["issue", "create"]:
     i = rd("issues", {}); n = len(i) + 1
     i[str(n)] = {"title": opt("--title"), "body": sys.stdin.read(), "labels": opt("--label", True)}; wr("issues", i)
     print(f"https://github.com/o/r/issues/{n}")
-elif a[:2] == ["issue", "view"]: print(json.dumps({"body": rd("issues", {})[a[2]]["body"]}))
+elif a[:2] == ["issue", "view"]: print(json.dumps({k: rd("issues", {})[a[2]][k] for k in ("title", "body")}))
+elif a[:2] == ["issue", "edit"] and os.environ.get("GHEDITFAIL"): sys.exit(1)
 elif a[:2] == ["issue", "edit"]:
-    i = rd("issues", {}); i[a[2]]["body"] = sys.stdin.read(); wr("issues", i)
+    i = rd("issues", {})
+    if opt("--title"): i[a[2]]["title"] = opt("--title")
+    if "--body-file" in a: i[a[2]]["body"] = sys.stdin.read()
+    wr("issues", i)
+elif a[:2] == ["pr", "list"] and os.environ.get("GHPRFAIL"): sys.exit(1)
 elif a[:2] == ["pr", "list"]:
     h, st = opt("--head"), opt("--state") or "open"
     print(json.dumps([p for p in rd("prs", []) if (not h or p["headRefName"] == h)
@@ -382,6 +387,25 @@ python3 "$P/scripts/lint-tickets.py" "$R/docs/tickets" && ok "lint accepts ticke
 [ "$(cnt 'issue create')" = 0 ] && [ "$(cnt 'issue edit')" = 0 ] && ok "cw issues second run changes nothing" || bad "second run not idempotent: $(cat "$GH/log")"
 sed -i 's/^x$/changed/' "$R/docs/tickets/001-alpha.md"; : > "$GH/log"; cwx issues >/dev/null
 [ "$(cnt 'issue create')" = 0 ] && [ "$(cnt 'issue edit')" = 1 ] && ok "changed ticket triggers one body update" || bad "edit count: $(cat "$GH/log")"
+# 023: merged tickets get no issue; a renamed ticket's issue title is edited once
+R9=$R; GH9=$GH; R=$T/r23; GH=$T/ghs23; mkdir -p "$GH"; mkr "$R"; cwx issues >/dev/null
+mkt() { printf '# %s: %s\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n' "$1" "$2" > "$R/docs/tickets/$1-$2.md"; }
+mkt 003 gamma; mkt 004 delta
+echo '[{"number":60,"state":"MERGED","headRefName":"ticket/003"},{"number":61,"state":"MERGED","headRefName":"ticket/002"}]' > "$GH/prs"
+mkdir -p "$R/.git/coding-workflow/state"; echo '{"phase":"merged"}' > "$R/.git/coding-workflow/state/004.json"
+sed -i '1s/alpha/alpha2/' "$R/docs/tickets/001-alpha.md"; sed -i '1s/beta/beta2/' "$R/docs/tickets/002-beta.md"
+: > "$GH/log"; o=$(cwx issues)
+echo "$o" | grep -q '^003: skipped (merged)' && echo "$o" | grep -q '^004: skipped (merged)' && [ "$(cnt 'issue create')" = 0 ] && ok "cw issues skips merged tickets (PR and state file), no issue created" || bad "merged skip: $o"
+echo "$o" | grep -q '^001: retitled #1' && echo "$o" | grep -q '^002: retitled #2' && [ "$(ghj issues "d['1']['title']")" = "001: alpha2" ] && ok "renamed ticket (merged or not) gets its issue title edited" || bad "retitle: $o"
+: > "$GH/log"; o=$(cwx issues)
+echo "$o" | grep -qE 'created|retitled' && bad "second run changed things: $o" || ok "cw issues rerun prints no created or retitled"
+[ "$(cnt 'issue edit')" = 0 ] && [ "$(cnt 'issue create')" = 0 ] || bad "rerun wrote: $(cat "$GH/log")"
+mkt 005 eps; o=$(GHPRFAIL=1 cwx issues); echo "$o" | grep -q '^005: created' && ok "failed PR lookup counts as not merged, no crash" || bad "pr lookup failure: $o"
+mkt 006 zeta; echo '[{"number":70,"state":"MERGED","headRefName":"ticket/006"},{"number":71,"state":"CLOSED","headRefName":"ticket/006"}]' > "$GH/prs"
+o=$(cwx issues); echo "$o" | grep -q '^006: skipped (merged)' && ok "older merged PR still counts when a newer PR is closed" || bad "merged then closed: $o"
+sed -i '1s/alpha2/alpha3/' "$R/docs/tickets/001-alpha.md"; o=$(GHEDITFAIL=1 cwx issues)
+echo "$o" | grep -q '^001: #1 edit failed' && ok "rejected title edit is not reported as retitled" || bad "edit failure: $o"
+R=$R9; GH=$GH9
 git -C "$R" add -A; git -C "$R" commit -qm issues; git -C "$R" checkout -q -b tickets/x
 cwx pr --docs tickets/x >/dev/null; cwx pr --docs tickets/x >/dev/null
 [ "$(ghj prs 'len(d)')" = 1 ] && ok "cw pr --docs opens one PR, idempotent" || bad "docs PRs: $(ghj prs 'len(d)')"
