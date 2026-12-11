@@ -61,7 +61,7 @@ if [ "$stage" = stub ]; then
   cat > "$T/bin/node" <<NODE   # the Codex companion: the spec compliance pass (adversarial-review) ends with \$SPEC_OUT
 #!/bin/sh
 echo "node cwd=\$PWD args=\$*" >> "$CALLS"; echo "REVIEW OUT"
-case "\$*" in *adversarial-review*) printf '%s\n' "- \${SPEC_OUT:-spec: pass}";; esac
+case "\$*" in *adversarial-review*) echo "Verdict: approve"; echo "Next steps:"; printf '%s\n' "- \${SPEC_OUT:-spec: pass}";; esac
 NODE
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/uv"   # no network: setup.py and cw start only run uv lock/sync
   printf '#!/bin/sh\nexit 1\n' > "$T/bin/codex"

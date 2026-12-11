@@ -325,49 +325,60 @@ def review_base(root, n):
     return out
 
 
-PLUGIN_JSON = ".claude-plugin/plugin.json"
-VERSION_VALUE = re.compile(r'("version"\s*:\s*")[^"]*(")')
-VERSION_LINE = re.compile(r'^[+-]\s*"version"\s*:[^\n]*\n?$')
+PLUGIN_JSON = b".claude-plugin/plugin.json"
+VERSION_VALUE = re.compile(rb'("version"\s*:\s*")[^"]*(")')
+VERSION_LINE = re.compile(rb'^[+-]\s*"version"\s*:\s*"[^"]*"\s*,?\s*$')  # a changed line that holds nothing but the version
+HUNK_HEAD = re.compile(rb"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", re.S)
+
+
+def fingerprint_base(root, n):
+    """The commit a ticket's fingerprint is taken against: merge-base(origin/main, HEAD) for a PR into main, as CI computes it,
+    else (a stacked ticket, or a repo with no origin/main) the review base."""
+    t = ticket_of(root)
+    if base_branch(t[2] if t else root, n) == "main":
+        rc, out = sh(["git", "merge-base", "origin/main", "HEAD"], root)
+        if rc == 0 and out:
+            return out
+    return review_base(root, n)
 
 
 def fingerprint(cwd, base):
     """git patch-id --stable of the diff from `base` to HEAD, without a change that only sets the version in
     plugin.json: the ticket's own change. '' when there is no diff. -U0 and diff-tree (plumbing, so no user diff config) keep it
-    the same after a merge of main, on any machine. Spec compliance: the verdict is tied to this value."""
+    the same after a merge of main, on any machine. The diff stays bytes: a file need not be UTF-8.
+    Spec compliance: the verdict is tied to this value."""
     r = subprocess.run(["git", "diff-tree", "-p", "-U0", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD"],
-                       cwd=cwd, capture_output=True, text=True)
+                       cwd=cwd, capture_output=True)
     if r.returncode or not r.stdout:
         return ""
     files, cur = [], None
     for line in r.stdout.splitlines(keepends=True):
-        if line.startswith("diff --git "):
+        if line.startswith(b"diff --git "):
             cur = [line]
             files.append(cur)
         elif cur is not None:
             cur.append(line)
     out = []
     for f in files:
-        if not f[0].rstrip("\n").endswith(PLUGIN_JSON):
-            out += f
-            continue
-        head = [i for i, ln in enumerate(f) if ln.startswith("@@")]
-        if not head:
+        head = [i for i, ln in enumerate(f) if ln.startswith(b"@@")]
+        if not f[0].rstrip(b"\n").endswith(PLUGIN_JSON) or not head:
             out += f
             continue
         kept = f[:head[0]]
         for a, b in zip(head, head[1:] + [len(f)]):
             # a line that holds only the version goes; a version inside a longer line (one-line manifest) reads the same whatever it is
-            body = [VERSION_VALUE.sub(r"\1V\2", ln) for ln in f[a + 1:b] if not VERSION_LINE.match(ln)]
-            minus, plus = [ln[1:] for ln in body if ln[:1] == "-"], [ln[1:] for ln in body if ln[:1] == "+"]
+            body = [VERSION_VALUE.sub(rb"\1V\2", ln) for ln in f[a + 1:b] if not VERSION_LINE.match(ln.rstrip(b"\r\n"))]
+            minus, plus = [ln[1:] for ln in body if ln[:1] == b"-"], [ln[1:] for ln in body if ln[:1] == b"+"]
             if minus != plus:  # else only the version changed
-                m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*\n?)", f[a])  # patch-id reads the line counts: keep them true
-                kept += ([f"@@ -{m[1]},{len(minus)} +{m[2]},{len(plus)} @@{m[3]}"] if m else [f[a]]) + body
+                m = HUNK_HEAD.match(f[a])  # patch-id reads the line counts: keep them true
+                kept += ([b"@@ -%s,%d +%s,%d @@%s" % (m[1], len(minus), m[2], len(plus), m[3])] if m else [f[a]]) + body
         if len(kept) > head[0]:  # a hunk is left; a version-only change leaves none and the file drops out
             out += kept
     if not out:
         return ""
-    p = subprocess.run(["git", "patch-id", "--stable"], cwd=cwd, input="".join(out), capture_output=True, text=True)
-    return p.stdout.split()[0] if p.returncode == 0 and p.stdout.split() else ""
+    p = subprocess.run(["git", "patch-id", "--stable"], cwd=cwd, input=b"".join(out), capture_output=True)
+    words = p.stdout.decode().split()
+    return words[0] if p.returncode == 0 and words else ""
 
 
 def stray(wt):

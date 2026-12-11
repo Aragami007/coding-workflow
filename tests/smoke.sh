@@ -363,6 +363,8 @@ grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr updates the PR body when the line
 grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && grep -qx 'Spec compliance: fail: no test for the edge case' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && ok "cw pr puts a lost verdict line back into the live PR body and keeps the remote edit" || bad "live body repair: $(cat "$T/gh.log") $(cat "$T/ps/.git/coding-workflow/state/040.pr.live.md" 2>&1)"
 : > "$T/gh.log"; printf 'Summary\nSpec compliance: fail: no test for the edge case\n' > "$T/gh.live"; pvcw "$T/ps" >/dev/null
 ! grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr leaves a live body that has the right line alone" || bad "live body edited: $(cat "$T/gh.log")"
+: > "$T/gh.log"; printf 'Summary\nA remote edit\nSpec compliance: fail: no test for the edge case\n' > "$T/gh.live"; pvstate "$T/ps" spec_verdict=pass spec_fingerprint="$FP"; pvcw "$T/ps" >/dev/null
+grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && grep -qx "Spec compliance: pass $FP" "$T/ps/.git/coding-workflow/state/040.pr.live.md" && ok "a changed verdict replaces only that line in the live body and keeps the remote edit" || bad "line-only edit: $(cat "$T/gh.log")"
 rm -f "$T/gh.live"
 pvfix "$T/pt" yes; rm -f "$T/gh.created"; pvstate "$T/pt" spec_verdict=pass spec_fingerprint=0123456789abcdef0123456789abcdef01234567; o=$(pvcw "$T/pt"); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pt.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a stale fingerprint and pushes nothing" || bad "stale fingerprint: rc=$rc $o"
@@ -371,7 +373,7 @@ for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/c
 cat > "$T/bin/node" <<NODE
 #!/bin/sh
 echo "node \$*" >> "$T/node.log"; echo "REVIEW OUT in \$(pwd)"
-case "\$*" in *adversarial-review*) [ -n "\${SPEC_OUT-x}" ] && printf '%s\n' "\${SPEC_OUT-- spec: pass}"; echo "reasoning trailer";; esac
+case "\$*" in *adversarial-review*) [ -z "\${NODE_RAW:-}" ] || { echo "Codex did not return valid structured JSON."; echo "Next steps:"; echo "- spec: pass"; exit 0; }; echo "Verdict: needs-attention"; echo; echo "Next steps:"; [ -n "\${SPEC_OUT-x}" ] && printf '%s\n' "\${SPEC_OUT-- spec: pass}"; echo; echo "reasoning trailer";; esac
 exit \${NODE_RC:-0}
 NODE
 chmod +x "$T/bin/node"
@@ -399,7 +401,14 @@ wcommit 1; SPEC_OUT='- spec: fail: still no test' cwx review 001 >/dev/null; [ "
 wcommit 2; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && ok "2 failed fix attempts: phase=blocked-review, and cw review says so" || bad "fix 2: $(r1 phase) $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
 SPEC_OUT= cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ -n "$(r1 spec_reasons)" ] && [ "$(r1 phase)" = fixing ] && ok "no final spec line counts as a fail with a reason" || bad "no spec line: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT='spec: pass' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line without a list marker parses" || bad "bare pass: $(r1 spec_verdict)"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT='- `spec: pass`' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line in backticks parses" || bad "backtick pass: $(r1 spec_verdict)"
+SPEC_OUT=$'- spec: fail: gaps\n- spec: pass' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && ok "the last entry of Next steps is the verdict" || bad "last entry: $(r1 spec_verdict)"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); NODE_RAW=1 cwx review 001 >/dev/null
+[ "$(r1 spec_verdict)" = fail ] && ok "a pass line in Codex's raw fallback (no structured Verdict header) is not a verdict" || bad "pass quoted in raw output: $(r1 spec_verdict)"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); export SPEC_OUT='- spec: fail: x'; HA=$(git -C "$W" rev-parse HEAD); cwx review 001 >/dev/null
+wcommit 7; cwx review 001 >/dev/null; git -C "$W" reset -q --hard "$HA"; cwx review 001 >/dev/null; unset SPEC_OUT
+[ "$(r1 phase)" = blocked-review ] && ok "going back to an older failing diff still counts as a fix attempt" || bad "revisited diff: $(r1 phase)"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
 (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT=$'- spec: pass\n- spec: maybe' cwx review 001 >/dev/null
 [ "$(r1 spec_verdict)" = fail ] && ok "a malformed last spec line is a fail, whatever pass line came before it" || bad "malformed last line: $(r1 spec_verdict)"
 SPEC_OUT='- spec: pass: with extra words' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && ok "'spec: pass' with extra words is not a pass" || bad "pass with extras: $(r1 spec_verdict)"

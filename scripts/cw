@@ -186,7 +186,7 @@ def pr(n):
         if not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
             sys.exit(f"cw: {wt} must have {branch} checked out: the spec compliance verdict is checked against that branch")
         try:
-            now = L.fingerprint(wt, L.review_base(wt, n))
+            now = L.fingerprint(wt, L.fingerprint_base(wt, n))
         except L.NoBase as e:
             sys.exit(f"cw: {e}")
         if now != st["spec_fingerprint"]:
@@ -222,23 +222,29 @@ def pr(n):
         if new != text:
             body.write_text(new)
     digest = hashlib.sha256(body.read_bytes()).hexdigest()
+    core = hashlib.sha256(re.sub(r"^Spec compliance:.*\n?", "", body.read_text(), flags=re.M).rstrip().encode()).hexdigest()  # the body without the verdict line
+
+    def edit(num, path):
+        r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(path)], cwd=root, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
+
     if old:
         url, num = old[0].get("url", ""), old[0]["number"]
         known = L.load(root, n).get("pr_body")
-        if known and known != digest:  # the body file changed (a CI fix note): update the PR; a body edited on GitHub is kept otherwise
-            r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(body)], cwd=root, capture_output=True, text=True)
-            if r.returncode:
-                sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
-        elif spec_line:  # a body edited on GitHub may have lost or changed the verdict line: put back that line only
+        line_only = bool(known and known != digest and spec_line and L.load(root, n).get("pr_body_core") == core)  # only the verdict line changed
+        if known and known != digest and not line_only:  # the body file changed (a CI fix note): update the PR; a body edited on GitHub is kept otherwise
+            edit(num, body)
+        elif spec_line:  # a body edited on GitHub may have lost or changed the verdict line: put back that line only, keep the rest
             live = subprocess.run(["gh", "pr", "view", str(num), "--json", "body", "--jq", ".body"], cwd=root, capture_output=True, text=True)
             lt = live.stdout.replace("\r", "")
-            if live.returncode == 0 and lt.strip() and [x for x in lt.splitlines() if x.startswith("Spec compliance:")] != [spec_line]:
-                fixed = (re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + f"\n\n{spec_line}\n")
-                fix = L.state_dir(root) / f"{n}.pr.live.md"
-                fix.write_text(fixed)
-                r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(fix)], cwd=root, capture_output=True, text=True)
-                if r.returncode:
-                    sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
+            if live.returncode == 0 and lt.strip():
+                if [x for x in lt.splitlines() if x.startswith("Spec compliance:")] != [spec_line]:
+                    fix = L.state_dir(root) / f"{n}.pr.live.md"
+                    fix.write_text(re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + f"\n\n{spec_line}\n")
+                    edit(num, fix)
+            elif line_only:  # the live body cannot be read: the local body is the next best
+                edit(num, body)
     else:
         try:
             pr_base = L.base_branch(root, n).removeprefix("origin/")
@@ -252,7 +258,7 @@ def pr(n):
         url = r.stdout.strip().splitlines()[-1]
         num = int(url.rstrip("/").rsplit("/", 1)[-1]) if url.rstrip("/").rsplit("/", 1)[-1].isdigit() else None
     print(url)
-    L.update(root, n, pr=num, pr_url=url, pr_body=digest)
+    L.update(root, n, pr=num, pr_url=url, pr_body=digest, pr_body_core=core)
 
 
 def restack(n):
@@ -454,37 +460,56 @@ VERDICT_LINE = re.compile(r"spec:\s*(?:(pass)|fail(?:\s*:\s*(\S.*?))?)\s*", re.I
 REVIEW_FIXES = 2  # fix attempts after a failed spec compliance verdict; a third failing diff is blocked-review
 
 
-def parse_verdict(text):
-    """(verdict, reasons) from the last line that starts with `spec:`: it must read `spec: pass` or `spec: fail: <reasons>`
-    (a list marker or backticks are allowed: Codex renders its structured review as a list, maybe with a trailer after it).
-    No such line, or a malformed one: a fail."""
-    for line in reversed((text or "").splitlines()):
-        t = re.sub(r"^(?:[-*+>]|\d+[.)])\s+", "", re.sub(r"[`*]", "", line).strip())
-        if re.match(r"spec\s*:", t, re.I):
-            m = VERDICT_LINE.fullmatch(t)
-            if not m:
-                return "fail", f"the last spec line of the review is malformed: {t[:120]}"
-            return ("pass", "") if m[1] else ("fail", m[2] or "no reasons given")
-    return "fail", "the review did not end with a 'spec: pass' or 'spec: fail: <reasons>' line"
+def final_line(text, source):
+    """The line that holds the verdict: for Codex the last entry of the `Next steps:` list its structured review ends with
+    (a trailer may follow the list), for Claude, or a line given by hand, the last non-blank line."""
+    lines = (text or "").splitlines()
+    if source == "codex":  # only the structured form counts: it has a `Verdict:` header before `Next steps:`; the raw fallbacks do not
+        head = next((i for i, ln in enumerate(lines) if re.fullmatch(r"Verdict: (approve|needs-attention)\s*", ln)), None)
+        at = max((i for i, ln in enumerate(lines) if ln.strip() == "Next steps:"), default=None)
+        if head is None or at is None or at < head or any(ln.startswith(("Codex did not return valid structured JSON", "Codex returned JSON with an unexpected")) for ln in lines):
+            return ""
+        last = ""
+        for ln in lines[at + 1:]:
+            if not ln.startswith("- "):
+                break
+            last = ln
+        return last
+    return next((ln for ln in reversed(lines) if ln.strip()), "")
+
+
+def parse_verdict(text, source):
+    """(verdict, reasons): the final line must read `spec: pass` or `spec: fail: <reasons>` (a list marker or backticks
+    allowed). No final line, or a malformed one: a fail."""
+    t = re.sub(r"^(?:[-*+>]|\d+[.)])\s+", "", re.sub(r"[`*]", "", final_line(text, source)).strip())
+    if not t:
+        return "fail", "the review did not end with a 'spec: pass' or 'spec: fail: <reasons>' line"
+    m = VERDICT_LINE.fullmatch(t)
+    if not m:
+        return "fail", f"the final line of the review is malformed: {t[:120]}"
+    return ("pass", "") if m[1] else ("fail", m[2] or "no reasons given")
 
 
 def tip_of(wt):
     return L._rev(wt, "HEAD")
 
 
-def record_verdict(root, wt, n, base, text, tip):
-    """Parse the verdict in `text`, record it with the fingerprint of the committed diff, set the phase on a fail.
-    `tip` is the commit the reviewer saw; a branch that moved since is not recorded."""
+def record_verdict(root, wt, n, text, tip, source):
+    """Parse the verdict in `text` (`source`: codex or claude), record it with the fingerprint of the committed diff, set the
+    phase on a fail. `tip` is the commit the reviewer saw; a branch that moved since is not recorded."""
     if not tip or tip != tip_of(wt):
         sys.exit(f"cw: the branch moved while ticket {n} was reviewed ({(tip or 'unknown')[:9]} -> {tip_of(wt)[:9]}); nothing recorded. Run the review again.")
-    verdict, reasons = parse_verdict(text)
-    fp = L.fingerprint(wt, base)
+    verdict, reasons = parse_verdict(text, source)
+    try:
+        fp = L.fingerprint(wt, L.fingerprint_base(wt, n))
+    except L.NoBase as e:
+        sys.exit(f"cw: {e}")
     if not fp:
         verdict, reasons = "fail", "the branch has no diff against the review base"
     failed = list(L.load(root, n).get("spec_failed") or [])
     kw = dict(spec_verdict=verdict, spec_reasons=reasons, spec_fingerprint=fp, last_activity=L.now())
     if verdict == "fail":
-        if fp not in failed:  # an attempt is a changed diff that fails again; the same diff reviewed twice is one
+        if not failed or failed[-1] != fp:  # an attempt is a changed diff that fails again; the same diff reviewed twice is one
             failed.append(fp)
         kw.update(spec_failed=failed, phase="blocked-review" if len(failed) > REVIEW_FIXES else "fixing")
     L.update(root, n, **kw)
@@ -509,7 +534,7 @@ def spec_focus(wt, n):
 def review(n, focus=None, same_vendor=False, verdict=None):
     """Cross-vendor review of ticket NNN: the vendor that did not build it reviews it. Runs outside the sandbox.
     Builder claude: the Codex companion, then a spec compliance pass whose verdict cw records. Builder codex: a headless
-    Claude with the reviewer agent's instructions; the driver records its verdict with --verdict "<line>".
+    Claude with the reviewer agent's instructions; cw reads its final line too (--verdict "<line>" gives one by hand).
     same_vendor (the user's --same-vendor-review override only) picks the builder's own vendor instead."""
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
@@ -527,7 +552,7 @@ def review(n, focus=None, same_vendor=False, verdict=None):
     if verdict is not None:  # a line given by hand: only for a review by Claude, of the commit that review saw
         if reviewer != "claude":  # a Codex review is read by cw itself; the session never hands it a verdict
             sys.exit(f"cw: --verdict is for a review by Claude; ticket {n} is reviewed by {reviewer}, and cw reads that verdict itself")
-        return record_verdict(root, wt, n, base, verdict, L.load(root, n).get("spec_reviewed_tip"))
+        return record_verdict(root, wt, n, verdict, L.load(root, n).get("spec_reviewed_tip"), "claude")
     tip = tip_of(wt)
     L.update(root, n, spec_reviewed_tip=tip)
     print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (same-vendor override)' if same_vendor else ''}", file=sys.stderr)
@@ -546,13 +571,13 @@ def review(n, focus=None, same_vendor=False, verdict=None):
         sys.stderr.write(r.stderr)
         if r.returncode:
             sys.exit(r.returncode)  # the pass could not run: nothing is recorded
-        record_verdict(root, wt, n, base, r.stdout, tip)
+        record_verdict(root, wt, n, r.stdout, tip, "codex")
         return
     rc, out = claude_review(wt, n, base, focus)
     sys.stdout.write(out)
     if rc or focus is not None:
         sys.exit(rc)
-    record_verdict(root, wt, n, base, out, tip)  # cw reads the final line itself; --verdict is for a line given by hand
+    record_verdict(root, wt, n, out, tip, "claude")  # cw reads the final line itself; --verdict is for a line given by hand
 
 
 def claude_review(wt, n, base, focus):
