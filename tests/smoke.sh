@@ -416,6 +416,7 @@ fx cw-dogfood-2
 [ -f "$T/pk/.github/workflows/check.yml" ] && grep -q 'pull_request' "$T/pk/.github/workflows/check.yml" && grep -q 'astral-sh/setup-uv' "$T/pk/.github/workflows/check.yml" && grep -q './check full' "$T/pk/.github/workflows/check.yml" && ok "setup adds the CI workflow" || bad "setup CI workflow"
 [ -f "$T/pk/.code/lint-tickets.py" ] && ok "setup adds .code/lint-tickets.py" || bad "setup .code/lint-tickets.py"
 python3 -c "import tomllib,sys;sys.exit('.code' not in tomllib.load(open('$T/pk/pyproject.toml','rb'))['tool']['ruff'].get('extend-exclude',[]))" && ok "ruff skips the plugin's .code/" || bad "pyproject: ruff lints .code/ (new ruff default rules fail it)"
+python3 -c "import tomllib,sys;sys.exit(not tomllib.load(open('$T/pk/pyproject.toml','rb'))['tool']['ruff']['lint'].get('select'))" 2>/dev/null && ok "skeleton pins ruff lint select" || bad "pyproject: no tool.ruff.lint.select (ruff default rules drift per release)"
 mkdir -p "$T/pk/docs/tickets"; sed 's/^Builder: claude$/Builder: claude\nEffort: hgih/' docs/tickets/001-demo.md > "$T/pk/docs/tickets/001-demo.md"
 o=$(cd "$T/pk" && ./check full 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$o" | grep -q hgih && ok "./check full fails on a bad Effort" || bad "check full bad Effort (rc=$rc): $o"
 o=$(cd "$T" && python3 -I "$T/pk/.code/lint-tickets.py" "$T/pk/docs/tickets" 2>&1); echo "$o" | grep -q hgih && ok "standalone lint runs with no plugin" || bad "standalone lint: $o"
