@@ -290,6 +290,11 @@ def review_base(root, n):
     rc, out = sh(["git", "merge-base", b, "HEAD"], root)
     if rc or not out:
         raise NoBase(f"Scope guard: no review base for ticket {n} (git merge-base {b} HEAD failed).")
+    # The ticket may have merged origin/<b> while local <b> is stale: take the newer merge-base,
+    # or the files that merge brought in count as the ticket's own changes.
+    rc2, out2 = sh(["git", "merge-base", f"origin/{b}", "HEAD"], root)
+    if rc2 == 0 and out2 and out2 != out and _is_ancestor(root, out, out2):
+        return out2
     return out
 
 

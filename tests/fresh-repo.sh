@@ -5,7 +5,7 @@
 set -u
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 P=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
-T=$(CDPATH= cd "$(mktemp -d)" && pwd)
+T=$(mktemp -d) && [ -d "$T" ] && T=$(CDPATH= cd "$T" && pwd) || { echo "FAIL no temp dir (mktemp: TMPDIR=${TMPDIR:-unset})"; exit 1; }
 cd "$T" || exit 1
 git init -q -b main . && python3 "$P/scripts/setup.py" demo >/dev/null || { echo "setup failed (kept $T)"; exit 1; }
 git config user.email ci@example.com; git config user.name ci

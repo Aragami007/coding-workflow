@@ -5,7 +5,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture 
 # bare fixture repos are read with --git-dir: git refuses an implicit bare repo when safe.bareRepository=explicit
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
+T=$(mktemp -d) && [ -d "$T" ] && cd "$T" || { echo "FAIL no temp dir (mktemp: TMPDIR=${TMPDIR:-unset}); not running in the real repo"; exit 1; }   # an empty T would run the fixture here
+trap 'rm -rf "$T"' EXIT; fails=0
 export CW_PLUGIN_CACHE="$T/nocache"   # cw and the shim never read the real plugin cache
 mkdir "$T/nocl"; printf '#!/bin/sh\nexit 1\n' > "$T/nocl/claude"; chmod +x "$T/nocl/claude"; PATH="$T/nocl:$PATH"   # setup.py runs `claude plugin list`; never reach the real CLI from a check
 ok()   { echo "ok   $1"; }
@@ -86,6 +87,13 @@ git -C "$W" revert --no-edit HEAD >/dev/null
 printf '# 006: stacked\nBlocked by: #001\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/006-stacked.md"
 git -C "$T" worktree add -q -b ticket/006 .worktrees/ticket-006 ticket/001; git -C "$T/.worktrees/ticket-006" commit -q --allow-empty -m s6
 [ "$(cd "$T" && python3 "$P/scripts/cw" status base 006)" = "$(git -C "$T" rev-parse ticket/001)" ] && ok "stacked ticket's base is the blocker branch" || bad "stacked base: $(cd "$T" && python3 "$P/scripts/cw" status base 006)"
+# the ticket merged origin/main while local main is stale (023): merged-in files are not the ticket's
+git -C "$T" worktree add -q -b upstream "$T/up" main; echo u > "$T/up/OTHER.md"; git -C "$T/up" add -A; git -C "$T/up" commit -qm up
+git -C "$T" update-ref refs/remotes/origin/main upstream; git -C "$W" merge -q --no-edit upstream
+expect "stop ignores files merged in from origin/main while local main is stale" 0 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+echo y > "$W/stray2.txt"; git -C "$W" add -A; git -C "$W" commit -qm stray2
+expect "stop still blocks the ticket's own stray file after that merge" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
+git -C "$W" reset -q --hard HEAD~2; git -C "$T" update-ref -d refs/remotes/origin/main; git -C "$T" worktree remove --force "$T/up"; git -C "$T" branch -qD upstream
 # pre-bash deny anywhere a command starts; per-call log
 pb() { printf '{"cwd":"%s","tool_use_id":"%s","tool_input":{"command":%s}}' "$W" "$2" "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")" | $H pre-bash; }
 expect "pre-bash denies cd x && gh pr merge" 2 pb 'cd x && gh pr merge 1' id1
