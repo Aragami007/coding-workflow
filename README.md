@@ -21,4 +21,4 @@ Repo set up with an older plugin version? Run `python3 <plugin dir>/scripts/setu
 bash tests/smoke.sh
 bash scripts/validate.sh   # CI runs this; it needs the claude CLI and network
 ```
-Status: v0.1. Phase 0 spikes ([docs/spikes.md](docs/spikes.md)) and the phase 9 dogfood run are still open.
+Status: v0.2.0 ([spec](docs/specs/0.2.0.md), evidence in [docs/spikes.md](docs/spikes.md)).
