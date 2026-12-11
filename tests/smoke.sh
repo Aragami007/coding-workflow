@@ -581,6 +581,7 @@ elif a[:2] == ["pr", "list"]:
     print("[]" if has("nopr") else json.dumps([{"number": 9, "state": st, "headRefOid": head}]))
 elif a[:2] == ["pr", "checks"]:
     if has("ciauth"): print("HTTP 401: Bad credentials", file=sys.stderr); sys.exit(4)
+    if has("slow"): import time; time.sleep(30)
     q = open(D + "/checks.q").read().splitlines()
     if len(q) > 1: open(D + "/checks.q", "w").write("\n".join(q[1:]) + "\n")
     if q[0] == "NONE": print("no checks reported on the 'ticket/001' branch", file=sys.stderr); sys.exit(1)
@@ -602,6 +603,9 @@ cq pending; o=$(CW_CI_CALL=0.3 cic ci 001); [ "$o" = pending ] && [ "$(cis phase
 [ "$o" = pending ] && [ "$(grep -c '^gh pr checks' "$CIS/calls.log")" = 1 ] && grep -q 'used up' "$CIS/err" && ok "after the 30 minute total cw ci reads once, prints pending and says the wait is used up" || bad "ci total limit: '$o' $(grep -c '^gh pr checks' "$CIS/calls.log")"
 cq pass; o=$(cic ci 001); [ "$o" = pass ] && ok "after the total a settled run still prints pass" || bad "ci after total: '$o'"
 (cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_waited=0 >/dev/null)
+touch "$CIS/slow"; cq pending; t0=$(date +%s); o=$(CW_CI_CALL=6 cic ci 001); t1=$(date +%s)
+[ "$o" = pending ] && [ $((t1 - t0)) -lt 15 ] && grep -q 'timed out' "$CIS/err" && ok "a gh call that outlasts the per-call limit is cut off: pending within the limit" || bad "ci slow gh: '$o' $((t1 - t0)) s $(cat "$CIS/err")"
+rm "$CIS/slow"; (cd "$CI" && python3 "$P/scripts/cw" status set 001 ci_waited=0 >/dev/null)
 cq NONE; o=$(cic ci 001); [ "$o" = pass ] && grep -qi 'no checks' "$CIS/err" && ok "no checks and no workflows: pass, and says so" || bad "ci no checks: '$o' $(cat "$CIS/err")"
 mkdir -p "$CW1/.github/workflows"; : > "$CW1/.github/workflows/ci.yml"; cq NONE; o=$(CW_CI_CALL=0.2 cic ci 001)
 [ "$o" = pending ] && ok "no checks yet but workflows exist: pending, not pass" || bad "ci no checks with workflows: '$o'"

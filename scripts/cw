@@ -201,23 +201,35 @@ def ci(n, log=False):
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     flows = (wt if wt.is_dir() else Path(root)) / ".github" / "workflows"
 
-    def look():  # (verdict, checks, note); verdict None = gh failed
-        prs = L.gh_json(["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid", "--limit", "1"], root, [])
+    def gh(args, budget):  # (returncode, stdout, stderr); returncode None when gh ran past its time
+        try:
+            r = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True, timeout=budget)
+            return r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired:
+            return None, "", f"gh {' '.join(args[:2])} timed out after {budget:g} s"
+
+    def look(budget=60):  # (verdict, checks, note); verdict None = gh failed. Every gh call here stops at `budget` seconds.
+        rc, out, err = gh(["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid", "--limit", "1"], budget)
+        if rc is None or (rc and not out.strip()):
+            return None, [], err.strip()
+        try:
+            prs = json.loads(out)
+        except ValueError:
+            return None, [], out.strip()
         if not prs:
             sys.exit(f"cw: no PR for {branch} yet; run cw pr {n}")
         if prs[0]["state"] != "OPEN":
             sys.exit(f"cw: PR #{prs[0]['number']} is {prs[0]['state'].lower()}")
         tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
+        rc, out, err = gh(["pr", "checks", str(prs[0]["number"]), "--json", "name,bucket,link"], budget)
+        if rc is None:
+            return None, [], err
         try:
-            r = subprocess.run(["gh", "pr", "checks", str(prs[0]["number"]), "--json", "name,bucket,link"], cwd=root, capture_output=True, text=True, timeout=60)
-        except subprocess.TimeoutExpired:
-            return None, [], "gh pr checks timed out after 60 s"
-        try:
-            checks = json.loads(r.stdout)
+            checks = json.loads(out)
         except ValueError:
-            checks = [] if "no checks reported" in r.stderr else None
+            checks = [] if "no checks reported" in err else None
         if checks is None:
-            return None, [], (r.stderr or r.stdout).strip()
+            return None, [], (err or out).strip()
         if prs[0].get("headRefOid") != tip:  # the push is new: GitHub still shows the old head's checks
             return "pending", checks, f"PR head {str(prs[0].get('headRefOid'))[:9]} is not the local tip {tip[:9]}; if the push is missing, run cw pr {n}"
         if not checks:
@@ -236,10 +248,10 @@ def ci(n, log=False):
             elif run[1] not in seen:
                 seen.add(run[1])
                 names = ", ".join(x["name"] for x in checks if x.get("bucket") in ("fail", "cancel") and f"/runs/{run[1]}" in x.get("link", ""))
-                r = subprocess.run(["gh", "run", "view", run[1], "--log-failed"], cwd=root, capture_output=True, text=True)
+                rc, out, err = gh(["run", "view", run[1], "--log-failed"], 60)
                 print(f"== run {run[1]}: {names}")
-                unread = unread or r.returncode != 0
-                print("\n".join(L.ci_error_lines(r.stdout)) if r.returncode == 0 else f"gh run view failed: {r.stderr.strip()}", file=sys.stderr if r.returncode else sys.stdout)
+                unread = unread or rc != 0
+                print("\n".join(L.ci_error_lines(out)) if rc == 0 else f"gh run view failed: {err.strip()}", file=sys.stderr if rc else sys.stdout)
         sys.exit(1 if unread else 0)
     s = L.load(root, n)
     waited = float(s.get("ci_waited") or 0)
@@ -248,7 +260,10 @@ def ci(n, log=False):
     start, errors, first = time.monotonic(), 0, True
     try:
         while True:
-            verdict, checks, note = look()
+            gone = time.monotonic() - start
+            if not first and left - gone < 5:  # a poll that cannot finish before the deadline is not started
+                break
+            verdict, checks, note = look(min(60.0, max(5.0, left - gone)))
             if first:  # look() exits when there is no open PR, so a missing PR never leaves phase=ci behind
                 L.update(root, n, phase="ci", last_activity=L.now())
                 first = False
