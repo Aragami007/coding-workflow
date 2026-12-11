@@ -207,6 +207,15 @@ out=$(cw clean)
 git -C "$W2" commit -q --allow-empty -m "002: work"
 eq "status base 002: merge-base with main" "$(cw status base 002)" "$C1"
 
+# 7a. restack: 001 merged (its local branch is gone), so stacked 002 is rebased onto origin/main and pushed (lease) before its PR
+git -C "$R" push -q origin main; mkdir -p "$R/.git/coding-workflow/state"; cw status set 002 phase=green >/dev/null
+out=$(cw restack 002); rc=$?
+eq "restack 002: exits 0" "$rc" 0
+eq "restack 002: only its own commit sits on origin/main" "$(git -C "$W2" log --format=%s origin/main..HEAD)" "002: work"
+eq "restack 002: branch pushed to the remote" "$(git --git-dir="$REMOTE" rev-parse ticket/002)" "$(git -C "$W2" rev-parse HEAD)"
+eq "restack 002: one leased push, to ticket/002 only" "$(grep '^git push --force-with-lease' "$CALLS")" "git push --force-with-lease=refs/heads/ticket/002: origin ticket/002:ticket/002"
+eq "restack 002: phase unchanged" "$(st 002 phase)" green
+
 # 7b. CI after the PR opens (step 8 of the build skill): the stub gh scripts the check results, the commands are the ones the skill runs
 printf 'Summary\n' > "$R/.git/coding-workflow/state/002.pr.md"; cw pr 002 >/dev/null
 ci()  { (cd "$R" && CW_CI_POLL=0.05 python3 "$P/scripts/cw" ci 002 2>/dev/null); }
