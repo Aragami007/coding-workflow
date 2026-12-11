@@ -6,7 +6,7 @@ Status at 0.2.0: Q1, Q2, Q4 and Q6 answered; Q3 closed as not needed; Q5 deferre
 | --- | --- | --- | --- | --- |
 | 1 | Can a skill trigger `/codex:review` and `/codex:rescue`, or must it spawn `codex:codex-rescue`? | `build` writes the slash commands | run `/code:build` on a toy ticket | answered: `/codex:review` is user-only (`disable-model-invocation`); a model cannot call it. `build` runs `cw review NNN`, which calls the companion script outside the sandbox. `/codex:rescue` is model-callable through the `codex:codex-rescue` agent |
 | 2 | Does Codex edit inside the calling session's worktree? | yes (cwd inherited) | `git -C .worktrees/ticket-N status` after a `rescue` | answered: yes. Codex built 015 in its worktree; the diff held only `scripts/cwlib.py`, `tests/smoke.sh` and `plugin.json` (PR #26) |
-| 3 | Can a script read Codex job state without Claude? | not used; `cw` stores `codex_job` only | `codex --help` | closed, not needed: no script reads job state. 015 ran and merged with `cw` storing only the job id |
+| 3 | Can a script read Codex job state without Claude? | not used; `cw` stores `codex_job` only | `codex --help` | closed, not needed: no script reads job state. Recording the job id (`codex_job`) is unverified: the 015 build never recorded one, and it still reached a PR |
 | 4 | Hook input fields | `cwd`, `tool_input.file_path`, `tool_input.command` | add `cat > /tmp/hook.json` as a hook | answered for PreToolUse (probe hook, claude 2.1.341): `cwd`, `tool_name`, `tool_input`, `tool_use_id`, `transcript_path`, `session_id`, `permission_mode`, `effort`. PostToolUse not captured: the probe command was blocked |
 | 5 | Plugin hooks coexist with the Codex plugin's Stop hook | yes | install both, end a turn | deferred, not tested. No hook conflict was reported in the 015, 016 or 005 runs, but nobody checked for one |
 | 6 | `/sandbox` confines Codex to the worktree but allows OpenAI and `~/.codex` | untested | see `/sandbox` | answered: Codex needs `excludedCommands` (`cw review` runs outside the sandbox); `allowWrite` cannot open `~/.claude/plugins/data`. `~/.codex`, the uv cache and OpenAI domains are allowed (0.1.2, 0.1.3, 011 run) |
@@ -102,7 +102,7 @@ Each "Done when" item in [docs/specs/0.2.0.md](specs/0.2.0.md), with its evidenc
 
 1. **Claude-built ticket, open PR, Codex review.** 016 (PR #27) and 005 (PR #28) were built by Claude. Both PRs record the Codex review run by `cw review` outside the sandbox. #28: "Cross-vendor review (Codex): 7 findings, all in the test script, all fixed". #27: "Codex review fixed: doctor names the checkout to refresh...". Not fully hands-off: the 005 run exposed the sandbox mount-point files (fixed in rc8, section above) and the 011 run exposed the `cw` exclusion matching (fixed in 012).
 2. **Codex-built ticket, reviewed by the `reviewer` agent.** 015 (PR #26): "Built by Codex, reviewed by Claude (`reviewer` agent). Review found a missing-on-base gap, a fixture that hid it, and an unchecked `git show` return code. All three are fixed." Scope: the diff touched only the three files in May edit.
-3. **Parallel and stacked, merged cleanly.** 015 (PR #26, opened 09:38:26Z) and 016 (PR #27, opened 09:38:54Z) were built in parallel; 005 (PR #28) was stacked on 016 and started before 016 merged. Merges on 2026-12-11: #26 at 09:39:20Z, #27 at 09:50:12Z, #28 at 10:01:04Z. Each PR targets `main`; none needed a manual rebase.
+3. **Parallel and stacked, merged cleanly.** 015 (PR #26, opened 09:38:26Z) and 016 (PR #27, opened 09:38:54Z) were built in parallel; 005 (PR #28) was stacked on 016 and started before 016 merged. Merges on 2026-12-11: #26 at 09:39:20Z, #27 at 09:50:12Z, #28 at 10:01:04Z. Each PR targets `main`; all three merged without conflicts. Manual steps: 005 was rebased onto `origin/main` after 016 merged, and its PR was force-pushed by the user at Claude's request, so updating a stacked PR still needs a person.
 4. **`tests/e2e.sh`.** The stub stage runs in CI (PR #28; its output is in that PR). The real stage was run by the user outside the sandbox on 0.2.0-rc9, output from `~/e2e-real-0.2.0.txt`:
 
 ```text
@@ -126,4 +126,4 @@ e2e real: pass
 
 ### `/usage` per ticket
 
-Not recorded for 015, 016 and 005. The only cost figures are the e2e real runs: $0.229 (stopped at `phase=green`, before rc9 fix 2), $0.215 (pass, earlier run) and $0.153 (pass, `~/e2e-real-0.2.0.txt`).
+Not recorded for 015, 016 and 005, and not recoverable now: this deliverable is deferred, not met. The only cost figures are the e2e real runs: $0.229 (stopped at `phase=green`, before rc9 fix 2), $0.215 (pass, earlier run) and $0.153 (pass, `~/e2e-real-0.2.0.txt`).
