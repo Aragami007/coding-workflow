@@ -10,6 +10,12 @@ EFFORTS = L.EFFORTS
 LATE = ("review", "fixing", "blocked-review", "pr", "ci", "ci-pass", "blocked-ci", "merged")
 
 
+def pad(n):
+    if not re.fullmatch(r"[0-9]{1,3}", n):
+        sys.exit(f"cw: ticket number must be 1 to 3 digits, got '{n}'")
+    return n.zfill(3)
+
+
 def repo():
     rc, out = L.sh(["git", "rev-parse", "--show-toplevel"])
     if rc:
@@ -421,17 +427,17 @@ def status(args):
 def main():
     a = sys.argv[1:] or ["watch"]
     c = a[0]
-    if c == "start" and len(a) >= 2: start(a[1], [f for f in a[2:] if f == "--same-vendor-review"])
+    if c == "start" and len(a) >= 2: start(pad(a[1]), [f for f in a[2:] if f == "--same-vendor-review"])
     elif c == "clean": clean("--closed" in a)
-    elif c == "status" and len(a) > 1: status(a[1:])
+    elif c == "status" and len(a) > 1: status(a[1:2] + [pad(a[2])] + a[3:] if a[1] in ("set", "base") and len(a) > 2 else [pad(a[1])] + a[2:] if a[1] not in ("set", "base", "line", "show") else a[1:])
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
-    elif c == "pr" and len(a) == 2: pr(a[1])
+    elif c == "pr" and len(a) == 2: pr(pad(a[1]))
     elif c == "issues": L.need_gh(repo()); print("\n".join(L.sync_issues(repo())))
     elif c == "next": print(L.next_step(repo()))
-    elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(a[1], len(a) == 3)
+    elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
     elif c == "doctor": doctor()
-    elif c == "review" and len(a) >= 2: review(a[1], a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
-    elif c == "watch": watch(a[1] if len(a) > 1 else None)
+    elif c == "review" and len(a) >= 2: review(pad(a[1]), a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
+    elif c == "watch": watch(pad(a[1]) if len(a) > 1 else None)
     else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 

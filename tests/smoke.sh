@@ -659,4 +659,15 @@ cic pr 001 >/dev/null; [ "$(grep -c '^gh pr edit' "$CIS/calls.log")" = 0 ] && ok
 cic pr 001 >/dev/null; [ "$(grep -c '^gh pr edit' "$CIS/calls.log")" = 0 ] && ok "cw pr rerun with the same body edits nothing" || bad "pr edit same body: $(cat "$CIS/calls.log")"
 printf '## Summary\nx\n\nCI fix: pin the lint version\n' > "$CI/.git/coding-workflow/state/001.pr.md"; cic pr 001 >/dev/null
 grep -q "^gh pr edit 9 --body-file $CI/.git/coding-workflow/state/001.pr.md$" "$CIS/calls.log" && ok "cw pr rerun with a changed body updates the PR body" || bad "pr edit changed body: $(cat "$CIS/calls.log")"
+# ticket number padding (027)
+o=$(cd "$CI" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start 1 2>&1 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 001" ] && ok "cw start 1 acts as ticket 001" || bad "start 1: '$o'"
+cic status set 5 phase=ci >/dev/null; [ "$(cic status base 5 >/dev/null; cd "$CI" && python3 "$P/scripts/cw" status show 2>&1 | grep -c '^005\b')" -ge 1 ] || ls "$CI/.git/coding-workflow/state/" | grep -q '^005\.' && ok "cw status set 5 writes state 005" || bad "status set 5"
+a=$(cic ci 001; cat "$CIS/err"); b=$(cic ci 1; cat "$CIS/err"); [ "$a" = "$b" ] && ok "cw ci 1 acts as ci 001" || bad "ci 1: '$a' vs '$b'"
+[ "$(cic status base 1)" = "$(cic status base 001)" ] && ok "cw status base 1 equals 001" || bad "status base 1"
+for bad_n in 0023 abc -1 "" ٢٧; do
+  before=$(cd "$CI" && git branch --list 'ticket/*' | wc -l; ls .worktrees "$CI/.git/coding-workflow/state")
+  o=$(cd "$CI" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start "$bad_n" 2>&1); rc=$?
+  after=$(cd "$CI" && git branch --list 'ticket/*' | wc -l; ls .worktrees "$CI/.git/coding-workflow/state")
+  [ $rc -ne 0 ] && [ "$before" = "$after" ] && echo "$o" | grep -q "ticket number must be 1 to 3 digits, got '$bad_n'" && ok "cw start '$bad_n' refused" || bad "start '$bad_n': rc=$rc $o"
+done
 exit $fails
