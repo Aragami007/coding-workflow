@@ -586,6 +586,14 @@ o=$(cd "$T/r9" && GHAUTH=keyring CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH"
 echo "$o" | grep -q '^FAIL gh auth: token in the system keyring' && ok "cw doctor fails a keyring-only gh token" || bad "doctor keyring: $o"
 o=$(cd "$T/r9" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1)
 echo "$o" | grep -q '^ok   gh auth: logged in, token in a file' && ok "cw doctor passes a file-stored gh token" || bad "doctor file token: $o"
+# cw doctor fails a repo-local git identity that differs from the global one (t@t leaked from a fixture into the real repo)
+printf '[user]\n\temail = me@example.org\n\tname = Me\n' > "$T/gglobal"
+dr() { (cd "$1" && GIT_CONFIG_GLOBAL="$T/gglobal" CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); }
+o=$(dr "$T/r9"); echo "$o" | grep -q '^FAIL git identity: .*t@t.*me@example.org.*unset-all user.email' && ok "cw doctor fails a local user.email that differs from the global one" || bad "doctor local identity: $o"
+ID=$T/idok; rm -rf "$ID"; git init -q -b main "$ID"
+o=$(dr "$ID"); echo "$o" | grep -q '^ok   git identity: me@example.org' && ok "cw doctor passes with no local identity" || bad "doctor no local identity: $o"
+git -C "$ID" config user.email me@example.org
+o=$(dr "$ID"); echo "$o" | grep -q '^ok   git identity: me@example.org' && ok "cw doctor passes a local identity equal to the global one" || bad "doctor same identity: $o"
 # 016: setup.py --refresh brings an old settings file up to the template
 RF=$T/rf; mkdir -p "$RF/.claude"; (cd "$RF" && git init -q -b main . && python3 "$P/scripts/setup.py" >/dev/null)
 printf '{"permissions":{"deny":["Bash(custom:*)"]},"sandbox":{"allowUnsandboxedCommands":true,"excludedCommands":["mine *"]}}\n' > "$RF/.claude/settings.json"
