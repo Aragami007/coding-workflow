@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import json, os, re, subprocess, time
+import json, sys, os, re, subprocess, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -9,6 +9,35 @@ TICKET_RE = re.compile(r"(?:^|/)\.worktrees/ticket-(\d+)(?:/|$)")
 def sh(args, cwd=None):
     r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
     return r.returncode, r.stdout.strip()
+
+
+def ver_key(v):
+    """Sort key for plugin versions: 0.2.0 > 0.2.0-rc10 > 0.2.0-rc9; 0.10.0 > 0.9.0."""
+    core, _, pre = v.split("+")[0].partition("-")
+    return (tuple(int(x) for x in core.split(".") if x.isdigit()), not pre,
+            tuple((1, int(x)) if x.isdigit() else (0, x) for x in re.findall(r"\d+|[A-Za-z]+", pre)))
+
+
+def newest_installed():
+    """(version, path) of the newest installed plugin version, or None. CW_PLUGIN_CACHE overrides the cache for tests."""
+    cache = Path(os.environ.get("CW_PLUGIN_CACHE") or Path.home() / ".claude/plugins/cache/coding-workflow/code")
+    found = [d for d in cache.glob("[0-9]*.[0-9]*.[0-9]*") if (d / "scripts/cw").is_file()]
+    return max(((d.name, d) for d in found), key=lambda x: ver_key(x[0]), default=None)
+
+
+def running_version():
+    return json.loads((Path(__file__).resolve().parent.parent / ".claude-plugin/plugin.json").read_text())["version"]
+
+
+def stale_version():
+    """The newest installed version when this cw is older than it, else None."""
+    new = newest_installed()
+    return new[0] if new and ver_key(new[0]) > ver_key(running_version()) else None
+
+
+def codex_companion():
+    found = (Path.home() / ".claude/plugins/cache/openai-codex/codex").glob("*/scripts/codex-companion.mjs")
+    return max(found, key=lambda p: ver_key(p.parent.parent.name), default=None)
 
 
 def ticket_of(path):
@@ -134,10 +163,15 @@ def stack_ref(main_root, b):
 
 
 def base_branch(main_root, n, text=None):
-    """main, or the blocker's branch while the blocker's PR is not merged."""
+    """main, or the blocker's branch while the blocker's PR is not merged.
+    Merged is read from git first (blocker tip is in main or origin/main), so the
+    answer holds inside the sandbox, where gh may have no token; gh covers squash merges."""
     b = blocker_of(main_root, n, text)
     ref = stack_ref(main_root, b) if b else None
     if ref:
+        tip = _rev(main_root, ref)
+        if tip and any(_rev(main_root, m) and _is_ancestor(main_root, tip, m) for m in ("origin/main", "main")):
+            return "main"
         pr = pr_of(main_root, b)
         if not pr or pr.get("state") != "MERGED":
             return ref
@@ -251,6 +285,32 @@ def issue_body(f):
     return f"Source of truth: docs/tickets/{f.name} on main. Edit the file, not this issue.\n\n{text}"
 
 
+GH_AUTH_HELP = ("gh has no usable GitHub token here. Claude Code's sandbox can read gh's token file "
+                "(~/.config/gh/hosts.yml) but not the system keyring. Run once in your own shell: "
+                "gh auth login --insecure-storage   (or: gh auth logout, then that), then rerun.")
+
+
+def gh_auth(root):
+    """(ok, gh auth status output)."""
+    try:
+        r = subprocess.run(["gh", "auth", "status"], cwd=root, capture_output=True, text=True)
+    except OSError:
+        return False, "gh not found"
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+def need_gh(root):
+    """Exit with GH_AUTH_HELP when gh cannot authenticate (before anything is pushed or created)."""
+    ok, out = gh_auth(root)
+    if not ok:
+        sys.exit("cw: " + GH_AUTH_HELP + ("\n" + out.splitlines()[-1] if out else ""))
+
+
+def push(root, branch):
+    """git push without -u: setting upstream writes .git/config, which the sandbox write-protects."""
+    return subprocess.run(["git", "push", "origin", f"{branch}:{branch}"], cwd=root).returncode
+
+
 def gh_json(args, root, default):
     rc, out = sh(["gh"] + args, root)
     try:
@@ -303,6 +363,11 @@ def sync_issues(root):
 
 
 def next_step(root):
+    step, new = _next_step(root), stale_version()
+    return step + (f"\nThis cw is {running_version()}; {new} is installed. Run `cw doctor`." if new else "")
+
+
+def _next_step(root):
     """The single next step, from files and gh. Order is fixed; first match wins."""
     root = Path(root)
     if not list((root / "docs" / "specs").glob("*.md")):

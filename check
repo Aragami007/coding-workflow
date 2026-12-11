@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # ./check fast [file...] | ./check full. Silent on pass, terse on fail, exit 2.
-export CW_NO_VALIDATE=1   # no claude CLI during checks
 mode=${1:-full}; shift
 fail() { echo "$1" | head -n 20 >&2; exit 2; }
 if [ "$mode" = fast ]; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|next|review|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|issues|pr|pr --docs|next|review|doctor|status|watch. Standard library only; safe to rerun."""
 import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -163,7 +163,8 @@ def pr(n):
     if not body.exists():
         sys.exit(f"cw: write the PR body to {body} first")
     branch = f"ticket/{n}"
-    if subprocess.run(["git", "push", "-u", "origin", branch], cwd=root).returncode:
+    L.need_gh(root)
+    if L.push(root, branch):
         sys.exit(1)
     old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
     if old:
@@ -189,9 +190,7 @@ def review(n, focus=None):
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     if not wt.is_dir():
         sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
-    found = (Path.home() / ".claude/plugins/cache/openai-codex/codex").glob("*/scripts/codex-companion.mjs")
-    ver = lambda p: tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.\-]", p.parent.parent.name))  # 1.0.10 > 1.0.9
-    comp = max(found, key=ver, default=None)
+    comp = L.codex_companion()
     if not comp:
         sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
     try:
@@ -202,12 +201,44 @@ def review(n, focus=None):
     sys.exit(subprocess.run(["node", str(comp)] + args, cwd=wt).returncode)
 
 
+def doctor():
+    """One line per check; exit 1 if any fails. Run it yourself, outside the sandbox (gh needs the network)."""
+    run, new = L.running_version(), L.newest_installed()
+    shim = Path.home() / ".local/bin/cw"
+    try:
+        is_shim = "# cw-shim" in shim.read_text()
+    except (OSError, UnicodeDecodeError):
+        is_shim = False
+    root = repo()
+    def gh(*a):
+        try:
+            return L.sh(["gh", *a], root)
+        except OSError:
+            return 1, ""
+    auth_ok, auth_out = L.gh_auth(root)
+    keyring = "keyring" in auth_out.lower()
+    checks = gh("api", "repos/{owner}/{repo}/branches/main/protection/required_status_checks", "--jq", ".contexts | join(\", \")")
+    rows = [
+        (bool(new) and L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none; install the code plugin (/plugin install code@coding-workflow)'}"),
+        (is_shim, f"~/.local/bin/cw is {'the shim' if is_shim else 'not the shim: install -m755 <plugin dir>/scripts/cw-shim ~/.local/bin/cw'}"),
+        (bool(L.codex_companion()), "codex plugin: " + ("found" if L.codex_companion() else "not found; /plugin install codex@openai-codex")),
+        (auth_ok and not keyring, "gh auth: " + ("logged in, token in a file the sandbox can read" if auth_ok and not keyring
+                                                 else "token in the system keyring, which the sandbox cannot read; run gh auth login --insecure-storage" if auth_ok
+                                                 else "not logged in; run gh auth login --insecure-storage")),
+        (checks[0] == 0 and bool(checks[1]), f"branch protection (main) required checks: {checks[1] or 'none or unreadable'}"),
+    ]
+    for ok, text in rows:
+        print(("ok   " if ok else "FAIL ") + text)
+    sys.exit(0 if all(ok for ok, _ in rows) else 1)
+
+
 def pr_docs(branch):
     root = repo()
     cur = L.sh(["git", "branch", "--show-current"], root)[1]
     if cur != branch:
         sys.exit(f"cw: docs branch is {branch}, but {cur or 'no branch'} is checked out")
-    if subprocess.run(["git", "push", "-u", "origin", branch], cwd=root).returncode:
+    L.need_gh(root)
+    if L.push(root, branch):
         sys.exit(1)
     old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
     if old:
@@ -253,11 +284,12 @@ def main():
     elif c == "status" and len(a) > 1: status(a[1:])
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
     elif c == "pr" and len(a) == 2: pr(a[1])
-    elif c == "issues": print("\n".join(L.sync_issues(repo())))
+    elif c == "issues": L.need_gh(repo()); print("\n".join(L.sync_issues(repo())))
     elif c == "next": print(L.next_step(repo()))
+    elif c == "doctor": doctor()
     elif c == "review" and len(a) >= 2: review(a[1], a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
     elif c == "watch": watch(a[1] if len(a) > 1 else None)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":

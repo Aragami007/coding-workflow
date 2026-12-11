@@ -13,6 +13,6 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/setup.py [package]
 
 1. Show the user its output (files added, Codex checks).
 2. For an existing repo, open `./check` and adjust it to the tools the repo already uses.
-3. Tell the user the manual steps that remain: GitHub branch protection on `main` (PR required, no force-push), `/sandbox` on for build sessions, and `cw` on their PATH (`ln -s ${CLAUDE_PLUGIN_ROOT}/scripts/cw ~/.local/bin/cw`).
+3. Tell the user the manual steps that remain: GitHub branch protection on `main` (PR required, no force-push, the CI check required), `/sandbox` on for build sessions, `gh auth login --insecure-storage` once (the sandbox can read gh's token file but not the keyring), and the `cw` shim on their PATH (copy it, do not link it: `install -m755 ${CLAUDE_PLUGIN_ROOT}/scripts/cw-shim ~/.local/bin/cw`), then `cw doctor` run by the user outside the sandbox.
 
 Next: `/code:grill-with-docs` in a session started with `claude --model opus`.
