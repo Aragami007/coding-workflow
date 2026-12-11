@@ -72,6 +72,31 @@ fi
 R=$T/textstats; REMOTE=$T/remote.git
 cw()   { (cd "$R" && python3 "$P/scripts/cw" "$@" 2>&1); }
 st()   { python3 -c "import json,sys;print(json.load(open(sys.argv[1] + '/.git/coding-workflow/state/' + sys.argv[2] + '.json')).get(sys.argv[3], ''))" "$R" "$1" "$2"; }
+E2E_TIMEOUT=${E2E_TIMEOUT:-1200}   # seconds for `cw start NNN`
+case $E2E_TIMEOUT in '' | *[!0-9]*) echo "E2E_TIMEOUT must be whole seconds, got: $E2E_TIMEOUT" >&2; exit 2 ;; esac
+run_start() { # NNN: cw start under E2E_TIMEOUT, in its own session so one kill takes claude and all it started; exit 124 on timeout
+  local rc
+  (cd "$R" && python3 -c '
+import os, signal, subprocess, sys
+p = None
+def stop(*_):
+    try: os.killpg(p.pid, signal.SIGKILL)
+    except (OSError, AttributeError): pass
+signal.signal(signal.SIGTERM, lambda *_: (stop(), sys.exit(143)))
+try:
+    p = subprocess.Popen([sys.executable, sys.argv[2], "start", sys.argv[3]], stderr=subprocess.STDOUT, start_new_session=True)
+    sys.exit(p.wait(int(sys.argv[1])))
+except subprocess.TimeoutExpired: stop(); p.wait(); sys.exit(124)
+except KeyboardInterrupt: stop(); sys.exit(130)
+' "$E2E_TIMEOUT" "$P/scripts/cw" "$1"); rc=$?
+  [ $rc = 124 ] && pkill -9 -f -- "(claude|node|uv|hook\.py).*$T/" 2>/dev/null   # anything that left the session
+  return $rc
+}
+timed_out_report() {
+  echo "e2e real: FAIL timed out after ${E2E_TIMEOUT}s (fixture kept: $T)"
+  echo "--- cw start output"; tail -n 20 "$T/start.out" 2>/dev/null
+  echo "--- claude stderr"; tail -n 20 "$T/claude.err" 2>/dev/null
+}
 tree() { (cd "$R" && find . -path ./.git -prune -o -type f -print | sort | xargs md5sum | md5sum); }
 ticket() { # NNN title blocked-by builder effort-line
   printf '# %s: %s\nBlocked by: %s\nBuilder: %s\n%s## Data shape\n`word_count(text: str) -> int` in src/textstats/words.py.\n## Delivers\n- `word_count` counts whitespace-separated words, with a test in tests/textstats/test_words.py.\n## May edit\n- src/textstats/words.py\n- tests/textstats/test_words.py\n## Must not touch\n- everything else\n## Check\n- `./check full` passes.\n' "$1" "$2" "$3" "$4" "$5" > "$R/docs/tickets/$1-$2.md"
@@ -94,7 +119,8 @@ git -C "$R" add -A; git -C "$R" commit -qm "textstats: setup, spec, tickets"; gi
 
 if [ "$stage" = real ]; then
   # the whole build, headless: cw start launches claude (wrapper above) with /code:build 001
-  (export PATH="$T/cbin:$PATH"; cw start 001) > "$T/start.out"
+  (export PATH="$T/cbin:$PATH"; run_start 001) > "$T/start.out"
+  if [ $? = 124 ]; then trap - EXIT; timed_out_report; exit 1; fi
   eq "state reaches phase=pr" "$(st 001 phase)" pr
   eq "state has check=pass" "$(st 001 check)" pass
   W=$R/.worktrees/ticket-001
@@ -171,6 +197,17 @@ out=$(cw clean)
 [ -d "$W2" ] && echo "$out" | grep -q 'keep ticket-002' && ok "clean keeps the unmerged ticket" || bad "clean 002: $out"
 git -C "$W2" commit -q --allow-empty -m "002: work"
 eq "status base 002: merge-base with main" "$(cw status base 002)" "$C1"
+
+# 8. the time limit: a claude that outlives E2E_TIMEOUT is killed with everything under it, and the report says so
+ticket 003 sleepy none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "003: ticket"; git -C "$R" push -q origin main
+printf '#!/bin/sh\ntouch "%s/started"\nsh -c "sleep 300" "%s/child" &\nexec sh -c "sleep 300" "%s/main"\n' "$T" "$T" "$T" > "$T/bin/claude"   # runs past the limit, with a helper process
+E2E_TIMEOUT=2; run_start 003 > "$T/start.out"; rc=$?
+eq "timeout: run_start exits 124" "$rc" 124
+[ -e "$T/started" ] && ok "timeout: the stub claude had started" || bad "timeout: stub claude never started (limit hit during setup)"
+[ -z "$(pgrep -f -- "$T/")" ] && ok "timeout: no process left with the fixture path" || bad "timeout: stray processes: $(pgrep -fa -- "$T/")"
+rep=$(timed_out_report)
+echo "$rep" | grep -qxF "e2e real: FAIL timed out after 2s (fixture kept: $T)" && ok "timeout: report names the limit and the fixture" || bad "timeout report: $rep"
+echo "$rep" | grep -q -- '--- claude stderr' && echo "$rep" | grep -q -- '--- cw start output' && ok "timeout: report has the start.out and stderr tails" || bad "timeout report tails: $rep"
 
 [ $fails = 0 ] && echo "e2e stub: pass" || echo "e2e stub: FAIL"
 exit $fails
