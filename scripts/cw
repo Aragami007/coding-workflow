@@ -412,6 +412,9 @@ def review(n, focus=None):
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     if not wt.is_dir():
         sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
+    if L.load(root, n).get("builder") == "codex":  # the review must come from the vendor that did not build
+        sys.exit(f"cw: ticket {n} was built by Codex, so Codex must not review it. "
+                 "Spawn the `reviewer` agent with the ticket and the diff instead (build step 6).")
     comp = L.codex_companion()
     if not comp:
         sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")

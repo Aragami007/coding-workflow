@@ -241,6 +241,13 @@ grep -qx "node $comp adversarial-review --wait --base $want auth flow" "$T/node.
 (cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
 o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
+# cw review is the Codex review: it must refuse a ticket that Codex built (031 was reviewed by its own builder)
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"
+o=$(cwx review 001); rc=$?
+[ $rc -ne 0 ] && echo "$o" | grep -q 'reviewer' && [ ! -s "$T/node.log" ] && ok "cw review refuses a Codex-built ticket and names the reviewer agent" || bad "review of codex-built ticket: rc=$rc $o $(cat "$T/node.log")"
+o=$(cwx review 001 --adversarial "x"); rc=$?
+[ $rc -ne 0 ] && [ ! -s "$T/node.log" ] && ok "cw review --adversarial refuses a Codex-built ticket too" || bad "adversarial codex-built: rc=$rc $o"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null)
 # exclusions match the exact commands the build skill runs, quotes and rtk prefix included
 cp "$P/templates/settings.json" "$W/.claude/settings.json"
 for c in 'python3 "/p/code/0.2.0-rc1/scripts/cw" review 001' 'python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk git push -u origin ticket/001' 'rtk gh pr create --base main'; do

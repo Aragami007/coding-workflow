@@ -138,3 +138,9 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 
 - Symptom (found while designing the merge queue): `lint-tickets.py` accepts `Blocked by: #001, #002`, but `cwlib.blocker_of` read only the first number. With 001 merged and 002 open, `cw start` based the ticket on `main` and missed 002's code; with both open it stacked on 001 alone. `cw restack` also followed only the first blocker.
 - Fix: `blockers_of` reads every number. `base_branch` stacks on the one unmerged blocker, returns `main` when none is unmerged, and raises `NoBase` (naming them) when two or more are, so `cw start` refuses before creating a branch. `cw restack` with several blockers follows the one whose branch the PR targets, and refuses otherwise. Smoke: five new cases, each failing before the fix.
+
+## A Codex-built ticket reviewed by Codex (031, 0.2.14)
+
+- Symptom: ticket 031 (`Builder: codex`) reported "Codex built it" and then "cw review ran the review with Codex". The PR (#72) carried only Codex review notes. Build step 6 says a Codex-built ticket is reviewed by the `reviewer` agent; `cw review` is the Codex review for Claude-built tickets.
+- Root cause: `cw review` never checked the builder, so a session that took the wrong branch of step 6 was not stopped.
+- Fix: `cw review` (plain and `--adversarial`) refuses when the ticket's state says `builder: codex`, names the `reviewer` agent, and calls nothing. Smoke: two cases, failing before the fix. Version 0.2.14, leaving 0.2.13 to ticket 029, which merges first.
