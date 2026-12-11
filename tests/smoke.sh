@@ -310,6 +310,30 @@ sd=$(git -C "$T" rev-parse --path-format=absolute --git-common-dir)/coding-workf
 printf '{"ticket":"004","advisor":"opus","phase":"review","transcript_path":"%s"}' "$T/tr1.jsonl" > "$sd/004.json"
 o=$(cd "$T" && python3 "$P/scripts/cw" status show); [ "$(st 004 advisor_calls)" = 2 ] && echo "$o" | grep -E '^ 004 ' | grep -qv 'NO ADVISOR CALLS' && ok "old state with transcript_path is still counted" || bad "legacy state: $o"
 rm "$sd/004.json"
+# usage per ticket: fixture transcripts with known counts
+python3 - "$T" <<'PY'
+import json, sys
+def msg(i, a, b, c, d):
+    return json.dumps({"type": "assistant", "message": {"id": i, "usage": {"input_tokens": a, "output_tokens": b, "cache_creation_input_tokens": c, "cache_read_input_tokens": d}}})
+open(sys.argv[1] + "/u1.jsonl", "w").write("\n".join([msg("m1", 1, 2, 3, 4), msg("m1", 1, 2, 3, 4), msg("m2", 100, 200, 300, 400_000)]) + '\n{"type":"assistant","message":{"id":"m3","usa')
+open(sys.argv[1] + "/u2.jsonl", "w").write(msg("m4", 5, 5, 5, 5) + "\n")
+PY
+python3 - "$P" "$T" <<'PY' && ok "usage counts four fields once per message id, skips bad lines and files" || bad "usage counter"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+T = sys.argv[2]
+assert L.usage_calls(T + "/u1.jsonl") == {"input": 101, "output": 202, "cache_write": 303, "cache_read": 400_004}, L.usage_calls(T + "/u1.jsonl")
+assert L.usage_calls("/nonexistent") == L.usage_calls(None) == {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}
+assert L.usage_total({"transcripts": [T + "/u1.jsonl", T + "/u2.jsonl", "/nonexistent"]})["input"] == 106
+assert L.usage_total({"transcript_path": T + "/u2.jsonl"})["output"] == 5
+assert [L.tok(n) for n in (0, 999, 1000, 340_000, 1_234_567)] == ["0", "999", "1.0k", "340k", "1.2M"], [L.tok(n) for n in (0, 999, 1000, 340_000, 1_234_567)]
+PY
+W5="$T/.worktrees/ticket-002"
+pe "$W5" "$T/u1.jsonl"; pe "$W5" "$T/u2.jsonl"
+o=$(cd "$T" && python3 "$P/scripts/cw" status show); echo "$o" | grep -q ' tok ' && echo "$o" | grep -E '^ 002 ' | grep -q ' 400k ' && ok "status shows the usage column (sum 400k)" || bad "usage column: $o"
+echo "$o" | grep -E '^ 003 ' | grep -q ' - .* - ' && ok "status shows - for a ticket without transcript" || bad "usage dash: $o"
+[ "$(st 002 usage)" = "{'input': 106, 'output': 207, 'cache_write': 308, 'cache_read': 400009}" ] && ok "usage stored in state" || bad "usage state: $(st 002 usage)"
 # stop hook
 printf '#!/usr/bin/env bash\necho "boom: type error" >&2; exit 2\n' > "$W/check"; chmod +x "$W/check"
 expect "failing check blocks stop (one terse line)" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
