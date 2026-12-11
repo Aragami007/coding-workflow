@@ -5,7 +5,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture 
 # bare fixture repos are read with --git-dir: git refuses an implicit bare repo when safe.bareRepository=explicit
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
+T=$(mktemp -d) && [ -d "$T" ] && cd "$T" || { echo "FAIL no temp dir (mktemp: TMPDIR=${TMPDIR:-unset}); not running in the real repo"; exit 1; }   # an empty T would run the fixture here
+trap 'rm -rf "$T"' EXIT; fails=0
 export CW_PLUGIN_CACHE="$T/nocache"   # cw and the shim never read the real plugin cache
 mkdir "$T/nocl"; printf '#!/bin/sh\nexit 1\n' > "$T/nocl/claude"; chmod +x "$T/nocl/claude"; PATH="$T/nocl:$PATH"   # setup.py runs `claude plugin list`; never reach the real CLI from a check
 ok()   { echo "ok   $1"; }
