@@ -2,6 +2,7 @@
 Blocked by: #034
 Builder: claude
 Effort: high
+Issue: #81
 Spec: docs/specs/unattended-runs.md
 
 ## Data shape
