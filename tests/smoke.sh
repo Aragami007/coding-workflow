@@ -500,6 +500,12 @@ for c in 'python3 "/p/scripts/cw" review 011' 'rtk python3 "/p/scripts/cw" revie
 done
 expect "pre-bash blocks non-canonical cw call in the main checkout too" 2 pm 'cd x && python3 "/p/scripts/cw" pr 011'
 expect "pre-bash allows echo that mentions cw review" 0 pb 'echo python3 "/p/scripts/cw" review 011' idX
+# a | inside quotes is a grep pattern, not a pipe: BRE \|, ERE | and single quotes
+expect "pre-bash allows grep BRE alternation naming cw issues" 0 pb 'grep -n "excludedCommands\|cw issues\|cw review" tests/smoke.sh' idX
+expect "pre-bash allows grep ERE alternation naming cw review" 0 pb 'grep -nE "x|cw review" f' idX
+expect "pre-bash allows single-quoted alternation naming cw pr" 0 pb "grep -n 'x|cw pr 1' f" idX
+expect "pre-bash allows grep alternation naming cw restack" 0 pb 'grep -n "x\|cw restack 2" f' idX
+expect "pre-bash still blocks a real pipe into cw issues" 2 pb 'true | python3 "/p/scripts/cw" issues' idX
 expect "pre-bash allows cw start (not a call it polices)" 0 pb 'python3 "/p/scripts/cw" status set 001 phase=red' idX
 mv "$T/settings.bak" "$W/.claude/settings.json"
 o=$(pb 'pytest -q | tail -5' idX 2>&1); rc=$?
