@@ -40,12 +40,30 @@ docs PRs and `fix/*` PRs.
     `spec-compliance`, `version` and `blockers`, plus the repo's other CI
     jobs (`checks`, `validate`, `fresh-repo` here) so auto-merge never merges
     past a red job. With no `plugin.json`, `version` is not required.
+- `cw doctor --fix`, run by the user outside the sandbox, makes a repo match
+  those two checks, so every new repo is protected with one command:
+  - turns on "Allow auto-merge" for the repo;
+  - sets branch protection on `main`: required checks = every job of the
+    `pull_request` workflows in `.github/workflows/` (the ones `setup.py`
+    installed, `automerge.yml` excluded), plus any checks already required
+    (it adds, never removes); branches must be up to date; admins included;
+    no force-push, no deletion.
+  - Prints each change it made, then the normal doctor report. Changes
+    nothing when everything already matches. Without admin rights on the
+    repo, it says so and changes nothing.
+  - `/code:setup-workflow`'s manual-steps list replaces the branch-protection
+    step with `cw doctor --fix`.
 - Templates for a new repo: `scripts/setup.py` installs `automerge.yml` and
   the check workflows from `templates/ci/`. A new repo's CI has no plugin
   checkout, so setup also copies the three check scripts
   (`check-version.sh`, `check-spec-compliance.sh`, `check-blockers.sh`) into
   the repo, and the template workflows call those copies. Be ambitious:
   `cw sync` and the fingerprint must work the same in a new repo.
+- The gates run trusted code: the `version`, `spec-compliance` and `blockers`
+  jobs check out the PR head for its files but run `check-version.sh`,
+  `check-spec-compliance.sh` and `check-blockers.sh` from the base branch
+  (`main`), so a PR cannot loosen its own gate before auto-merge trusts it.
+  (Review finding on 029, 031 and 030: today each job runs the PR's copy.)
 - Every `deny` rule stays, `gh pr merge` in every form included.
 - Docs:
   - `GLOSSARY.md`: a Hold entry; the Merger entry says the queue merges
@@ -95,13 +113,18 @@ a repo with no `plugin.json` (does not require `version`).
   stub `gh`: `cw hold` adds the label, creates it when missing, `--off`
   removes it, no open PR changes nothing; `cw doctor` reports auto-merge off
   and a missing required check, and does not require `version` with no
-  `plugin.json`; `hook.py` still denies `gh pr merge`; the settings test
+  `plugin.json`; `cw doctor --fix` sends one protection update holding the
+  workflow jobs plus the existing required checks, strict on, and turns on
+  auto-merge, sends nothing when all already match, and changes nothing
+  without admin rights; `hook.py` still denies `gh pr merge`; the settings test
   finds the `cw hold` exclusion and its `rtk` twin.
 - `bash tests/e2e.sh stub`: two parallel tickets and one stacked ticket reach
   `pr` and merge through the queue in a valid order (the stacked one last),
   each merge raises the version on `main`; a PR with `hold` waits until
   `cw hold NNN --off`; a PR whose reviewer says `spec: fail` stops at
   `blocked-review` and never merges.
+- A smoke or e2e case: a PR that edits `scripts/check-spec-compliance.sh`
+  to always pass still fails the `spec-compliance` job.
 - `bash tests/fresh-repo.sh` installs `automerge.yml`, the check workflows
   and the three check scripts.
 - `bash scripts/validate.sh` and `./check full` pass.
