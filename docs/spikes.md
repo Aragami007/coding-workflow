@@ -1,15 +1,15 @@
 # Phase 0 spikes
 
-Status: Q4 answered for PreToolUse only; Q1 answered; Q6 partly answered; Q2, Q3 and Q5 still open. Findings from the live runs are below the table.
+Status at 0.2.0: Q1, Q2, Q4 and Q6 answered; Q3 closed as not needed; Q5 deferred (not tested). Findings from the live runs are below the table; release evidence is in the last section.
 
 | # | Question | Assumption built in | Command to verify | Status |
 | --- | --- | --- | --- | --- |
 | 1 | Can a skill trigger `/codex:review` and `/codex:rescue`, or must it spawn `codex:codex-rescue`? | `build` writes the slash commands | run `/code:build` on a toy ticket | answered: `/codex:review` is user-only (`disable-model-invocation`); a model cannot call it. `build` runs `cw review NNN`, which calls the companion script outside the sandbox. `/codex:rescue` is model-callable through the `codex:codex-rescue` agent |
-| 2 | Does Codex edit inside the calling session's worktree? | yes (cwd inherited) | `git -C .worktrees/ticket-N status` after a `rescue` | open |
-| 3 | Can a script read Codex job state without Claude? | not used; `cw` stores `codex_job` only | `codex --help` | open |
+| 2 | Does Codex edit inside the calling session's worktree? | yes (cwd inherited) | `git -C .worktrees/ticket-N status` after a `rescue` | answered: yes. Codex built 015 in its worktree; the diff held only `scripts/cwlib.py`, `tests/smoke.sh` and `plugin.json` (PR #26) |
+| 3 | Can a script read Codex job state without Claude? | not used; `cw` stores `codex_job` only | `codex --help` | closed, not needed: no script reads job state. Recording the job id (`codex_job`) is unverified: the 015 build never recorded one, and it still reached a PR |
 | 4 | Hook input fields | `cwd`, `tool_input.file_path`, `tool_input.command` | add `cat > /tmp/hook.json` as a hook | answered for PreToolUse (probe hook, claude 2.1.341): `cwd`, `tool_name`, `tool_input`, `tool_use_id`, `transcript_path`, `session_id`, `permission_mode`, `effort`. PostToolUse not captured: the probe command was blocked |
-| 5 | Plugin hooks coexist with the Codex plugin's Stop hook | yes | install both, end a turn | open |
-| 6 | `/sandbox` confines Codex to the worktree but allows OpenAI and `~/.codex` | untested | see `/sandbox` | partly answered: Codex needs `excludedCommands`; `allowWrite` could not open `~/.claude/plugins/data` |
+| 5 | Plugin hooks coexist with the Codex plugin's Stop hook | yes | install both, end a turn | deferred, not tested. No hook conflict was reported in the 015, 016 or 005 runs, but nobody checked for one |
+| 6 | `/sandbox` confines Codex to the worktree but allows OpenAI and `~/.codex` | untested | see `/sandbox` | answered: Codex needs `excludedCommands` (`cw review` runs outside the sandbox); `allowWrite` cannot open `~/.claude/plugins/data`. `~/.codex`, the uv cache and OpenAI domains are allowed (0.1.2, 0.1.3, 011 run) |
 
 ## Findings from the first live run (toy repo, `/code:build 001`, headless)
 
@@ -95,3 +95,35 @@ Sample line (other keys trimmed):
 - Root cause 2 (plugin): with the loop gone, claude built ticket 001 (tests green). Then `./check full` failed with `I001` and `FURB167` in `.code/lint-tickets.py`. ruff 0.17 enables those rules by default, and the skeleton's `ruff check .` also linted the plugin's own linter that `setup.py` copies in. Every new repo failed `./check full` before its first ticket, and interactive builds hit the same failure. The build stopped at `phase=green, check=fail`, and the Stop hook repeated the failure each turn.
 - Fix 2 (0.2.0-rc9): the skeleton `pyproject.toml` sets `extend-exclude = [".code"]`, and `scripts/lint-tickets.py` passes the new defaults. `setup.py` never overwrites files, so a repo set up earlier keeps its old copy: delete `.code/lint-tickets.py` and run `setup.py --refresh`. smoke.sh checks the exclude.
 - Evidence: after both fixes, `bash tests/e2e.sh real` passed on the first try (7 ok, 0 FAIL, `cost: $0.215`). Before fix 2, the same run reached `phase=green, check=fail` (23 turns, `cost: $0.229`).
+
+## Release 0.2.0 evidence (ticket 017)
+
+Each "Done when" item in [docs/specs/0.2.0.md](specs/0.2.0.md), with its evidence. PRs are in `Aragami007/coding-workflow`.
+
+1. **Claude-built ticket, open PR, Codex review.** 016 (PR #27) and 005 (PR #28) were built by Claude. Both PRs record the Codex review run by `cw review` outside the sandbox. #28: "Cross-vendor review (Codex): 7 findings, all in the test script, all fixed". #27: "Codex review fixed: doctor names the checkout to refresh...". Not fully hands-off: the 005 run exposed the sandbox mount-point files (fixed in rc8, section above) and the 011 run exposed the `cw` exclusion matching (fixed in 012).
+2. **Codex-built ticket, reviewed by the `reviewer` agent.** 015 (PR #26): "Built by Codex, reviewed by Claude (`reviewer` agent). Review found a missing-on-base gap, a fixture that hid it, and an unchecked `git show` return code. All three are fixed." Scope: the diff touched only the three files in May edit.
+3. **Parallel and stacked, merged cleanly.** 015 (PR #26, opened 09:38:26Z) and 016 (PR #27, opened 09:38:54Z) were built in parallel; 005 (PR #28) was stacked on 016 and started before 016 merged. Merges on 2026-12-11: #26 at 09:39:20Z, #27 at 09:50:12Z, #28 at 10:01:04Z. Each PR targets `main`; all three merged without conflicts. Manual steps: 005 was rebased onto `origin/main` after 016 merged, and its PR was force-pushed by the user at Claude's request, so updating a stacked PR still needs a person.
+4. **`tests/e2e.sh`.** The stub stage runs in CI (PR #28; its output is in that PR). The real stage was run by the user outside the sandbox on 0.2.0-rc9, output from `~/e2e-real-0.2.0.txt`:
+
+```text
+ok   setup.py textstats sets up a new repo
+ok   setup.py --refresh is a no-op
+ok   spec and tickets pass the ticket lint
+ok   state reaches phase=pr
+ok   state has check=pass
+ok   commit touches only May edit files
+ok   one PR created
+cost: $0.15265850000000003
+e2e real: pass
+```
+
+   The run found two bugs, both fixed in rc9 (section "`e2e real` hung" above): the PATH dispatcher loop in the test, and ruff 0.17 failing new repos.
+
+### Stacked base and `cw` commands
+
+- Stacked base: 015 fixed reading the blocker from origin/main when the ticket file is missing locally. Before: `FAIL late stacked base (rc=0): Preparing worktree (new branch 'ticket/002')`. After: `ok   cw start stacks a ticket missing from local main on ticket/001` (PR #26).
+- `cw review` and `cw pr` ran with no manual step on 005 (PR #28); `cw pr` opened each PR. The stub e2e covers both: push without `-u`, one PR after two runs.
+
+### `/usage` per ticket
+
+Not recorded for 015, 016 and 005, and not recoverable now: this deliverable is deferred, not met. The only cost figures are the e2e real runs: $0.229 (stopped at `phase=green`, before rc9 fix 2), $0.215 (pass, earlier run) and $0.153 (pass, `~/e2e-real-0.2.0.txt`).
