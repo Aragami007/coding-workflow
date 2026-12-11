@@ -587,6 +587,21 @@ got=$(cd "$M" && PATH="$T/failgh:$PATH" python3 -c "import sys;sys.path.insert(0
 U=$T/ub; mkr "$U"; git -C "$U" switch -qc ticket/001; echo a > "$U/a"; git -C "$U" add a; git -C "$U" commit -qm a; git -C "$U" switch -q main
 got=$(PATH="$T/failgh:$PATH" python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.base_branch('$U','002'))")
 [ "$got" = ticket/001 ] && ok "unmerged blocker still stacks when gh fails" || bad "unmerged blocker base: $got"
+# several blockers: every one counts, not only the first
+MB=$T/mbl; mkr "$MB"; git -C "$MB" push -q origin main
+sed -i 's/^Blocked by: #001$/Blocked by: #001, #003/' "$MB/docs/tickets/002-beta.md"
+git -C "$MB" commit -qam "002 blocked by 001 and 003"; git -C "$MB" push -q origin main
+git -C "$MB" switch -qc ticket/001; echo a > "$MB/a"; git -C "$MB" add a; git -C "$MB" commit -qm a
+git -C "$MB" switch -q main; git -C "$MB" merge -q --no-ff -m "Merge ticket/001" ticket/001; git -C "$MB" push -q origin main
+git -C "$MB" switch -qc ticket/003; echo c > "$MB/c"; git -C "$MB" add c; git -C "$MB" commit -qm c; git -C "$MB" switch -q main
+bb() { (cd "$MB" && PATH="$T/failgh:$PATH" python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L
+try: print(L.base_branch('$MB','002'))
+except L.NoBase as e: print('NoBase:', e)" 2>&1); }
+got=$(bb); [ "$got" = ticket/003 ] && ok "second blocker unmerged, first merged: stacks on the second" || bad "two blockers, first merged: $got"
+git -C "$MB" branch -q -f ticket/001 main~0; git -C "$MB" switch -q ticket/001; echo a2 > "$MB/a2"; git -C "$MB" add a2; git -C "$MB" commit -qm a2; git -C "$MB" switch -q main
+got=$(bb); echo "$got" | grep -q '^NoBase:.*#001.*#003' && ok "two unmerged blockers: no base, names both" || bad "two unmerged blockers: $got"
+o=$(cd "$MB" && PATH="$T/failgh:$PATH" python3 "$P/scripts/cw" start 002 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q '#003' && [ -z "$(git -C "$MB" branch --list ticket/002)" ] && ok "cw start refuses a ticket with two unmerged blockers, creates nothing" || bad "start with two unmerged blockers (rc=$rc): $o"
 # cw doctor flags a keyring token
 o=$(cd "$T/r9" && GHAUTH=keyring CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1)
 echo "$o" | grep -q '^FAIL gh auth: token in the system keyring' && ok "cw doctor fails a keyring-only gh token" || bad "doctor keyring: $o"
@@ -819,6 +834,12 @@ o=$(LB=$T/lb5 rs 002); rc=$?
 mkrs "$T/rs6" 0; git clone -q "$S.git" "$T/lb6"; git -C "$T/lb6" switch -q ticket/002; git -C "$T/lb6" -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs; git -C "$T/lb6" push -q origin ticket/002
 OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
 [ $rc != 0 ] && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack stops when the remote branch has commits the local one lacks" || bad "restack remote ahead: rc=$rc $o"
+# several blockers: restack follows the blocker whose branch the PR targets
+mkrs "$T/rs9" 0; sed -i 's/^Blocked by: #001$/Blocked by: #003, #001/' "$W2/docs/tickets/002-beta.md"; git -C "$W2" commit -qam "002 also blocked by 003"; git -C "$W2" push -q origin ticket/002
+o=$(rs 002); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q '#003, #001' && [ ! -s "$RSD/pushes" ] && ok "restack with several blockers and no PR on a blocker branch refuses, names them" || bad "restack several, no PR: rc=$rc $o"
+echo '[{"number":9,"url":"u","baseRefName":"ticket/001"}]' > "$RSD/open"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD | sort | tr '\n' ' ')" = "002 also blocked by 003 b " ] && grep -qx 'pr edit 9 --base main' "$RSD/log" && ok "restack with several blockers follows the one the PR targets" || bad "restack several via PR base: rc=$rc $o"
 # refusals change nothing
 mkrs "$T/rs7" 0; OLDH=$(git -C "$W2" rev-parse HEAD)
 touch "$RSD/nomerge"; o=$(rs 002); rc=$?; rm "$RSD/nomerge"

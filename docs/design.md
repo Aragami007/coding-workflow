@@ -320,5 +320,6 @@ Deferred to version 1.1: `/code:hillclimb` (double baseline, Explain the Number)
 
 ## Known gaps
 
+- **A ticket stacks on one unmerged blocker at most.** With several blockers, `cw start` waits until all but one have merged; `cw restack` follows the blocker whose branch the PR targets.
 - **Stacked tickets assume the blocker merges with a merge commit.** After a squash or rebase merge, rebase the dependent ticket onto main before its next Stop, or the review base includes the blocker's commits.
 - **Codex runs outside the sandbox.** `codex-companion.mjs` is in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.

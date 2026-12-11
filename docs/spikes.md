@@ -133,3 +133,8 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 - Symptom: about 50 commits on `main`, from `b2f2a31` through ticket 024, are authored `t <t@t>`. `git config --show-origin --get-all user.email` in the main checkout listed `file:.git/config t@t` after the two global entries.
 - Root cause: smoke fixtures set `user.email t@t` with a local `git config`. Before the `GIT_*` unset and the 0.2.8 temp-dir guard, a fixture ran against the real repo and wrote that into its `.git/config`. Worktrees share that file, so every ticket session committed as `t`.
 - Fix: unset the local `user.email` and `user.name`. `cw doctor` now fails when the checkout's local `user.email` differs from the global one, and names the unset commands. `.mailmap` maps `t <t@t>` to the real identity for `git log` and `git shortlog`; GitHub's web views ignore it. History is not rewritten.
+
+## Several blockers: only the first counted (0.2.12)
+
+- Symptom (found while designing the merge queue): `lint-tickets.py` accepts `Blocked by: #001, #002`, but `cwlib.blocker_of` read only the first number. With 001 merged and 002 open, `cw start` based the ticket on `main` and missed 002's code; with both open it stacked on 001 alone. `cw restack` also followed only the first blocker.
+- Fix: `blockers_of` reads every number. `base_branch` stacks on the one unmerged blocker, returns `main` when none is unmerged, and raises `NoBase` (naming them) when two or more are, so `cw start` refuses before creating a branch. `cw restack` with several blockers follows the one whose branch the PR targets, and refuses otherwise. Smoke: five new cases, each failing before the fix.
