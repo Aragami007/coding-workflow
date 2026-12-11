@@ -548,4 +548,21 @@ PY
 o=$(cd "$RF" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); echo "$o" | grep -q '^ok   settings' && ok "cw doctor passes the settings line after refresh" || bad "doctor settings after: $o"
 b=$(md5sum "$RF/.claude/settings.json"); o=$(cd "$RF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
 [ -z "$o" ] && [ "$b" = "$(md5sum "$RF/.claude/settings.json")" ] && ok "second refresh prints nothing and changes nothing" || bad "second refresh: $o"
+# 020: --refresh updates the plugin's own .code/ files, never repo-owned ones
+RC="$T/rc020"; mkdir -p "$RC" && echo "x = 1" > "$RC/a.py"
+(cd "$RC" && python3 "$P/scripts/setup.py" >/dev/null 2>&1)
+echo "# old" > "$RC/.code/lint-tickets.py"; chmod 755 "$RC/.code/lint-tickets.py"; echo "# mine" >> "$RC/AGENTS.md"
+a=$(md5sum "$RC/AGENTS.md"); (cd "$RC" && python3 "$P/scripts/setup.py" >/dev/null 2>&1)
+grep -q '^# old' "$RC/.code/lint-tickets.py" && ok "setup without --refresh leaves .code/ alone" || bad "plain setup overwrote .code/"
+o=$(cd "$RC" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+cmp -s "$RC/.code/lint-tickets.py" "$P/scripts/lint-tickets.py" && echo "$o" | grep -q '\.code/lint-tickets.py' && ok "refresh overwrites an old .code/ file and names it" || bad "refresh .code: $o"
+[ -x "$RC/.code/lint-tickets.py" ] && ok "refresh keeps the file mode" || bad "refresh lost mode"
+[ "$a" = "$(md5sum "$RC/AGENTS.md")" ] && ok "refresh leaves a repo-owned file alone" || bad "refresh touched AGENTS.md"
+o=$(cd "$RC" && python3 "$P/scripts/setup.py" --refresh 2>&1); [ -z "$o" ] && ok "second refresh of .code/ prints nothing" || bad "second refresh .code: $o"
+rm "$RC/.code/lint-tickets.py"; o=$(cd "$RC" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+[ -f "$RC/.code/lint-tickets.py" ] && ok "refresh adds a missing .code/ file" || bad "missing .code file not added: $o"
+# symlinked .code file pointing outside .code/ is not written through
+echo "# outside" > "$RC/outside.py"; rm "$RC/.code/lint-tickets.py"; ln -s ../outside.py "$RC/.code/lint-tickets.py"
+(cd "$RC" && python3 "$P/scripts/setup.py" --refresh >/dev/null 2>&1)
+[ "$(cat "$RC/outside.py")" = "# outside" ] && ok "refresh never writes through a symlink out of .code/" || bad "refresh wrote outside .code/"
 exit $fails

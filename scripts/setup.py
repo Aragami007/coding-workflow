@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Repo setup for the code workflow. Adds files only; never overwrites; rerun is a no-op."""
+"""Repo setup for the code workflow. Adds files only; never overwrites; rerun is a no-op.
+--refresh also adds missing settings entries and overwrites .code/ files that differ from the plugin's copy."""
 import json, re, shutil, subprocess, sys
 from pathlib import Path
 
@@ -10,9 +11,15 @@ refresh = "--refresh" in sys.argv[1:]
 args = [a for a in sys.argv[1:] if a != "--refresh"]
 
 
-def put(src, dst, mode=None):
+updated = []
+
+
+def put(src, dst, mode=None, owned=False):  # owned: the plugin's own file, so --refresh overwrites a stale copy
     dst = root / dst
     if dst.exists():
+        if owned and refresh and dst.resolve().is_relative_to((root / '.code').resolve()) and dst.read_bytes() != Path(src).read_bytes():
+            shutil.copyfile(src, dst)  # copyfile keeps the repo's file mode
+            updated.append(str(dst.relative_to(root)))
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
@@ -38,7 +45,7 @@ put(T / "CLAUDE.md", "CLAUDE.md")
 put(T / "CODING_STANDARDS.md", "CODING_STANDARDS.md")
 put(T / ".worktreeinclude", ".worktreeinclude")
 put(T / "ci" / "check.yml", ".github/workflows/check.yml")
-put(Path(__file__).resolve().parent / "lint-tickets.py", ".code/lint-tickets.py")
+put(Path(__file__).resolve().parent / "lint-tickets.py", ".code/lint-tickets.py", owned=True)
 for d in ("docs/adr", "docs/specs", "docs/tickets"):
     (root / d).mkdir(parents=True, exist_ok=True)
     keep = root / d / ".gitkeep"
@@ -103,6 +110,8 @@ if refresh:  # one line per entry; silent when the repo is current
     for a in added:
         if not a.startswith(".claude/settings.json"):
             print("added " + a)
+    for u in updated:
+        print("updated " + u)
     for e in entries:
         print("settings: added " + e)
     sys.exit(0)

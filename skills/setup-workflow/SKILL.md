@@ -11,7 +11,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/setup.py [package]
 
 `package` defaults to the folder name (lowercased, non-alphanumerics to `_`); it names `src/<package>/`, `tests/<package>/` and the pyproject. It also adds `.github/workflows/check.yml` and `.code/lint-tickets.py`. It detects the mode (new repo gets a Python skeleton; existing repo gets workflow files only), never overwrites an existing file, and is safe to rerun. Then:
 
-For a repo set up with an older plugin version, run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/setup.py --refresh`. It appends the template's missing settings entries (deny rules, sandbox lists), sets absent scalars, keeps the repo's own values, prints one line per entry added, and prints nothing when the repo is current. `cw doctor` says when it is needed.
+For a repo set up with an older plugin version, run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/setup.py --refresh`. It appends the template's missing settings entries (deny rules, sandbox lists), sets absent scalars, keeps the repo's own values, overwrites `.code/` files that differ from the plugin's copy (the plugin owns them; no other file is overwritten), prints one line per entry added or file updated, and prints nothing when the repo is current. `cw doctor` says when it is needed.
 
 1. Show the user its output (files added, Codex checks).
 2. For an existing repo, open `./check` and adjust it to the tools the repo already uses.
