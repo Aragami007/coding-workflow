@@ -6,7 +6,7 @@ argument-hint: "NNN [--same-vendor-review]"
 ---
 Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`). Track progress with `${CLAUDE_PLUGIN_ROOT}/scripts/cw status set NNN phase=<step>` at each step.
 
-0. **Worktree check.** Run `pwd`. It must contain `/.worktrees/ticket-NNN`. If not, stop and print: `cw start NNN`.
+0. **Worktree check.** Run `pwd`. It must contain `/.worktrees/ticket-NNN`. If not, stop and print: `cw start NNN`. If `$ARGUMENTS` contains `--resume-ci`, the PR is open and CI is running: skip to step 8.
 1. **Review base.** Run `cw status base NNN`. The commit it prints is the review base: derived from the merge-base with `main` (or the blocker's branch), so it is the same after a restart. Run `cw status set NNN phase=start`.
 2. **Data shape.** Confirm it against the ticket; fix the ticket file if wrong. A new domain term gets a one-line entry in `GLOSSARY.md` in the same commit. `phase=shape`.
 3. **Build** by the ticket's `Builder:`.
@@ -20,8 +20,17 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
    - Review cannot run (quota, sandbox, error): run `cw status set NNN phase=blocked-review`, print the error and stop. The user decides.
    - Same-vendor review is allowed only when the user's own `$ARGUMENTS` contain `--same-vendor-review`. Then use the `reviewer` agent and add "Review was same-vendor (user override)" to Merge Danger. Never add this flag yourself.
    Both reviews also flag names that conflict with `GLOSSARY.md` or its *Avoid* lists. Fix correctness and naming findings only (`phase=fixing`).
-7. **Commit and PR.** Commit with check evidence. Load the `pr` skill; the failing then passing test runs are Before and After. Sections: Summary, Evidence, Merge Danger. Write the body to `<state_dir>/NNN.pr.md` (the state dir is `<main checkout>/.git/coding-workflow/state/`; `cw status base` shows the checkout), then run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" pr NNN`. Run it as its own Bash call, exactly as written. Never run `gh` or `git push` directly. Never merge. `phase=pr`.
+7. **Commit and PR.** Commit with check evidence. Load the `pr` skill; the failing then passing test runs are Before and After. Sections: Summary, Evidence, Merge Danger. Write the body to `<state_dir>/NNN.pr.md` (the state dir is `<main checkout>/.git/coding-workflow/state/`; `cw status base` shows the checkout), then run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" pr NNN`. Run it as its own Bash call, exactly as written. Never run `gh` or `git push` directly (step 8 names the only exceptions). Never merge. `phase=pr`.
+8. **CI.** `phase=ci`. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" ci NNN` with a Bash timeout of 600000 ms, as its own Bash call, exactly as written. It waits up to 9 minutes and prints one word:
+   - `pass`: `phase=ci-pass`. Done. If stderr says the PR has no checks, say so in your report.
+   - `pending`: run it again. Stop with `phase=blocked-ci` when stderr says the total wait is used up, or when stderr says the PR head is not your tip and the step 7 push command did not fix it.
+   - `fail`: if the phase is now `blocked-ci`, stop (below). Otherwise run the same command with `--log` added (own Bash call). It prints the failed job's error lines under `== run <id>: <job>`.
+     1. Run `./check full`. If it passes and you have not yet run `cw status set NNN ci_rerun=1`, the job may be flaky. Run `cw status set NNN ci_rerun=1`, then `gh run rerun <id> --failed` (the only `gh` write you may run yourself), then step 8 again.
+     2. Otherwise reproduce the failure, fix it inside `May edit` (`phase=fixing`), commit with the check evidence, run the step 7 push command (it pushes and adds no second PR), then step 8 again.
+     3. A fix that touches a non-test file gets step 6 again. A test-only fix gets the line `CI fix: <one line>` added to `<state_dir>/NNN.pr.md`; the step 7 push command then updates the PR body.
+   - Before each fix, run `gh pr view <PR number> --json mergeable,mergeStateStatus` (read only). `CONFLICTING` or `BEHIND` means main moved under the PR: stop.
+   - To stop, run `cw status set NNN phase=blocked-ci`, then print: the failing check, its error lines, what you tried, the PR link and one suggested next step. Stop after 2 failed fix attempts (`cw ci` sets `blocked-ci` itself), when the fix needs edits outside `May edit`, or when main moved.
 
 Reuse this worktree and branch for every later fix.
 
-Next: review and merge the PR, then `cw next`.
+Next: review and merge the PR, then `cw next`. Reopening the ticket with `cw start NNN` while the phase is `ci` resumes at step 8.

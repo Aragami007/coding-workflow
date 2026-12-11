@@ -21,10 +21,10 @@ export GHSTUB=$T/gh CALLS=$T/calls.log CW_PLUGIN_CACHE=$T/nocache
 mkdir -p "$T/bin" "$GHSTUB"; : > "$CALLS"
 REAL_GIT=$(command -v git); REAL_CLAUDE=$(command -v claude || true)
 
-# stub gh: auth ok; pr list/create keep their state in $GHSTUB/prs
+# stub gh: auth ok; pr list/create keep their state in $GHSTUB/prs; pr checks pops a scripted queue ($GHSTUB/checks.q)
 cat > "$T/bin/gh" <<'PY'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 D, a = os.environ["GHSTUB"], sys.argv[1:]
 open(os.environ["CALLS"], "a").write("gh " + " ".join(a) + "\n")
 try: prs = json.load(open(D + "/prs"))
@@ -33,12 +33,20 @@ def opt(k): return a[a.index(k) + 1] if k in a else None
 if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
 elif a[:2] == ["pr", "list"]:
     st = opt("--state") or "open"
-    print(json.dumps([p for p in prs if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper())]))
+    tip = subprocess.run(["git", "rev-parse", "refs/heads/" + str(opt("--head"))], capture_output=True, text=True).stdout.strip()
+    print(json.dumps([dict(p, headRefOid=tip) for p in prs if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper())]))
 elif a[:2] == ["pr", "create"]:
     n = len(prs) + 1
     prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "reviewDecision": "",
                 "url": f"https://github.com/o/r/pull/{n}"})
     json.dump(prs, open(D + "/prs", "w")); print(prs[-1]["url"])
+elif a[:2] == ["pr", "edit"]: pass
+elif a[:2] == ["pr", "checks"]:
+    q = open(D + "/checks.q").read().splitlines()
+    if len(q) > 1: open(D + "/checks.q", "w").write("\n".join(q[1:]) + "\n")
+    print(q[0]); sys.exit(1 if "fail" in q[0] else 0)
+elif a[:2] == ["run", "view"]: print("test\tRun tests\t2026-12-11T10:00:00Z ##[error]Process completed with exit code 1.")
+elif a[:2] == ["run", "rerun"]: pass
 else: sys.exit(1)
 PY
 printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "%s"; fi\nexec %s "$@"\n' "$CALLS" "$REAL_GIT" > "$T/bin/git"   # logs pushes
@@ -197,6 +205,23 @@ out=$(cw clean)
 [ -d "$W2" ] && echo "$out" | grep -q 'keep ticket-002' && ok "clean keeps the unmerged ticket" || bad "clean 002: $out"
 git -C "$W2" commit -q --allow-empty -m "002: work"
 eq "status base 002: merge-base with main" "$(cw status base 002)" "$C1"
+
+# 7b. CI after the PR opens (step 8 of the build skill): the stub gh scripts the check results, the commands are the ones the skill runs
+printf 'Summary\n' > "$R/.git/coding-workflow/state/002.pr.md"; cw pr 002 >/dev/null
+ci()  { (cd "$R" && CW_CI_POLL=0.05 python3 "$P/scripts/cw" ci 002 2>/dev/null); }
+cq()  { : > "$GHSTUB/checks.q"; for b in "$@"; do echo "[{\"name\":\"test\",\"bucket\":\"$b\",\"link\":\"https://github.com/o/r/actions/runs/555/job/7\"}]" >> "$GHSTUB/checks.q"; done; }
+cq pending pass; eq "ci: pending then pass prints pass" "$(ci)" pass
+eq "ci: pass sets phase=ci-pass" "$(st 002 phase)" ci-pass
+cq fail; eq "ci: fail prints fail" "$(ci)" fail
+eq "ci: --log names the run and keeps the error line" "$(cd "$R" && python3 "$P/scripts/cw" ci 002 --log | tr '\n' '|')" "== run 555: test|##[error]Process completed with exit code 1.|"
+cw status set 002 ci_failed= >/dev/null; gh run rerun 555 --failed >/dev/null; cq pending pass   # flaky: local checks pass, the job is rerun on the same commit
+eq "ci: flaky, rerun, pass" "$(ci)" pass
+cw status set 002 ci_failed= phase=pr >/dev/null; cq fail
+eq "ci: first failing commit" "$(ci)" fail; git -C "$W2" commit -q --allow-empty -m "002: ci fix 1"; cw pr 002 >/dev/null
+eq "ci: fix 1 fails too" "$(ci)" fail; eq "ci: still ci after 2 failing commits" "$(st 002 phase)" ci
+git -C "$W2" commit -q --allow-empty -m "002: ci fix 2"; cw pr 002 >/dev/null
+eq "ci: fix 2 fails too" "$(ci)" fail; eq "ci: 2 failed fix attempts end in blocked-ci" "$(st 002 phase)" blocked-ci
+eq "ci: the fix commits went to the one PR" "$(grep -c '^gh pr create' "$CALLS")" 2
 
 # 8. the time limit: a claude that outlives E2E_TIMEOUT is killed with everything under it, and the report says so
 ticket 003 sleepy none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "003: ticket"; git -C "$R" push -q origin main
