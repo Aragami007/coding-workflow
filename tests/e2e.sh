@@ -10,6 +10,7 @@ stage=${1:-}
 case $stage in stub | real) ;; *) echo "usage: bash tests/e2e.sh stub|real" >&2; exit 2 ;; esac
 P=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
+trap 'trap - EXIT; echo; echo "interrupted; fixture kept: $T"; exit 130' INT
 fails=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=1; }
@@ -55,8 +56,10 @@ if [ "$stage" = stub ]; then
   chmod +x "$T/bin/claude" "$T/bin/node" "$T/bin/uv" "$T/bin/codex"
 else
   [ -n "$REAL_CLAUDE" ] || { echo "FAIL claude not found on PATH" >&2; exit 1; }
+  echo "fixture: $T   (watch: tail -f $T/claude.json)"
+  # progress: tail -f $T/claude.json (one JSON event per line)
   # cw start execs `claude --model .. --effort .. --advisor .. "/code:build N"`; run that call headless, plugin from this checkout
-  printf '#!/bin/sh\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format json "$@" > "%s/claude.json" 2> "%s/claude.err"\n' "$REAL_CLAUDE" "$P" "$T" "$T" > "$T/bin/claude"   # JSON to its own file, apart from cw's messages
+  printf '#!/bin/sh\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format stream-json --verbose "$@" > "%s/claude.json" 2> "%s/claude.err"\n' "$REAL_CLAUDE" "$P" "$T" "$T" > "$T/bin/claude"   # JSON to its own file, apart from cw's messages
   chmod +x "$T/bin/claude"
 fi
 export PATH=$T/bin:$PATH
@@ -100,7 +103,7 @@ PY
   )
   [ -z "$bad_files" ] && ok "commit touches only May edit files" || bad "files outside May edit: $bad_files"
   [ "$(grep -c '^gh pr create' "$CALLS")" = 1 ] && ok "one PR created" || bad "PR creates: $(grep -c '^gh pr create' "$CALLS")"
-  python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print('cost: $%s' % d['total_cost_usd'] if 'total_cost_usd' in d else 'cost: n/a')" "$T/claude.json" 2>/dev/null || echo "cost: n/a"
+  python3 -c "import json,sys;d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]);print('cost: $%s' % d['total_cost_usd'] if 'total_cost_usd' in d else 'cost: n/a')" "$T/claude.json" 2>/dev/null || echo "cost: n/a"
   if [ $fails = 0 ]; then echo "e2e real: pass"; exit 0; fi
   # keep the fixture for debugging and say why claude stopped
   trap - EXIT
@@ -108,7 +111,7 @@ PY
   echo "--- cw start output"; tail -n 20 "$T/start.out" 2>/dev/null
   echo "--- claude stderr"; tail -n 20 "$T/claude.err" 2>/dev/null
   echo "--- claude result"
-  python3 -c "import json,sys;d=json.load(open(sys.argv[1]));[print(k+':',str(d.get(k))[:600]) for k in ('subtype','is_error','num_turns','duration_ms','result')]" "$T/claude.json" 2>/dev/null || head -c 1500 "$T/claude.json" 2>/dev/null || echo "(no claude.json)"
+  python3 -c "import json,sys;d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]);[print(k+':',str(d.get(k))[:600]) for k in ('type','subtype','is_error','num_turns','duration_ms','result')]" "$T/claude.json" 2>/dev/null || tail -c 1500 "$T/claude.json" 2>/dev/null || echo "(no claude.json)"
   exit $fails
 fi
 
