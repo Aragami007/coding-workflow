@@ -57,7 +57,11 @@
       "python3 */scripts/cw restack *",
       "python3 \"*/scripts/cw\" restack *",
       "rtk python3 */scripts/cw restack *",
-      "rtk python3 \"*/scripts/cw\" restack *"
+      "rtk python3 \"*/scripts/cw\" restack *",
+      "python3 */scripts/cw ci *",
+      "python3 \"*/scripts/cw\" ci *",
+      "rtk python3 */scripts/cw ci *",
+      "rtk python3 \"*/scripts/cw\" ci *"
     ]
   }
 }
