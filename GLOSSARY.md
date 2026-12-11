@@ -44,11 +44,11 @@ The three-digit `NNN` that names a ticket, its worktree `ticket-NNN`, its branch
 _Avoid_: ticket ID, issue number
 
 **Blocker**:
-The ticket named in another ticket's `Blocked by:` line, which must be built first.
+A ticket named in another ticket's `Blocked by:` line (one or more, `#001, #002`), which must be built first.
 _Avoid_: dependency, parent
 
 **Stacked ticket**:
-A ticket started while its blocker's PR is still open, so its branch starts from the blocker's branch instead of `main`.
+A ticket started while one blocker's PR is still open, so its branch starts from that blocker's branch instead of `main`. A ticket stacks on one branch only: `cw start` refuses while two or more of its blockers are unmerged.
 _Avoid_: chained ticket, child ticket
 
 **May edit**:

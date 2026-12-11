@@ -195,7 +195,11 @@ def pr(n):
             if r.returncode:
                 sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
     else:
-        r = subprocess.run(["gh", "pr", "create", "--base", L.base_branch(root, n).removeprefix("origin/"), "--head", branch,
+        try:
+            pr_base = L.base_branch(root, n).removeprefix("origin/")
+        except L.NoBase as e:
+            sys.exit(f"cw: {e}")
+        r = subprocess.run(["gh", "pr", "create", "--base", pr_base, "--head", branch,
                             "--title", f"{n}: {L.ticket_title(tf)}", "--body-file", str(body)],
                            cwd=root, capture_output=True, text=True)
         if r.returncode:
@@ -215,10 +219,9 @@ def restack(n):
         sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
     git = lambda *a: L.sh(["git", *a], wt)
     anc = lambda x, y: L._is_ancestor(wt, x, y)
-    b = L.blocker_of(wt, n)
-    if not b:
+    blockers = [x.zfill(3) for x in L.blockers_of(wt, n)]
+    if not blockers:
         sys.exit(f"cw: ticket {n} is not stacked (no 'Blocked by:' ticket); nothing to restack")
-    b = b.zfill(3)
     if git("branch", "--show-current")[1] != branch:
         sys.exit(f"cw: {wt} must have {branch} checked out")
     stray = [f for f in git("status", "--porcelain")[1].splitlines()  # a sandbox placeholder is an empty file in a dot path: not work
@@ -226,6 +229,13 @@ def restack(n):
     if stray:
         sys.exit(f"cw: {wt} has uncommitted or untracked files ({stray[0][3:]}); commit or discard them, then rerun")
     L.need_gh(root)
+    b = blockers[0]
+    if len(blockers) > 1:  # stacked on one of them: the one whose branch the ticket's PR targets
+        base_ref = next(iter(L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName", "--limit", "1"], root, [])), {}).get("baseRefName", "")
+        b = next((x for x in blockers if base_ref == f"ticket/{x}"), None)
+        if not b:
+            sys.exit(f"cw: ticket {n} has several blockers ({', '.join('#' + x for x in blockers)}) and its PR does not target one of their branches; "
+                     "nothing to restack (a PR that targets main needs none)")
     merged = L.gh_json(["pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "number,headRefOid,baseRefName", "--limit", "1"], root, [])
     if not merged or merged[0].get("baseRefName") != "main":
         sys.exit(f"cw: the PR of blocker ticket {b} is not merged into main (or gh cannot say); restack after it merges")

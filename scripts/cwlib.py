@@ -170,13 +170,13 @@ def ci_error_lines(log, cap=25):
     return errs[:cap]
 
 
-def blocker_of(main_root, n, text=None):
-    """The blocker ticket number from 'Blocked by:', or None."""
+def blockers_of(main_root, n, text=None):
+    """Every blocker ticket number from 'Blocked by:' (#001, #002 ...), in order; [] for none."""
     if text is None:
         tf = ticket_file(main_root, n)
         text = tf.read_text() if tf else ""
-    m = re.search(r"^Blocked by:\s*#?(\d+)", text, re.M)
-    return m.group(1) if m else None
+    m = re.search(r"^Blocked by:(.*)$", text, re.M)
+    return re.findall(r"#?(\d+)", m.group(1)) if m else []
 
 
 def stack_ref(main_root, b):
@@ -187,20 +187,28 @@ def stack_ref(main_root, b):
     return None
 
 
-def base_branch(main_root, n, text=None):
-    """main, or the blocker's branch while the blocker's PR is not merged.
+def _unmerged_ref(main_root, b):
+    """The branch of blocker b while its PR is not merged, else None.
     Merged is read from git first (blocker tip is in main or origin/main), so the
     answer holds inside the sandbox, where gh may have no token; gh covers squash merges."""
-    b = blocker_of(main_root, n, text)
-    ref = stack_ref(main_root, b) if b else None
-    if ref:
-        tip = _rev(main_root, ref)
-        if tip and any(_rev(main_root, m) and _is_ancestor(main_root, tip, m) for m in ("origin/main", "main")):
-            return "main"
-        pr = pr_of(main_root, b)
-        if not pr or pr.get("state") != "MERGED":
-            return ref
-    return "main"
+    ref = stack_ref(main_root, b)
+    if not ref:
+        return None
+    tip = _rev(main_root, ref)
+    if tip and any(_rev(main_root, m) and _is_ancestor(main_root, tip, m) for m in ("origin/main", "main")):
+        return None
+    pr = pr_of(main_root, b)
+    return ref if not pr or pr.get("state") != "MERGED" else None
+
+
+def base_branch(main_root, n, text=None):
+    """main, or the branch of the one blocker whose PR is not merged. Every blocker in
+    'Blocked by:' counts. Raises NoBase when more than one is unmerged: a ticket stacks on one branch only."""
+    open_ = [(b, r) for b in blockers_of(main_root, n, text) if (r := _unmerged_ref(main_root, b))]
+    if len(open_) > 1:
+        raise NoBase(f"ticket {n} has {len(open_)} unmerged blockers ({', '.join('#' + b for b, _ in open_)}); "
+                     "it can stack on one only. Merge all but one of them, then rerun.")
+    return open_[0][1] if open_ else "main"
 
 
 def _is_ancestor(root, a, b):
