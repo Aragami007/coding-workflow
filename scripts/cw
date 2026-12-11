@@ -116,6 +116,10 @@ def adv_cell(s):
     return str(s.get("advisor_calls", 0)) if s.get("advisor") else "-"
 
 
+def usage_cell(s):
+    return L.tok(sum(s["usage"].values())) if s.get("usage") else "-"
+
+
 def title_of(root, n):
     f = L.ticket_file(root, n)
     return re.sub(r"^#\s*\d+:\s*", "", f.read_text().splitlines()[0]) if f else ""
@@ -138,6 +142,10 @@ def watch(n=None, once=False):
             if c != s.get("advisor_calls"):
                 L.update(root, s["ticket"], advisor_calls=c)
                 s["advisor_calls"] = c
+            u = L.usage_total(s)
+            if u and u != s.get("usage"):
+                L.update(root, s["ticket"], usage=u)
+                s["usage"] = u
         out = []
         if n:
             s = next((x for x in ss if x["ticket"] == n), {})
@@ -145,11 +153,11 @@ def watch(n=None, once=False):
         else:
             merged = sum(1 for s in ss if s.get("merged"))
             out.append(f"{merged}/{len(ss)} tickets merged\n")
-            out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'adv':4} {'PR':5} active")
+            out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'adv':4} {'tok':6} {'PR':5} active")
             for s in ss:
                 ph = "stalled" if stalled(s) else s.get("phase", "-").upper() if s.get("phase", "").startswith("blocked-") else s.get("phase", "-")
                 out.append(f" {s['ticket']:4} {title_of(root, s['ticket'])[:26]:26} {s.get('builder', '-'):8} {ph:10} "
-                           f"{s.get('check', '-'):6} {adv_cell(s):4} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
+                           f"{s.get('check', '-'):6} {adv_cell(s):4} {usage_cell(s):6} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
                            + ("  NO ADVISOR CALLS" if no_advisor(s) else "")
                            + ("  NEEDS YOU" if s.get("phase", "").startswith("blocked-") else "")
                            + ("  worktree left behind" if s.get("merged") and Path(s.get("worktree", "/x")).exists() else ""))
@@ -437,7 +445,9 @@ def main():
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
     elif c == "doctor": doctor()
     elif c == "review" and len(a) >= 2: review(pad(a[1]), a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
-    elif c == "watch": watch(pad(a[1]) if len(a) > 1 else None)
+    elif c == "watch":
+        nums = [x for x in a[1:] if x != "--once"]
+        watch(pad(nums[0]) if nums else None, once="--once" in a)
     else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 

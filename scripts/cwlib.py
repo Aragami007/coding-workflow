@@ -302,7 +302,41 @@ def transcripts_of(s):
 
 def advisor_total(s):
     return sum(advisor_calls(p) for p in transcripts_of(s))
-    return sh(["git", "merge-base", base_branch(t[2] if t else root, n), "HEAD"], root)[1]
+
+
+USAGE_KEYS = (("input", "input_tokens"), ("output", "output_tokens"),
+              ("cache_write", "cache_creation_input_tokens"), ("cache_read", "cache_read_input_tokens"))
+
+
+def usage_total(s):
+    """Token counts over the ticket's transcripts, or None when none can be read.
+    A message id counts once across all transcripts (last line wins). Unreadable files and half-written lines are skipped."""
+    seen, readable = {}, False
+    for path in transcripts_of(s):
+        try:
+            with open(path, "rb") as f:
+                for raw in f:
+                    if b'"usage"' not in raw:
+                        continue
+                    try:
+                        m = json.loads(raw.decode()).get("message", {})
+                        if m.get("id") and isinstance(m.get("usage"), dict):
+                            seen[m["id"]] = m["usage"]
+                    except (ValueError, AttributeError):  # includes UnicodeDecodeError
+                        continue
+            readable = True
+        except (OSError, TypeError):
+            continue
+    return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS} if readable else None
+
+
+def tok(n):
+    """Short count: 999, 1.0k, 340k, 1.2M."""
+    if n < 1000:
+        return str(n)
+    if n < 1_000_000:
+        return f"{n / 1000:.1f}k" if n < 10_000 else f"{n // 1000}k"
+    return f"{n / 1_000_000:.1f}M"
 
 
 def tickets(root):

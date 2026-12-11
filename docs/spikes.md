@@ -126,4 +126,4 @@ e2e real: pass
 
 ### `/usage` per ticket
 
-Not recorded for 015, 016 and 005, and not recoverable now: this deliverable is deferred, not met. The only cost figures are the e2e real runs: $0.229 (stopped at `phase=green`, before rc9 fix 2), $0.215 (pass, earlier run) and $0.153 (pass, `~/e2e-real-0.2.0.txt`).
+Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input, output, cache write, cache read) over the ticket's transcripts, count each message id once, and store the result as `usage` in the state file. The `tok` column shows the sum (`1.2M`, `340k`), `-` without a transcript. Cost is out of scope: transcripts hold no cost field. Sandbox check: a real `cw` call from a ticket session read `~/.claude/projects/<ticket project>/*.jsonl` without a sandbox exclusion (sample: 24 input, 5504 output, 53768 cache write, 740773 cache read = 800k). Earlier tickets (015, 016, 005) were not recorded; their usage is not recoverable. Earlier e2e real run costs: $0.229, $0.215, $0.153.
