@@ -15,6 +15,9 @@ build-backend = "hatchling.build"
 line-length = 100
 extend-exclude = [".code"]   # the plugin's own tools, copied in by setup.py
 
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]   # pinned: ruff's defaults change per release
+
 [tool.basedpyright]
 include = ["src", "tests"]
 typeCheckingMode = "standard"
