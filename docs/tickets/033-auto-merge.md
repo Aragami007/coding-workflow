@@ -59,6 +59,11 @@ docs PRs and `fix/*` PRs.
   (`check-version.sh`, `check-spec-compliance.sh`, `check-blockers.sh`) into
   the repo, and the template workflows call those copies. Be ambitious:
   `cw sync` and the fingerprint must work the same in a new repo.
+- The gates run trusted code: the `version`, `spec-compliance` and `blockers`
+  jobs check out the PR head for its files but run `check-version.sh`,
+  `check-spec-compliance.sh` and `check-blockers.sh` from the base branch
+  (`main`), so a PR cannot loosen its own gate before auto-merge trusts it.
+  (Review finding on 029, 031 and 030: today each job runs the PR's copy.)
 - Every `deny` rule stays, `gh pr merge` in every form included.
 - Docs:
   - `GLOSSARY.md`: a Hold entry; the Merger entry says the queue merges
@@ -118,6 +123,8 @@ a repo with no `plugin.json` (does not require `version`).
   each merge raises the version on `main`; a PR with `hold` waits until
   `cw hold NNN --off`; a PR whose reviewer says `spec: fail` stops at
   `blocked-review` and never merges.
+- A smoke or e2e case: a PR that edits `scripts/check-spec-compliance.sh`
+  to always pass still fails the `spec-compliance` job.
 - `bash tests/fresh-repo.sh` installs `automerge.yml`, the check workflows
   and the three check scripts.
 - `bash scripts/validate.sh` and `./check full` pass.
