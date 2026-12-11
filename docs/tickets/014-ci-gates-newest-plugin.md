@@ -2,6 +2,7 @@
 Blocked by: #013
 Builder: claude
 Effort: high
+Issue: #21
 
 Two core defects: push-time checks run inside the agent's sandbox and give
 environment-dependent results, and `cw` plus sessions run a stale plugin

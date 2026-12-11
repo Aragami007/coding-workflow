@@ -2,6 +2,7 @@
 Blocked by: none
 Builder: claude
 Effort: high
+Issue: #19
 
 Fix four defects from the 011 live run. Test-first: each starts with a failing
 smoke case. Bump .claude-plugin/plugin.json to 0.2.0-rc5.
