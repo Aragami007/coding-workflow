@@ -73,3 +73,10 @@ Sample line (other keys trimmed):
 - `cw-shim` replaces the symlink to a versioned folder. Install it as a copy (`install -m755`); it picks the newest installed version (release above rc, `rc10` above `rc9`) at run time. `CW_PLUGIN_CACHE` overrides the cache folder for tests.
 - `cw doctor` checks the running version, the shim, the Codex plugin, `gh auth status` and that `main` has required checks. Run it outside the sandbox. `cw next` points to it when cw is older than the newest installed version.
 - Not verified locally: the CI `validate` job and `npm install -g @anthropic-ai/claude-code` on the runner. The first PR run shows whether they work.
+
+## `cw pr` from a ticket session: gh 401 and locked .git/config
+
+- Symptom (014 run): `cw pr 014` pushed, then `gh pr create` failed with HTTP 401, and `git push -u` could not set the upstream because `.git/config` was locked.
+- Cause: the call ran inside the sandbox. The sandbox write-protects `.git/config` and `.git/hooks` in every worktree (sandboxing docs), and it keeps gh's token file `~/.config/gh/hosts.yml` readable but not the system keyring. gh stored its token in the keyring, so inside the sandbox it had none. The same 401 made `pr_of` fail, so `cw status base` treated a merged blocker as unmerged.
+- Fix: gh's token lives in a file (`gh auth login --insecure-storage`, once per machine), so gh works inside the sandbox and `cw pr` no longer depends on `excludedCommands` matching. `cw pr`, `cw pr --docs` and `cw issues` check `gh auth status` first and print that command when it fails, before pushing anything. Pushes use `git push origin <branch>:<branch>` (no `-u`, no `.git/config` write). `base_branch` reads "blocker merged" from git (blocker tip is in `origin/main` or `main`), so it is right without gh; gh only covers squash merges. `cw doctor` fails when the token is keyring-only.
+- `cw review` still needs the exclusion: the Codex companion writes under `~/.claude/plugins/data`, which the sandbox cannot open.

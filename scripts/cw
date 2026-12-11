@@ -163,7 +163,8 @@ def pr(n):
     if not body.exists():
         sys.exit(f"cw: write the PR body to {body} first")
     branch = f"ticket/{n}"
-    if subprocess.run(["git", "push", "-u", "origin", branch], cwd=root).returncode:
+    L.need_gh(root)
+    if L.push(root, branch):
         sys.exit(1)
     old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
     if old:
@@ -214,12 +215,16 @@ def doctor():
             return L.sh(["gh", *a], root)
         except OSError:
             return 1, ""
-    auth, checks = gh("auth", "status"), gh("api", "repos/{owner}/{repo}/branches/main/protection/required_status_checks", "--jq", ".contexts | join(\", \")")
+    auth_ok, auth_out = L.gh_auth(root)
+    keyring = "keyring" in auth_out.lower()
+    checks = gh("api", "repos/{owner}/{repo}/branches/main/protection/required_status_checks", "--jq", ".contexts | join(\", \")")
     rows = [
         (bool(new) and L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none; install the code plugin (/plugin install code@coding-workflow)'}"),
         (is_shim, f"~/.local/bin/cw is {'the shim' if is_shim else 'not the shim: install -m755 <plugin dir>/scripts/cw-shim ~/.local/bin/cw'}"),
         (bool(L.codex_companion()), "codex plugin: " + ("found" if L.codex_companion() else "not found; /plugin install codex@openai-codex")),
-        (auth[0] == 0, "gh auth status: " + ("logged in" if auth[0] == 0 else "failed; run gh auth login")),
+        (auth_ok and not keyring, "gh auth: " + ("logged in, token in a file the sandbox can read" if auth_ok and not keyring
+                                                 else "token in the system keyring, which the sandbox cannot read; run gh auth login --insecure-storage" if auth_ok
+                                                 else "not logged in; run gh auth login --insecure-storage")),
         (checks[0] == 0 and bool(checks[1]), f"branch protection (main) required checks: {checks[1] or 'none or unreadable'}"),
     ]
     for ok, text in rows:
@@ -232,7 +237,8 @@ def pr_docs(branch):
     cur = L.sh(["git", "branch", "--show-current"], root)[1]
     if cur != branch:
         sys.exit(f"cw: docs branch is {branch}, but {cur or 'no branch'} is checked out")
-    if subprocess.run(["git", "push", "-u", "origin", branch], cwd=root).returncode:
+    L.need_gh(root)
+    if L.push(root, branch):
         sys.exit(1)
     old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
     if old:
@@ -278,7 +284,7 @@ def main():
     elif c == "status" and len(a) > 1: status(a[1:])
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
     elif c == "pr" and len(a) == 2: pr(a[1])
-    elif c == "issues": print("\n".join(L.sync_issues(repo())))
+    elif c == "issues": L.need_gh(repo()); print("\n".join(L.sync_issues(repo())))
     elif c == "next": print(L.next_step(repo()))
     elif c == "doctor": doctor()
     elif c == "review" and len(a) >= 2: review(a[1], a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)

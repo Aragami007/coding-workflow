@@ -187,6 +187,7 @@ cat > "$T/bin/gh" <<GH
 #!/bin/sh
 echo "gh \$*" >> "$T/gh.log"
 case "\$1 \$2" in
+  "auth status") [ "\${GHAUTH:-ok}" = ok ] && echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" || { echo "You are not logged into any GitHub hosts" >&2; exit 1; } ;;
   "pr list") if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
   "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
 esac
@@ -200,7 +201,7 @@ cwx pr 012 2>&1 | grep -q "012.pr.md" && ok "cw pr names the missing body file" 
 printf '## Summary\nx\n' > "$SD/012.pr.md"
 o=$(cwx pr 012); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q 'https://example.test/pull/7' && ok "cw pr prints the PR URL" || bad "cw pr: rc=$rc $o"
-grep -q '^git push -u origin ticket/012$' "$T/git.log" && ok "cw pr pushes ticket/012 with upstream" || bad "push: $(cat "$T/git.log")"
+grep -q '^git push origin ticket/012:ticket/012$' "$T/git.log" && ok "cw pr pushes ticket/012 without -u (sandbox protects .git/config)" || bad "push: $(cat "$T/git.log")"
 grep -q "^gh pr create --base main --head ticket/012 --title 012: pr demo --body-file $SD/012.pr.md$" "$T/gh.log" && ok "cw pr create args: base, head, title, body-file" || bad "pr create: $(cat "$T/gh.log")"
 [ "$(grep -c 'Closes #12' "$SD/012.pr.md")" = 1 ] && ok "cw pr appends Closes #12" || bad "Closes line: $(cat "$SD/012.pr.md")"
 o=$(cwx pr 012); rc=$?
@@ -208,6 +209,10 @@ o=$(cwx pr 012); rc=$?
 [ "$(grep -c 'Closes #12' "$SD/012.pr.md")" = 1 ] && ok "cw pr rerun does not duplicate Closes" || bad "Closes duplicated"
 python3 -c "
 import json; s = json.load(open('$SD/012.json')); assert s['pr'] == 7 and s['pr_url'] == 'https://example.test/pull/7', s" && ok "cw pr stores pr number and url" || bad "cw pr state"
+: > "$T/git.log"; : > "$T/gh.log"
+o=$(GHAUTH=no cwx pr 012); rc=$?
+[ $rc -ne 0 ] && echo "$o" | grep -q -- '--insecure-storage' && ok "cw pr without gh auth names the one-time fix" || bad "cw pr no-auth: rc=$rc $o"
+[ ! -s "$T/git.log" ] && ! grep -q '^gh pr create' "$T/gh.log" && ok "cw pr without gh auth pushes and creates nothing" || bad "no-auth side effects: $(cat "$T/git.log" "$T/gh.log")"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
 printf '#!/bin/sh\necho "node $*" >> "%s/node.log"; echo "REVIEW OUT in $(pwd)"; exit ${NODE_RC:-0}\n' "$T" > "$T/bin/node"; chmod +x "$T/bin/node"
@@ -321,7 +326,11 @@ def wr(n, v): json.dump(v, open(f"{D}/{n}", "w"))
 def opt(k, all=False):
     v = [a[i + 1] for i, x in enumerate(a) if x == k and i + 1 < len(a)]
     return v if all else (v[0] if v else None)
-if a[:2] == ["label", "list"]: print(json.dumps([{"name": n} for n in rd("labels", [])]))
+if a[:2] == ["auth", "status"]:
+    m = os.environ.get("GHAUTH", "ok")
+    if m == "no": sys.exit("You are not logged into any GitHub hosts")
+    print("Logged in to github.com account t (keyring)" if m == "keyring" else "Logged in to github.com account t (/h/.config/gh/hosts.yml)")
+elif a[:2] == ["label", "list"]: print(json.dumps([{"name": n} for n in rd("labels", [])]))
 elif a[:2] == ["label", "create"]: wr("labels", rd("labels", []) + [a[2]])
 elif a[:2] == ["issue", "create"]:
     i = rd("issues", {}); n = len(i) + 1
@@ -351,6 +360,7 @@ cwx() { (cd "$R" && PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" "
 cnt() { grep -c "^$1" "$GH/log" 2>/dev/null; true; }
 ghj() { python3 -c "import json;d=json.load(open('$GH/$1'));print($2)"; }
 R=$T/r9; mkr "$R"
+o=$(GHAUTH=no cwx issues); [ $? -ne 0 ] && echo "$o" | grep -q -- '--insecure-storage' && [ "$(cnt 'issue create')" = 0 ] && ok "cw issues without gh auth names the fix, creates nothing" || bad "issues no-auth: $o"
 o=$(cwx issues); [ "$(echo "$o" | wc -l)" = 2 ] && ok "cw issues prints one line per ticket" || bad "issues output: $o"
 [ "$(cnt 'issue create')" = 2 ] && ok "cw issues creates two issues" || bad "issue creates: $(cnt 'issue create')"
 [ "$(ghj issues "d['1']['title']")" = "001: alpha" ] && ok "issue title is 'NNN: title'" || bad "issue title: $(ghj issues "d['1']['title']")"
@@ -482,4 +492,21 @@ tab_line=$(printf "x 'cw'\tissues")
 [ -n "$(printf '%s\n' "$mixed_line" | lint_cw)" ] && ok "cw lint flags a bare call beside a good one" || bad "cw lint missed a mixed line"
 [ -n "$(printf '%s\n' "$tab_line" | lint_cw)" ] && ok "cw lint flags a quoted or tab-separated call" || bad "cw lint missed a quoted or tab call"
 off=$(cat "$P"/skills/*/SKILL.md | lint_cw); [ -z "$off" ] && ok "skills call cw the sandbox-excluded way" || bad "skills use a bare cw call: $off"
+# merged blocker (merge commit) gives base main even when gh fails, as inside the sandbox
+M=$T/mb; mkr "$M"; git -C "$M" push -q origin main
+git -C "$M" switch -qc ticket/001; echo a > "$M/a"; git -C "$M" add a; git -C "$M" commit -qm a
+git -C "$M" switch -q main; git -C "$M" merge -q --no-ff -m "Merge ticket/001" ticket/001; git -C "$M" push -q origin main
+git -C "$M" switch -qc ticket/002; echo b > "$M/b"; git -C "$M" add b; git -C "$M" commit -qm b
+mkdir -p "$T/failgh"; printf '#!/bin/sh\nexit 1\n' > "$T/failgh/gh"; chmod +x "$T/failgh/gh"
+want=$(git -C "$M" merge-base main HEAD)
+got=$(cd "$M" && PATH="$T/failgh:$PATH" python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.base_branch('$M','002'))")
+[ "$got" = main ] && ok "merged blocker gives base main without gh" || bad "merged blocker base: $got"
+U=$T/ub; mkr "$U"; git -C "$U" switch -qc ticket/001; echo a > "$U/a"; git -C "$U" add a; git -C "$U" commit -qm a; git -C "$U" switch -q main
+got=$(PATH="$T/failgh:$PATH" python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.base_branch('$U','002'))")
+[ "$got" = ticket/001 ] && ok "unmerged blocker still stacks when gh fails" || bad "unmerged blocker base: $got"
+# cw doctor flags a keyring token
+o=$(cd "$T/r9" && GHAUTH=keyring CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1)
+echo "$o" | grep -q '^FAIL gh auth: token in the system keyring' && ok "cw doctor fails a keyring-only gh token" || bad "doctor keyring: $o"
+o=$(cd "$T/r9" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1)
+echo "$o" | grep -q '^ok   gh auth: logged in, token in a file' && ok "cw doctor passes a file-stored gh token" || bad "doctor file token: $o"
 exit $fails

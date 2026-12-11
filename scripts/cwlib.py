@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import json, os, re, subprocess, time
+import json, sys, os, re, subprocess, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -163,10 +163,15 @@ def stack_ref(main_root, b):
 
 
 def base_branch(main_root, n, text=None):
-    """main, or the blocker's branch while the blocker's PR is not merged."""
+    """main, or the blocker's branch while the blocker's PR is not merged.
+    Merged is read from git first (blocker tip is in main or origin/main), so the
+    answer holds inside the sandbox, where gh may have no token; gh covers squash merges."""
     b = blocker_of(main_root, n, text)
     ref = stack_ref(main_root, b) if b else None
     if ref:
+        tip = _rev(main_root, ref)
+        if tip and any(_rev(main_root, m) and _is_ancestor(main_root, tip, m) for m in ("origin/main", "main")):
+            return "main"
         pr = pr_of(main_root, b)
         if not pr or pr.get("state") != "MERGED":
             return ref
@@ -278,6 +283,32 @@ def issue_body(f):
     """File text without the Issue: line, so writing the line back never looks like a change."""
     text = re.sub(r"^Issue:.*\n", "", f.read_text(), flags=re.M)
     return f"Source of truth: docs/tickets/{f.name} on main. Edit the file, not this issue.\n\n{text}"
+
+
+GH_AUTH_HELP = ("gh has no usable GitHub token here. Claude Code's sandbox can read gh's token file "
+                "(~/.config/gh/hosts.yml) but not the system keyring. Run once in your own shell: "
+                "gh auth login --insecure-storage   (or: gh auth logout, then that), then rerun.")
+
+
+def gh_auth(root):
+    """(ok, gh auth status output)."""
+    try:
+        r = subprocess.run(["gh", "auth", "status"], cwd=root, capture_output=True, text=True)
+    except OSError:
+        return False, "gh not found"
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+def need_gh(root):
+    """Exit with GH_AUTH_HELP when gh cannot authenticate (before anything is pushed or created)."""
+    ok, out = gh_auth(root)
+    if not ok:
+        sys.exit("cw: " + GH_AUTH_HELP + ("\n" + out.splitlines()[-1] if out else ""))
+
+
+def push(root, branch):
+    """git push without -u: setting upstream writes .git/config, which the sandbox write-protects."""
+    return subprocess.run(["git", "push", "origin", f"{branch}:{branch}"], cwd=root).returncode
 
 
 def gh_json(args, root, default):
