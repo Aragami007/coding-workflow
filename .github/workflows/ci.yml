@@ -11,6 +11,7 @@ jobs:
         with: {fetch-depth: 0}
       - run: bash scripts/check-version.sh origin/${{ github.base_ref }}
   spec-compliance:
+    if: startsWith(github.head_ref, 'ticket/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

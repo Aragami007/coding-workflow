@@ -182,7 +182,9 @@ def pr(n):
     L.need_gh(root)
     wt, pj = Path(root) / ".worktrees" / f"ticket-{n}", ".claude-plugin/plugin.json"
     st = L.load(root, n)
-    if st.get("spec_fingerprint") and wt.is_dir():  # nothing is pushed on a review of other code than the diff to merge
+    if st.get("spec_fingerprint"):  # nothing is pushed on a review of other code than the diff to merge
+        if not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
+            sys.exit(f"cw: {wt} must have {branch} checked out: the spec compliance verdict is checked against that branch")
         try:
             now = L.fingerprint(wt, L.review_base(wt, n))
         except L.NoBase as e:
@@ -210,11 +212,12 @@ def pr(n):
     issue = L.issue_of(tf.read_text())
     if issue and f"Closes #{issue}" not in body.read_text():  # not appended twice after a failed create
         body.write_text(body.read_text().rstrip("\n") + f"\n\nCloses #{issue}\n")
+    spec_line = None
     if st.get("spec_verdict") in ("pass", "fail"):  # cw writes this line, the session never does; an older line is replaced
-        line = (f"Spec compliance: pass {st['spec_fingerprint']}" if st["spec_verdict"] == "pass" and st.get("spec_fingerprint")
-                else f"Spec compliance: fail: {' '.join(str(st.get('spec_reasons') or 'no reasons recorded').split())}")
-        text = body.read_text()
-        new = re.sub(r"^Spec compliance:.*$", lambda _: line, text, flags=re.M) if re.search(r"^Spec compliance:", text, re.M) \
+        spec_line = (f"Spec compliance: pass {st['spec_fingerprint']}" if st["spec_verdict"] == "pass" and st.get("spec_fingerprint")
+                     else f"Spec compliance: fail: {' '.join(str(st.get('spec_reasons') or 'no reasons recorded').split())}")
+        line, text = spec_line, body.read_text()
+        new = re.sub(r"^Spec compliance:.*\n?", "", text, flags=re.M).rstrip("\n") + f"\n\n{line}\n" if re.search(r"^Spec compliance:", text, re.M) \
             else text.rstrip("\n") + f"\n\n{line}\n"
         if new != text:
             body.write_text(new)
@@ -226,6 +229,16 @@ def pr(n):
             r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(body)], cwd=root, capture_output=True, text=True)
             if r.returncode:
                 sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
+        elif spec_line:  # a body edited on GitHub may have lost or changed the verdict line: put back that line only
+            live = subprocess.run(["gh", "pr", "view", str(num), "--json", "body", "--jq", ".body"], cwd=root, capture_output=True, text=True)
+            lt = live.stdout.replace("\r", "")
+            if live.returncode == 0 and lt.strip() and [x for x in lt.splitlines() if x.startswith("Spec compliance:")] != [spec_line]:
+                fixed = (re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + f"\n\n{spec_line}\n")
+                fix = L.state_dir(root) / f"{n}.pr.live.md"
+                fix.write_text(fixed)
+                r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(fix)], cwd=root, capture_output=True, text=True)
+                if r.returncode:
+                    sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
     else:
         try:
             pr_base = L.base_branch(root, n).removeprefix("origin/")
@@ -437,22 +450,33 @@ def ci(n, log=False):
     print(verdict)
 
 
-VERDICT_LINE = re.compile(r"spec:\s*(pass|fail)\b(?:\s*:\s*(.*?))?\s*", re.I)
+VERDICT_LINE = re.compile(r"spec:\s*(?:(pass)|fail(?:\s*:\s*(\S.*?))?)\s*", re.I)
 REVIEW_FIXES = 2  # fix attempts after a failed spec compliance verdict; a third failing diff is blocked-review
 
 
 def parse_verdict(text):
-    """(verdict, reasons) from the last line that reads `spec: pass` or `spec: fail: <reasons>`, with a list marker or
-    backticks allowed (Codex renders its structured review as a list, maybe with a trailer). No such line: a fail."""
+    """(verdict, reasons) from the last line that starts with `spec:`: it must read `spec: pass` or `spec: fail: <reasons>`
+    (a list marker or backticks are allowed: Codex renders its structured review as a list, maybe with a trailer after it).
+    No such line, or a malformed one: a fail."""
     for line in reversed((text or "").splitlines()):
-        m = VERDICT_LINE.fullmatch(re.sub(r"^(?:[-*+>]|\d+[.)])\s+", "", re.sub(r"[`*]", "", line).strip()))
-        if m:
-            return m[1].lower(), (m[2] or "no reasons given") if m[1].lower() == "fail" else ""
+        t = re.sub(r"^(?:[-*+>]|\d+[.)])\s+", "", re.sub(r"[`*]", "", line).strip())
+        if re.match(r"spec\s*:", t, re.I):
+            m = VERDICT_LINE.fullmatch(t)
+            if not m:
+                return "fail", f"the last spec line of the review is malformed: {t[:120]}"
+            return ("pass", "") if m[1] else ("fail", m[2] or "no reasons given")
     return "fail", "the review did not end with a 'spec: pass' or 'spec: fail: <reasons>' line"
 
 
-def record_verdict(root, wt, n, base, text):
-    """Parse the verdict in `text`, record it with the fingerprint of the committed diff, set the phase on a fail."""
+def tip_of(wt):
+    return L._rev(wt, "HEAD")
+
+
+def record_verdict(root, wt, n, base, text, tip):
+    """Parse the verdict in `text`, record it with the fingerprint of the committed diff, set the phase on a fail.
+    `tip` is the commit the reviewer saw; a branch that moved since is not recorded."""
+    if not tip or tip != tip_of(wt):
+        sys.exit(f"cw: the branch moved while ticket {n} was reviewed ({(tip or 'unknown')[:9]} -> {tip_of(wt)[:9]}); nothing recorded. Run the review again.")
     verdict, reasons = parse_verdict(text)
     fp = L.fingerprint(wt, base)
     if not fp:
@@ -500,10 +524,12 @@ def review(n, focus=None, same_vendor=False, verdict=None):
     stray = L.stray(wt)
     if stray:  # the verdict is tied to the committed diff
         sys.exit(f"cw: {wt} has uncommitted or untracked files ({stray[0][3:]}); commit your work first: the spec compliance verdict covers the committed diff")
-    if verdict is not None:
+    if verdict is not None:  # a line given by hand: only for a review by Claude, of the commit that review saw
         if reviewer != "claude":  # a Codex review is read by cw itself; the session never hands it a verdict
             sys.exit(f"cw: --verdict is for a review by Claude; ticket {n} is reviewed by {reviewer}, and cw reads that verdict itself")
-        return record_verdict(root, wt, n, base, verdict)
+        return record_verdict(root, wt, n, base, verdict, L.load(root, n).get("spec_reviewed_tip"))
+    tip = tip_of(wt)
+    L.update(root, n, spec_reviewed_tip=tip)
     print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (same-vendor override)' if same_vendor else ''}", file=sys.stderr)
     if reviewer == "codex":
         comp = L.codex_companion()
@@ -520,13 +546,17 @@ def review(n, focus=None, same_vendor=False, verdict=None):
         sys.stderr.write(r.stderr)
         if r.returncode:
             sys.exit(r.returncode)  # the pass could not run: nothing is recorded
-        record_verdict(root, wt, n, base, r.stdout)
+        record_verdict(root, wt, n, base, r.stdout, tip)
         return
-    sys.exit(claude_review(wt, n, base, focus))
+    rc, out = claude_review(wt, n, base, focus)
+    sys.stdout.write(out)
+    if rc or focus is not None:
+        sys.exit(rc)
+    record_verdict(root, wt, n, base, out, tip)  # cw reads the final line itself; --verdict is for a line given by hand
 
 
 def claude_review(wt, n, base, focus):
-    """A read-only headless Claude review, printed verbatim. It runs from a scratch folder, not the worktree,
+    """A read-only headless Claude review: (exit code, its output), for the caller to print verbatim. It runs from a scratch folder, not the worktree,
     so the ticket hooks (scope guard, Stop backstop) stay out of it; it reads the worktree through --add-dir."""
     agent = (Path(__file__).resolve().parent.parent / "agents" / "reviewer.md").read_text()
     rules = agent.split("---", 2)[2].strip() if agent.startswith("---") else agent
@@ -545,10 +575,11 @@ def claude_review(wt, n, base, focus):
            "--disable-slash-commands", "--no-session-persistence"]
     with tempfile.TemporaryDirectory(prefix="cw-review-") as tmp:
         try:
-            return subprocess.run(cmd, cwd=tmp, input=prompt, text=True, env=env).returncode
+            r = subprocess.run(cmd, cwd=tmp, input=prompt, text=True, env=env, stdout=subprocess.PIPE)
+            return r.returncode, r.stdout
         except OSError as e:
             print(f"cw: cannot run claude for the review: {e}", file=sys.stderr)
-            return 1
+            return 1, ""
 
 def settings_missing(root):
     """Count template entries the repo's .claude/settings.json lacks (lists: items; scalars: absent keys)."""

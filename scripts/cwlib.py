@@ -327,13 +327,14 @@ def review_base(root, n):
 
 PLUGIN_JSON = ".claude-plugin/plugin.json"
 VERSION_VALUE = re.compile(r'("version"\s*:\s*")[^"]*(")')
+VERSION_LINE = re.compile(r'^[+-]\s*"version"\s*:[^\n]*\n?$')
 
 
 def fingerprint(cwd, base):
     """git patch-id --stable of the diff from `base` to HEAD, without a change that only sets the version in
     plugin.json: the ticket's own change. '' when there is no diff. -U0 and diff-tree (plumbing, so no user diff config) keep it
     the same after a merge of main, on any machine. Spec compliance: the verdict is tied to this value."""
-    r = subprocess.run(["git", "diff-tree", "-p", "-U0", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD"],
+    r = subprocess.run(["git", "diff-tree", "-p", "-U0", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD"],
                        cwd=cwd, capture_output=True, text=True)
     if r.returncode or not r.stdout:
         return ""
@@ -355,9 +356,12 @@ def fingerprint(cwd, base):
             continue
         kept = f[:head[0]]
         for a, b in zip(head, head[1:] + [len(f)]):
-            body = [VERSION_VALUE.sub(r"\1V\2", ln) for ln in f[a + 1:b]]  # any version reads the same
-            if [ln[1:] for ln in body if ln[:1] == "-"] != [ln[1:] for ln in body if ln[:1] == "+"]:  # else only the version changed
-                kept += [f[a]] + body
+            # a line that holds only the version goes; a version inside a longer line (one-line manifest) reads the same whatever it is
+            body = [VERSION_VALUE.sub(r"\1V\2", ln) for ln in f[a + 1:b] if not VERSION_LINE.match(ln)]
+            minus, plus = [ln[1:] for ln in body if ln[:1] == "-"], [ln[1:] for ln in body if ln[:1] == "+"]
+            if minus != plus:  # else only the version changed
+                m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*\n?)", f[a])  # patch-id reads the line counts: keep them true
+                kept += ([f"@@ -{m[1]},{len(minus)} +{m[2]},{len(plus)} @@{m[3]}"] if m else [f[a]]) + body
         if len(kept) > head[0]:  # a hunk is left; a version-only change leaves none and the file drops out
             out += kept
     if not out:

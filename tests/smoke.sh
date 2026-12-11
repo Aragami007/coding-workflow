@@ -27,20 +27,22 @@ mkdir -p docs/tickets docs/specs; printf '# demo\n' > docs/specs/demo.md
 printf '# 001: demo\nBlocked by: none\nBuilder: claude\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n- check\n## Must not touch\nx\n## Check\nx\n' > docs/tickets/001-demo.md
 git add -A && git commit -qm ticket
 python3 "$P/scripts/lint-tickets.py" docs/tickets && ok "ticket lint" || bad "ticket lint"
-mkdir -p "$T/lt"
-lt() { sed "s/^Builder: claude$/Builder: claude\n$2/" docs/tickets/001-demo.md > "$T/lt/$1-x.md"; }   # $2 = extra header line
-rm -f "$T"/lt/*; lt 011 "Effort: hgih"
-o=$(python3 "$P/scripts/lint-tickets.py" "$T/lt" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q "011-x.md" && echo "$o" | grep -q hgih && ok "lint rejects Effort: hgih naming file and value" || bad "lint bad Effort: $o"
-rm -f "$T"/lt/*; lt 012 "Effort: xhigh"; cp docs/tickets/001-demo.md "$T/lt/013-y.md"; sed -i 's/^# 001/# 013/' "$T/lt/013-y.md"
-python3 "$P/scripts/lint-tickets.py" "$T/lt" && ok "lint accepts xhigh and no Effort line" || bad "lint rejected valid Effort"
+LT="$T/ltr/docs/tickets"; mkdir -p "$LT" "$T/ltr/docs/specs"; cp docs/specs/demo.md "$T/ltr/docs/specs/demo.md"   # a lint fixture is a repo: Spec: paths resolve against it
+lt() { sed "s/^Builder: claude$/Builder: claude\n$2/" docs/tickets/001-demo.md > "$LT/$1-x.md"; }   # $2 = extra header line
+rm -f "$LT"/*; lt 011 "Effort: hgih"
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q "011-x.md" && echo "$o" | grep -q hgih && ok "lint rejects Effort: hgih naming file and value" || bad "lint bad Effort: $o"
+rm -f "$LT"/*; lt 012 "Effort: xhigh"; cp docs/tickets/001-demo.md "$LT/013-y.md"; sed -i 's/^# 001/# 013/' "$LT/013-y.md"
+python3 "$P/scripts/lint-tickets.py" "$LT" && ok "lint accepts xhigh and no Effort line" || bad "lint rejected valid Effort"
 # 030: Spec: is required on a ticket with no Issue: line, and must name an existing file
-rm -f "$T"/lt/*; grep -v '^Spec:' docs/tickets/001-demo.md > "$T/lt/014-nospec.md"; sed -i 's/^# 001/# 014/' "$T/lt/014-nospec.md"
-o=$(python3 "$P/scripts/lint-tickets.py" "$T/lt" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '014-nospec.md' && echo "$o" | grep -q 'Spec:' && ok "lint requires Spec: on a ticket with no Issue line" || bad "lint missing Spec: $o"
-sed 's/^Builder: claude$/Builder: claude\nIssue: #14/' "$T/lt/014-nospec.md" > "$T/lt/015-issue.md"; sed -i 's/^# 014/# 015/' "$T/lt/015-issue.md"; rm "$T/lt/014-nospec.md"
-python3 "$P/scripts/lint-tickets.py" "$T/lt" && ok "lint passes a ticket with an Issue line and no Spec:" || bad "lint rejected an old ticket without Spec:"
-sed 's/^Issue: #14$/Spec: docs\/specs\/nope.md/' "$T/lt/015-issue.md" > "$T/lt/016-gone.md"; sed -i 's/^# 015/# 016/' "$T/lt/016-gone.md"; rm "$T/lt/015-issue.md"
-o=$(python3 "$P/scripts/lint-tickets.py" "$T/lt" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '016-gone.md' && echo "$o" | grep -q 'nope.md' && ok "lint rejects a Spec: that names no file" || bad "lint missing spec file: $o"
-rm -f "$T"/lt/*
+rm -f "$LT"/*; grep -v '^Spec:' docs/tickets/001-demo.md > "$LT/014-nospec.md"; sed -i 's/^# 001/# 014/' "$LT/014-nospec.md"
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '014-nospec.md' && echo "$o" | grep -q 'Spec:' && ok "lint requires Spec: on a ticket with no Issue line" || bad "lint missing Spec: $o"
+sed 's/^Builder: claude$/Builder: claude\nIssue: #14/' "$LT/014-nospec.md" > "$LT/015-issue.md"; sed -i 's/^# 014/# 015/' "$LT/015-issue.md"; rm "$LT/014-nospec.md"
+python3 "$P/scripts/lint-tickets.py" "$LT" && ok "lint passes a ticket with an Issue line and no Spec:" || bad "lint rejected an old ticket without Spec:"
+sed 's/^Issue: #14$/Spec: docs\/specs\/nope.md/' "$LT/015-issue.md" > "$LT/016-gone.md"; sed -i 's/^# 015/# 016/' "$LT/016-gone.md"; rm "$LT/015-issue.md"
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '016-gone.md' && echo "$o" | grep -q 'nope.md' && ok "lint rejects a Spec: that names no file" || bad "lint missing spec file: $o"
+rm -f "$LT"/*; cp docs/tickets/001-demo.md "$LT/017-cwd.md"; sed -i 's/^# 001/# 017/' "$LT/017-cwd.md"; mv "$T/ltr/docs/specs/demo.md" "$T/ltr/docs/specs/other.md"   # demo.md exists in the cwd, not in the repo that owns the ticket
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q 'demo.md' && ok "lint resolves Spec: in the repo that owns the ticket, not the cwd" || bad "lint cwd spec: $o"
+rm -f "$LT"/*
 python3 "$P/scripts/lint-tickets.py" "$P/docs/tickets" && ok "every ticket in this repo passes the lint" || bad "repo tickets fail the lint"
 git worktree add -q -b ticket/001 .worktrees/ticket-001 main
 W="$T/.worktrees/ticket-001"
@@ -184,6 +186,8 @@ o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance passes
 o=$(scx x "Summary only"); [ $? = 1 ] && echo "$o" | grep -qi 'no .Spec compliance' && ok "spec-compliance fails on a missing line" || bad "spec-compliance missing: $o"
 o=$(scx x "Spec compliance: pass 0123456789abcdef0123456789abcdef01234567"); [ $? = 1 ] && echo "$o" | grep -qi 'stale' && ok "spec-compliance fails on a wrong fingerprint" || bad "spec-compliance wrong: $o"
 o=$(scx x "Spec compliance: fail: the ticket asks for tests"); [ $? = 1 ] && ok "spec-compliance fails on a fail line" || bad "spec-compliance fail line: $o"
+o=$(scx x "Spec compliance: pass $FP
+Spec compliance: fail: edited on GitHub"); [ $? = 1 ] && echo "$o" | grep -q 'more than one' && ok "spec-compliance fails on a body with two verdict lines" || bad "spec-compliance two lines: $o"
 o=$(cd "$T/sc" && printf 'Summary\r\nSpec compliance: pass %s\r\n' "$FP" | bash "$P/scripts/check-spec-compliance.sh" ticket/050 main - 2>&1); [ $? = 0 ] && ok "spec-compliance accepts a CRLF body" || bad "spec-compliance crlf: $o"
 printf 'Summary\nSpec compliance: pass %s\n' "$FP" > "$T/sc.body"; o=$(cd "$T/sc" && bash "$P/scripts/check-spec-compliance.sh" ticket/050 main "$T/sc.body" 2>&1); [ $? = 0 ] && ok "spec-compliance reads the body from a file" || bad "spec-compliance file: $o"
 o=$(scx x "" feature/x); [ $? = 0 ] && ok "spec-compliance passes a non-ticket head" || bad "spec-compliance non-ticket: $o"
@@ -201,6 +205,10 @@ o=$(scx x "Spec compliance: pass $FP" ticket/051 ticket/049); [ $? = 0 ] && ok "
 sg checkout -q main; sed -i '1s/.*/one/' "$T/sc/src/b.txt"; sg commit -qam "main moves"; sg merge -q --no-ff --no-edit ticket/049
 sg checkout -q ticket/051; sg rebase -q --onto main ticket/049 ticket/051
 o=$(scx x "Spec compliance: pass $FP" ticket/051 main); [ $? = 0 ] && ok "spec-compliance: same fingerprint after a restack onto main" || bad "spec-compliance restack: $o"
+# the ticket edits the manifest line next to the version; the version bump joins that hunk and still leaves the fingerprint alone
+scfix; sed -i 's/"name": "x"/"name": "y"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "rename"; FP=$(scfp)
+sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.13"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: a version bump in the hunk of a manifest edit keeps the fingerprint" || bad "spec-compliance manifest hunk: $o"
 rm -rf "$T/sc" "$T/sc.body"
 # scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
@@ -291,6 +299,7 @@ case "\$1 \$2" in
   "auth status") [ "\${GHAUTH:-ok}" = ok ] && echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" || { echo "You are not logged into any GitHub hosts" >&2; exit 1; } ;;
   "pr list") if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
   "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
+  "pr view") cat "$T/gh.live" 2>/dev/null ;;
 esac
 GH
 chmod +x "$T/bin/git" "$T/bin/gh"
@@ -350,6 +359,11 @@ rm -f "$T/gh.created"; pvfix "$T/ps" yes; pvstate "$T/ps" spec_verdict=pass spec
 pvstate "$T/ps" spec_verdict=fail spec_fingerprint="$FP" spec_reasons="no test for the edge case"; pvcw "$T/ps" >/dev/null
 [ "$(grep -c '^Spec compliance' "$PB")" = 1 ] && grep -qx 'Spec compliance: fail: no test for the edge case' "$PB" && ok "cw pr replaces an older Spec compliance line" || bad "pr replace line: $(cat "$PB")"
 grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr updates the PR body when the line changes" || bad "no pr edit after a changed line: $(tail -3 "$T/gh.log")"
+: > "$T/gh.log"; printf 'Summary\nA remote edit\n' > "$T/gh.live"; pvcw "$T/ps" >/dev/null
+grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && grep -qx 'Spec compliance: fail: no test for the edge case' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && ok "cw pr puts a lost verdict line back into the live PR body and keeps the remote edit" || bad "live body repair: $(cat "$T/gh.log") $(cat "$T/ps/.git/coding-workflow/state/040.pr.live.md" 2>&1)"
+: > "$T/gh.log"; printf 'Summary\nSpec compliance: fail: no test for the edge case\n' > "$T/gh.live"; pvcw "$T/ps" >/dev/null
+! grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr leaves a live body that has the right line alone" || bad "live body edited: $(cat "$T/gh.log")"
+rm -f "$T/gh.live"
 pvfix "$T/pt" yes; rm -f "$T/gh.created"; pvstate "$T/pt" spec_verdict=pass spec_fingerprint=0123456789abcdef0123456789abcdef01234567; o=$(pvcw "$T/pt"); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pt.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a stale fingerprint and pushes nothing" || bad "stale fingerprint: rc=$rc $o"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
@@ -386,11 +400,15 @@ wcommit 2; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 p
 (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
 SPEC_OUT= cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ -n "$(r1 spec_reasons)" ] && [ "$(r1 phase)" = fixing ] && ok "no final spec line counts as a fail with a reason" || bad "no spec line: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT='spec: pass' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line without a list marker parses" || bad "bare pass: $(r1 spec_verdict)"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT=$'- spec: pass\n- spec: maybe' cwx review 001 >/dev/null
+[ "$(r1 spec_verdict)" = fail ] && ok "a malformed last spec line is a fail, whatever pass line came before it" || bad "malformed last line: $(r1 spec_verdict)"
+SPEC_OUT='- spec: pass: with extra words' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && ok "'spec: pass' with extra words is not a pass" || bad "pass with extras: $(r1 spec_verdict)"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
 : > "$T/node.log"; echo x > "$W/src/dirty.py"; o=$(cwx review 001); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree with uncommitted files and calls nobody" || bad "dirty review: rc=$rc $o $(cat "$T/node.log")"
 rm "$W/src/dirty.py"; git -C "$W" reset -q --hard "$H0"; git -C "$W" clean -qfd src
 # cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
-mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
+mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; [ -z "${CLAUDE_SPEC:-}" ] || echo "$CLAUDE_SPEC"; [ -z "${CLAUDE_COMMIT:-}" ] || git -C "$CLAUDE_COMMIT" commit -q --allow-empty -m moved; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
 cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
@@ -403,7 +421,13 @@ grep -q '^diff --git' "$T/claude.log" && grep -q 'docs/tickets/001-demo.md' "$T/
 grep -q 'Adversarial focus: auth flow' "$T/claude.log" && ok "Claude review --adversarial passes the focus" || bad "claude adversarial: $(cat "$T/claude.log" | head -5)"
 # 030: the headless Claude is told the spec and the final line; the driver records its verdict with --verdict
 : > "$T/claude.log"; cwr 001 >/dev/null; grep -q 'docs/specs/demo.md' "$T/claude.log" && grep -q 'spec: fail: <reasons>' "$T/claude.log" && ok "Claude review prompt names the spec and the final line" || bad "claude spec prompt: $(head -12 "$T/claude.log")"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= spec_verdict= >/dev/null); cwr 001 --verdict 'spec: pass' >/dev/null; rc=$?
+st1() { (cd "$T" && python3 "$P/scripts/cw" status set 001 "$@" >/dev/null); }
+st1 phase=review spec_failed= spec_verdict= spec_reasons=; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null
+[ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw reads the headless Claude's final spec line itself and records it" || bad "claude auto pass: $(r1 spec_verdict) $(r1 spec_fingerprint)"
+CLAUDE_SPEC='spec: fail: edge case missing' cwr 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "edge case missing" ] && [ "$(r1 phase)" = fixing ] && ok "a Claude spec: fail line records the reasons and sets phase=fixing" || bad "claude auto fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
+st1 phase=review spec_verdict=none; o=$(CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001); rc=$?; git -C "$W" reset -q --hard "$H0"
+[ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a branch that moved during the Claude review records nothing" || bad "branch moved: rc=$rc $(r1 spec_verdict) $o"
+st1 phase=review spec_failed= spec_verdict=; cwr 001 >/dev/null; cwr 001 --verdict 'spec: pass' >/dev/null; rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw review --verdict records a pass with the fingerprint" || bad "verdict pass: rc=$rc $(r1 spec_verdict) $(r1 spec_fingerprint)"
 cwr 001 --verdict 'spec: fail: the edge case is missing' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "the edge case is missing" ] && [ "$(r1 phase)" = fixing ] && ok "cw review --verdict records a fail and sets phase=fixing" || bad "verdict fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 cwr 001 --verdict 'looks fine to me' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" != "the edge case is missing" ] && ok "an unparsable --verdict line counts as a fail" || bad "verdict garbage: $(r1 spec_verdict) '$(r1 spec_reasons)'"

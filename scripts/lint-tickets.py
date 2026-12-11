@@ -32,7 +32,7 @@ for f in files:
         m = re.fullmatch(r"Spec: (docs/specs/[^/\s]+\.md)", spec[0])
         if not m:
             errs.append(f"bad 'Spec:' line '{spec[0]}' (want 'Spec: docs/specs/<name>.md')")
-        elif not (Path(m[1]).is_file() or (Path(sys.argv[1]).resolve().parent.parent / m[1]).is_file()):  # from the cwd, or the repo of docs/tickets
+        elif not (Path(sys.argv[1]).resolve().parent.parent / m[1]).is_file():  # the repo that owns docs/tickets, not the cwd
             errs.append(f"'Spec:' names {m[1]}, which does not exist")
     for s in SECTIONS:
         m = re.search(rf"^## {s}\s*$(.*?)(?=^## |\Z)", t, re.MULTILINE | re.DOTALL)
