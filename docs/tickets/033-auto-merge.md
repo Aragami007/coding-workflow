@@ -40,6 +40,19 @@ docs PRs and `fix/*` PRs.
     `spec-compliance`, `version` and `blockers`, plus the repo's other CI
     jobs (`checks`, `validate`, `fresh-repo` here) so auto-merge never merges
     past a red job. With no `plugin.json`, `version` is not required.
+- `cw doctor --fix`, run by the user outside the sandbox, makes a repo match
+  those two checks, so every new repo is protected with one command:
+  - turns on "Allow auto-merge" for the repo;
+  - sets branch protection on `main`: required checks = every job of the
+    `pull_request` workflows in `.github/workflows/` (the ones `setup.py`
+    installed, `automerge.yml` excluded), plus any checks already required
+    (it adds, never removes); branches must be up to date; admins included;
+    no force-push, no deletion.
+  - Prints each change it made, then the normal doctor report. Changes
+    nothing when everything already matches. Without admin rights on the
+    repo, it says so and changes nothing.
+  - `/code:setup-workflow`'s manual-steps list replaces the branch-protection
+    step with `cw doctor --fix`.
 - Templates for a new repo: `scripts/setup.py` installs `automerge.yml` and
   the check workflows from `templates/ci/`. A new repo's CI has no plugin
   checkout, so setup also copies the three check scripts
@@ -95,7 +108,10 @@ a repo with no `plugin.json` (does not require `version`).
   stub `gh`: `cw hold` adds the label, creates it when missing, `--off`
   removes it, no open PR changes nothing; `cw doctor` reports auto-merge off
   and a missing required check, and does not require `version` with no
-  `plugin.json`; `hook.py` still denies `gh pr merge`; the settings test
+  `plugin.json`; `cw doctor --fix` sends one protection update holding the
+  workflow jobs plus the existing required checks, strict on, and turns on
+  auto-merge, sends nothing when all already match, and changes nothing
+  without admin rights; `hook.py` still denies `gh pr merge`; the settings test
   finds the `cw hold` exclusion and its `rtk` twin.
 - `bash tests/e2e.sh stub`: two parallel tickets and one stacked ticket reach
   `pr` and merge through the queue in a valid order (the stacked one last),
