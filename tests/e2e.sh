@@ -39,8 +39,10 @@ elif a[:2] == ["pr", "create"]:
     n = len(prs) + 1
     prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "baseRefName": opt("--base"), "reviewDecision": "",
                 "url": f"https://github.com/o/r/pull/{n}"})
-    json.dump(prs, open(D + "/prs", "w")); print(prs[-1]["url"])
-elif a[:2] == ["pr", "edit"]: pass
+    json.dump(prs, open(D + "/prs", "w")); open(D + f"/body{n}", "w").write(open(opt("--body-file")).read()); print(prs[-1]["url"])
+elif a[:2] == ["pr", "edit"]:
+    if "--body-file" in a: open(D + f"/body{a[2]}", "w").write(open(opt("--body-file")).read())
+elif a[:2] == ["pr", "view"]: sys.stdout.write(open(D + f"/body{a[2]}").read() if os.path.exists(D + f"/body{a[2]}") else "")
 elif a[:2] == ["pr", "checks"]:
     q = open(D + "/checks.q").read().splitlines()
     if len(q) > 1: open(D + "/checks.q", "w").write("\n".join(q[1:]) + "\n")

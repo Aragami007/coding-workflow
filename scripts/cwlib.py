@@ -372,7 +372,7 @@ def fingerprint(cwd, base):
             cur.append(line)
     out = []
     for f in files:
-        hunks = _manifest_hunks(cwd, base) if f[0].rstrip(b"\n").endswith(PLUGIN_JSON.encode()) else None
+        hunks = _manifest_hunks(cwd, base) if f[0].rstrip(b"\r\n") == b"diff --git a/%s b/%s" % (PLUGIN_JSON.encode(), PLUGIN_JSON.encode()) else None
         if hunks is None:
             out += f
         elif hunks:  # a version-only change leaves none and the file drops out

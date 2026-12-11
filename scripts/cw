@@ -246,8 +246,8 @@ def pr(n):
                     fix = L.state_dir(root) / f"{n}.pr.live.md"
                     fix.write_text((re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + "\n\n").lstrip("\n") + f"{spec_line}\n")
                     edit(num, fix)
-            elif line_only:  # the live body cannot be read: the local body is the next best
-                edit(num, body)
+            else:  # the live body cannot be read: change nothing, so no edit made on GitHub is lost; rerun
+                sys.exit(f"cw: gh pr view failed: {(live.stderr or live.stdout).strip() or 'no output'}; the PR body was not touched, rerun cw pr {n}")
     else:
         try:
             pr_base = L.base_branch(root, n).removeprefix("origin/")
@@ -482,16 +482,17 @@ def tip_of(wt):
     return L._rev(wt, "HEAD")
 
 
-def record_verdict(root, wt, n, text, tip, source):
-    """Parse the verdict in `text` (`source`: codex or claude), record it with the fingerprint of the committed diff, set the
-    phase on a fail. `tip` is the commit the reviewer saw; a branch that moved since is not recorded."""
-    if not tip or tip != tip_of(wt):
-        sys.exit(f"cw: the branch moved while ticket {n} was reviewed ({(tip or 'unknown')[:9]} -> {tip_of(wt)[:9]}); nothing recorded. Run the review again.")
-    verdict, reasons = parse_verdict(text, source)
+def record_verdict(root, wt, n, text, tip, source, base):
+    """Parse the verdict in `text` (`source`: entry or claude), record it with the fingerprint of the committed diff, set the
+    phase on a fail. `tip` and `base` are what the reviewer saw; a branch or base that moved since is not recorded."""
     try:
-        fp = L.fingerprint(wt, L.fingerprint_base(wt, n))
+        now = L.fingerprint_base(wt, n)
     except L.NoBase as e:
         sys.exit(f"cw: {e}")
+    if not tip or not base or tip != tip_of(wt) or base != now:
+        sys.exit(f"cw: the branch or its base moved while ticket {n} was reviewed; nothing recorded. Run the review again.")
+    verdict, reasons = parse_verdict(text, source)
+    fp = L.fingerprint(wt, base)
     if not fp:
         verdict, reasons = "fail", "the branch has no diff against the review base"
     failed = list(L.load(root, n).get("spec_failed") or [])
@@ -550,9 +551,10 @@ def review(n, focus=None, same_vendor=False, verdict=None):
     if verdict is not None:  # a line given by hand: only for a review by Claude, of the commit that review saw
         if reviewer != "claude":  # a Codex review is read by cw itself; the session never hands it a verdict
             sys.exit(f"cw: --verdict is for a review by Claude; ticket {n} is reviewed by {reviewer}, and cw reads that verdict itself")
-        return record_verdict(root, wt, n, verdict, L.load(root, n).get("spec_reviewed_tip"), "claude")
+        s = L.load(root, n)
+        return record_verdict(root, wt, n, verdict, s.get("spec_reviewed_tip"), "claude", s.get("spec_reviewed_base"))
     tip = tip_of(wt)
-    L.update(root, n, spec_reviewed_tip=tip)
+    L.update(root, n, spec_reviewed_tip=tip, spec_reviewed_base=base)
     print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (same-vendor override)' if same_vendor else ''}", file=sys.stderr)
     if reviewer == "codex":
         comp = L.codex_companion()
@@ -576,13 +578,13 @@ def review(n, focus=None, same_vendor=False, verdict=None):
         res = res if isinstance(res, dict) else {}
         steps = res.get("next_steps") if isinstance(res.get("next_steps"), list) else []
         print(spec_report(res) if res else f"Codex returned no structured review:\n{r.stdout.strip()[:2000]}")
-        record_verdict(root, wt, n, steps[-1] if steps and isinstance(steps[-1], str) else "", tip, "entry")  # the last entry, as one string
+        record_verdict(root, wt, n, steps[-1] if steps and isinstance(steps[-1], str) else "", tip, "entry", base)  # the last entry, as one string
         return
     rc, out = claude_review(wt, n, base, focus)
     sys.stdout.write(out)
     if rc or focus is not None:
         sys.exit(rc)
-    record_verdict(root, wt, n, out, tip, "claude")  # cw reads the final line itself; --verdict is for a line given by hand
+    record_verdict(root, wt, n, out, tip, "claude", base)  # cw reads the final line itself; --verdict is for a line given by hand
 
 
 def claude_review(wt, n, base, focus):

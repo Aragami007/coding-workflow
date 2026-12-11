@@ -213,6 +213,9 @@ o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: a ver
 scfix; sg checkout -q main; printf '{\n  "name": "x",\n  "version": "0.2.12",\n  "dependencies": [{"name": "d", "version": "1"}]\n}\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam deps
 sg checkout -q ticket/050; sg merge -q --no-edit main; FP=$(scfp); sed -i 's/"version": "1"/"version": "2"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "dependency 2"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a change to a nested version is a change" || bad "spec-compliance nested version: $o"
+# only the root manifest is exempt: a manifest of the same name in another folder is code
+scfix; FP=$(scfp); mkdir -p "$T/sc/fixtures/.claude-plugin"; printf '{"version": "1"}\n' > "$T/sc/fixtures/.claude-plugin/plugin.json"; sg add -A; sg commit -qm "a fixture manifest"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a plugin.json in another folder is part of the fingerprint" || bad "spec-compliance other manifest: $o"
 rm -rf "$T/sc" "$T/sc.body"
 # scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
@@ -303,7 +306,7 @@ case "\$1 \$2" in
   "auth status") [ "\${GHAUTH:-ok}" = ok ] && echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" || { echo "You are not logged into any GitHub hosts" >&2; exit 1; } ;;
   "pr list") if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
   "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
-  "pr view") cat "$T/gh.live" 2>/dev/null ;;
+  "pr view") [ -f "$T/gh.viewfail" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$T/gh.live" 2>/dev/null; exit 0 ;;
 esac
 GH
 chmod +x "$T/bin/git" "$T/bin/gh"
@@ -369,7 +372,9 @@ grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.
 ! grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr leaves a live body that has the right line alone" || bad "live body edited: $(cat "$T/gh.log")"
 : > "$T/gh.log"; printf 'Summary\nA remote edit\nSpec compliance: fail: no test for the edge case\n' > "$T/gh.live"; pvstate "$T/ps" spec_verdict=pass spec_fingerprint="$FP"; pvcw "$T/ps" >/dev/null
 grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && grep -qx "Spec compliance: pass $FP" "$T/ps/.git/coding-workflow/state/040.pr.live.md" && ok "a changed verdict replaces only that line in the live body and keeps the remote edit" || bad "line-only edit: $(cat "$T/gh.log")"
-rm -f "$T/gh.live"
+: > "$T/gh.log"; touch "$T/gh.viewfail"; pvstate "$T/ps" spec_verdict=fail spec_fingerprint="$FP" spec_reasons="again"; o=$(pvcw "$T/ps"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'not touched' && ! grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr leaves the PR body alone when the live body cannot be read" || bad "view failure: rc=$rc $o $(cat "$T/gh.log")"
+rm -f "$T/gh.live" "$T/gh.viewfail"
 pvfix "$T/pt" yes; rm -f "$T/gh.created"; pvstate "$T/pt" spec_verdict=pass spec_fingerprint=0123456789abcdef0123456789abcdef01234567; o=$(pvcw "$T/pt"); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pt.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a stale fingerprint and pushes nothing" || bad "stale fingerprint: rc=$rc $o"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
