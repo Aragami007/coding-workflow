@@ -128,6 +128,8 @@ mkver "$T/c2" 0.2.0-rc9; mkver "$T/c2" 0.2.0-rc10
 [ "$(shim "$T/c2" next)" = "0.2.0-rc10 next" ] && ok "shim picks 0.2.0-rc10 over 0.2.0-rc9" || bad "shim c2: $(shim "$T/c2" next)"
 mkver "$T/c3" 0.9.0; mkver "$T/c3" 0.10.0
 [ "$(shim "$T/c3" next)" = "0.10.0 next" ] && ok "shim picks 0.10.0 over 0.9.0" || bad "shim c3: $(shim "$T/c3" next)"
+mkver "$T/c4" 0.2.0; mkver "$T/c4" 0.2.1+build
+[ "$(shim "$T/c4" next)" = "0.2.1+build next" ] && ok "shim ignores build metadata when ordering" || bad "shim c4: $(shim "$T/c4" next)"
 expect "shim fails when no version is installed" 1 sh -c "CW_PLUGIN_CACHE=$T/none python3 $P/scripts/cw-shim next"
 # settings template lint: rtk twins on every exclusion and Bash deny rule, no broad exclusions
 lint_settings() { python3 - "$1" <<'PY'
@@ -437,6 +439,9 @@ o=$(cwv 0.2.0-rc5 doctor); rc=$?
 o=$(cwv 0.2.0-rc10 doctor)
 echo "$o" | grep -q '^ok .*version' && ok "cw doctor passes the version line from the newest version" || bad "doctor newest: $o"
 echo "$o" | grep -qi 'shim' && echo "$o" | grep -qi 'codex' && echo "$o" | grep -q 'gh auth' && echo "$o" | grep -qi 'branch protection' && ok "cw doctor prints the shim, codex, gh and branch protection lines" || bad "doctor lines: $o"
+mkdir -p "$T/dc2/0.2.0/scripts" "$T/dc2/0.2.0/.claude-plugin"; cp "$P/scripts/cw" "$P/scripts/cwlib.py" "$T/dc2/0.2.0/scripts/"; echo '{"version":"0.2.0"}' > "$T/dc2/0.2.0/.claude-plugin/plugin.json"
+o=$(cd "$T/r9" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$T/dc2/0.2.0/scripts/cw" doctor 2>&1)
+echo "$o" | grep -q '^FAIL.*version.*none' && ok "cw doctor fails the version line when no version is installed" || bad "doctor empty cache: $o"
 cwv 0.2.0-rc5 next | grep -q 'cw doctor' && ok "cw next says to run cw doctor when cw is older" || bad "next old: $(cwv 0.2.0-rc5 next)"
 cwv 0.2.0-rc10 next | grep -q 'cw doctor' && bad "cw next mentions cw doctor from the newest version" || ok "cw next stays quiet from the newest version"
 # 012: cw start takes a fresh base

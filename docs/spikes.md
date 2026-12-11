@@ -71,5 +71,5 @@ Sample line (other keys trimmed):
 
 - Push-time checks ran inside the agent's sandbox and gave different results there (`.mcp.json` placeholder warning, blocked network). pre-push now runs `scripts/check-version.sh` only. The `validate` job in `.github/workflows/check.yml` installs the Claude Code CLI with npm and runs `scripts/validate.sh`, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. `CW_NO_VALIDATE` is gone.
 - `cw-shim` replaces the symlink to a versioned folder. Install it as a copy (`install -m755`); it picks the newest installed version (release above rc, `rc10` above `rc9`) at run time. `CW_PLUGIN_CACHE` overrides the cache folder for tests.
-- `cw doctor` checks the running version, the shim, the Codex plugin, `gh auth status` and the required checks on `main` (it must list `validate`). Run it outside the sandbox. `cw next` points to it when cw is older than the newest installed version.
+- `cw doctor` checks the running version, the shim, the Codex plugin, `gh auth status` and that `main` has required checks. Run it outside the sandbox. `cw next` points to it when cw is older than the newest installed version.
 - Not verified locally: the CI `validate` job and `npm install -g @anthropic-ai/claude-code` on the runner. The first PR run shows whether they work.

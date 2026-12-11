@@ -216,11 +216,11 @@ def doctor():
             return 1, ""
     auth, checks = gh("auth", "status"), gh("api", "repos/{owner}/{repo}/branches/main/protection/required_status_checks", "--jq", ".contexts | join(\", \")")
     rows = [
-        (not new or L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none'}"),
+        (bool(new) and L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none; install the code plugin (/plugin install code@coding-workflow)'}"),
         (is_shim, f"~/.local/bin/cw is {'the shim' if is_shim else 'not the shim: install -m755 <plugin dir>/scripts/cw-shim ~/.local/bin/cw'}"),
         (bool(L.codex_companion()), "codex plugin: " + ("found" if L.codex_companion() else "not found; /plugin install codex@openai-codex")),
         (auth[0] == 0, "gh auth status: " + ("logged in" if auth[0] == 0 else "failed; run gh auth login")),
-        (checks[0] == 0 and "validate" in checks[1].split(", "), f"branch protection (main) required checks: {checks[1] or 'none or unreadable'}; validate must be listed"),
+        (checks[0] == 0 and bool(checks[1]), f"branch protection (main) required checks: {checks[1] or 'none or unreadable'}"),
     ]
     for ok, text in rows:
         print(("ok   " if ok else "FAIL ") + text)

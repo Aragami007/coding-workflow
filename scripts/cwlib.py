@@ -13,7 +13,7 @@ def sh(args, cwd=None):
 
 def ver_key(v):
     """Sort key for plugin versions: 0.2.0 > 0.2.0-rc10 > 0.2.0-rc9; 0.10.0 > 0.9.0."""
-    core, _, pre = v.partition("-")
+    core, _, pre = v.split("+")[0].partition("-")
     return (tuple(int(x) for x in core.split(".") if x.isdigit()), not pre,
             tuple((1, int(x)) if x.isdigit() else (0, x) for x in re.findall(r"\d+|[A-Za-z]+", pre)))
 
