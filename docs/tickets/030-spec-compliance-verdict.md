@@ -16,8 +16,9 @@ it; `git patch-id` ignores both), leaving out the top-level `version` of
 `.claude-plugin/plugin.json`. For a PR into `main` the Review base is
 `merge-base(origin/main, HEAD)`; for a stacked PR it is the merge-base with
 the PR's base branch, so a restack keeps the same fingerprint. Merging
-`main` in, or setting the version again, keeps it. Any change to the
-ticket's own code changes it.
+`main` in, or setting the version again, keeps it, unless `main` changed
+lines within three lines of a hunk of the ticket (then the verdict is stale: a
+new review). Any change to the ticket's own code changes it.
 
 A ticket names its spec in a new header line, `Spec: docs/specs/<f>.md`,
 under `Effort:`. A ticket with no `Spec:` line is checked against the

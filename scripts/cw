@@ -213,6 +213,8 @@ def pr(n):
     if issue and f"Closes #{issue}" not in body.read_text():  # not appended twice after a failed create
         body.write_text(body.read_text().rstrip("\n") + f"\n\nCloses #{issue}\n")
     spec_line = None
+    if st.get("spec_verdict") not in ("pass", "fail") and re.search(r"^Spec compliance:", body.read_text(), re.M):
+        body.write_text(re.sub(r"^Spec compliance:.*\n?", "", body.read_text(), flags=re.M).rstrip("\n") + "\n")  # only cw writes it, from a recorded verdict
     if st.get("spec_verdict") in ("pass", "fail"):  # cw writes this line, the session never does; an older line is replaced
         spec_line = (f"Spec compliance: pass {st['spec_fingerprint']}" if st["spec_verdict"] == "pass" and st.get("spec_fingerprint")
                      else f"Spec compliance: fail: {' '.join(str(st.get('spec_reasons') or 'no reasons recorded').split())}")

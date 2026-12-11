@@ -392,6 +392,8 @@ pvstate() { (cd "$1" && python3 "$P/scripts/cw" status set 040 "${@:2}" >/dev/nu
 pvfp() { FPDIR="$1/.worktrees/ticket-040" fpl "$(git -C "$1/.worktrees/ticket-040" merge-base main HEAD)"; }
 pvfix "$T/ps" yes; rm -f "$T/gh.created"; PB="$T/ps/.git/coding-workflow/state/040.pr.md"; FP=$(pvfp "$T/ps")
 pvcw "$T/ps" >/dev/null; [ "$(grep -c '^Spec compliance' "$PB")" = 0 ] && ok "cw pr with no recorded verdict leaves the body alone" || bad "line without verdict: $(cat "$PB")"
+rm -f "$T/gh.created"; pvfix "$T/ps" yes; printf '## Summary\nx\n\nSpec compliance: pass %s\n' "$FP" > "$PB"; pvcw "$T/ps" >/dev/null
+[ "$(grep -c '^Spec compliance' "$PB")" = 0 ] && ! grep -q 'Spec compliance' "$T/gh.log" && ok "cw pr drops a Spec compliance line the session wrote when no verdict is recorded" || bad "forged line kept: $(cat "$PB")"
 rm -f "$T/gh.created"; pvfix "$T/ps" yes; pvstate "$T/ps" spec_verdict=pass spec_fingerprint="$FP"; o=$(pvcw "$T/ps"); rc=$?
 [ $rc = 0 ] && [ "$(grep -c '^Spec compliance' "$PB")" = 1 ] && grep -qx "Spec compliance: pass $FP" "$PB" && ok "cw pr writes 'Spec compliance: pass <fingerprint>' into the body" || bad "pr pass line: rc=$rc $o $(cat "$PB")"
 pvstate "$T/ps" spec_verdict=fail spec_fingerprint="$FP" spec_reasons="no test for the edge case"; pvcw "$T/ps" >/dev/null
