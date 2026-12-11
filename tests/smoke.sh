@@ -141,6 +141,26 @@ for blockers in '#001' '#002' none '#002, #001'; do
   esac
 done
 expect "blockers passes for a non-ticket head" 0 bc feature/031
+# 029: check-version.sh needs a version higher than the base's, in cwlib.ver_key order
+cvt() { # name want-rc old new [changed path, default scripts/a.sh]
+  rm -rf "$T/cv"; mkdir -p "$T/cv/.claude-plugin" "$T/cv/scripts" "$T/cv/docs"; git init -q -b main "$T/cv"
+  printf '{"version": "%s"}\n' "$3" > "$T/cv/.claude-plugin/plugin.json"; echo a > "$T/cv/scripts/a.sh"; echo a > "$T/cv/docs/d.md"
+  git -C "$T/cv" add -A; git -C "$T/cv" -c user.email=t@t -c user.name=t commit -qm base; git -C "$T/cv" checkout -qb b
+  printf '{"version": "%s"}\n' "$4" > "$T/cv/.claude-plugin/plugin.json"; echo b >> "$T/cv/${5:-scripts/a.sh}"
+  git -C "$T/cv" add -A; git -C "$T/cv" -c user.email=t@t -c user.name=t commit -qm work
+  expect "$1" "$2" sh -c "cd $T/cv && bash $P/scripts/check-version.sh main"
+}
+cvt "check-version fails on an equal version" 1 0.2.12 0.2.12
+cvt "check-version fails on a lower version" 1 0.2.12 0.2.11
+cvt "check-version passes on a higher version" 0 0.2.12 0.2.13
+cvt "check-version passes 0.10.0 over 0.9.0" 0 0.9.0 0.10.0
+cvt "check-version fails 0.9.0 over 0.10.0" 1 0.10.0 0.9.0
+cvt "check-version passes 0.2.0 over 0.2.0-rc10" 0 0.2.0-rc10 0.2.0
+cvt "check-version passes a docs-only diff with no bump" 0 0.2.12 0.2.12 docs/d.md
+o=$(cd "$T/cv" && git checkout -q main && git checkout -qb c && echo c >> scripts/a.sh && git -c user.email=t@t -c user.name=t commit -qam c 2>&1; bash "$P/scripts/check-version.sh" main 2>&1); [ $? = 1 ] && echo "$o" | grep -q '0.2.12' && ok "check-version error names the version" || bad "check-version message: $o"
+rm -rf "$T/cv"; mkdir -p "$T/cv/scripts"; git init -q -b main "$T/cv"; echo a > "$T/cv/scripts/a.sh"; git -C "$T/cv" add -A; git -C "$T/cv" -c user.email=t@t -c user.name=t commit -qm base
+git -C "$T/cv" checkout -qb b; echo b >> "$T/cv/scripts/a.sh"; git -C "$T/cv" -c user.email=t@t -c user.name=t commit -qam work
+expect "check-version passes with no plugin.json" 0 sh -c "cd $T/cv && bash $P/scripts/check-version.sh main"
 # scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
 pv() { sh -c "cd $T/vr && PATH=$T/vb:\$PATH bash $P/scripts/validate.sh"; }
@@ -253,6 +273,32 @@ import json; s = json.load(open('$SD/012.json')); assert s['pr'] == 7 and s['pr_
 o=$(GHAUTH=no cwx pr 012); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q -- '--insecure-storage' && ok "cw pr without gh auth names the one-time fix" || bad "cw pr no-auth: rc=$rc $o"
 [ ! -s "$T/git.log" ] && ! grep -q '^gh pr create' "$T/gh.log" && ok "cw pr without gh auth pushes and creates nothing" || bad "no-auth side effects: $(cat "$T/git.log" "$T/gh.log")"
+# 029: cw pr sets the version to one patch above origin/main, commits only that, and adds nothing on a rerun
+mkdir -p "$T/vbin"; cp "$T/bin/gh" "$T/vbin/gh"; rm -f "$T/gh.created"
+pvfix() { # dir plugin(yes|no): a repo with a bare origin, main at 0.2.14, ticket/040 branched when main was at 0.2.12
+  d=$1; rm -rf "$d" "$d.git"; git init -q --bare -b main "$d.git"; git init -q -b main "$d"; git -C "$d" config user.email t@t; git -C "$d" config user.name t
+  git -C "$d" remote add origin "$d.git"; mkdir -p "$d/docs/tickets" "$d/scripts"; echo a > "$d/scripts/a.sh"
+  [ "$2" = yes ] && { mkdir -p "$d/.claude-plugin"; printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$d/.claude-plugin/plugin.json"; }
+  printf '# 040: ver demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- scripts/\n## Must not touch\nx\n## Check\nx\n' > "$d/docs/tickets/040-v.md"
+  git -C "$d" add -A; git -C "$d" commit -qm base; git -C "$d" push -q origin main
+  git -C "$d" worktree add -q -b ticket/040 "$d/.worktrees/ticket-040" main; echo b >> "$d/.worktrees/ticket-040/scripts/a.sh"; git -C "$d/.worktrees/ticket-040" commit -qam work
+  [ "$2" = yes ] && { sed -i 's/0.2.12/0.2.14/' "$d/.claude-plugin/plugin.json"; git -C "$d" commit -qam "main moves"; git -C "$d" push -q origin main; }
+  mkdir -p "$d/.git/coding-workflow/state"; printf '## Summary\nx\n' > "$d/.git/coding-workflow/state/040.pr.md"
+}
+pvcw() { (cd "$1" && PATH="$T/vbin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" pr 040 2>&1); }
+pvfix "$T/pv" yes; o=$(pvcw "$T/pv"); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$T/pv.git" show ticket/040:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" = 0.2.15 ] && ok "cw pr pushes plugin.json at main's version plus one patch" || bad "cw pr version: rc=$rc $o"
+[ "$(git --git-dir="$T/pv.git" log -1 --format=%s ticket/040)" = "Version 0.2.15" ] && [ "$(git --git-dir="$T/pv.git" show --stat --format= ticket/040 | grep -c '|')" = 1 ] && ok "cw pr commits only the version change, message 'Version 0.2.15'" || bad "version commit: $(git --git-dir="$T/pv.git" show --stat ticket/040)"
+tip=$(git -C "$T/pv" rev-parse ticket/040); o=$(pvcw "$T/pv"); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$T/pv" rev-parse ticket/040)" = "$tip" ] && ok "a second cw pr adds no commit" || bad "second cw pr: rc=$rc $o"
+echo '{"name": "x", "version": "9.9.9"}' > "$T/pv/.worktrees/ticket-040/.claude-plugin/plugin.json"; o=$(pvcw "$T/pv"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ "$(git -C "$T/pv" rev-parse ticket/040)" = "$tip" ] && ok "cw pr refuses a manifest with uncommitted changes" || bad "dirty manifest: rc=$rc $o"
+git -C "$T/pv/.worktrees/ticket-040" checkout -q -- .claude-plugin/plugin.json; git -C "$T/pv/.worktrees/ticket-040" checkout -q --detach
+o=$(pvcw "$T/pv"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'ticket/040 checked out' && ok "cw pr refuses a worktree not on ticket/040" || bad "detached: rc=$rc $o"
+git -C "$T/pv/.worktrees/ticket-040" checkout -q ticket/040
+pvfix "$T/pn" no; o=$(pvcw "$T/pn"); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$T/pn.git" log -1 --format=%s ticket/040)" = work ] && ok "cw pr with no plugin.json pushes with no version commit" || bad "no plugin.json: rc=$rc $o"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
 printf '#!/bin/sh\necho "node $*" >> "%s/node.log"; echo "REVIEW OUT in $(pwd)"; exit ${NODE_RC:-0}\n' "$T" > "$T/bin/node"; chmod +x "$T/bin/node"
@@ -265,6 +311,24 @@ grep -qx "node $comp adversarial-review --wait --base $want auth flow" "$T/node.
 (cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
 o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
+# cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
+mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
+cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
+o=$(cwr 001); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q '^CLAUDE REVIEW$' && [ ! -s "$T/node.log" ] && ok "cw review of a Codex-built ticket runs Claude, not Codex" || bad "codex-built review: rc=$rc $o $(cat "$T/node.log")"
+echo "$o" | grep -q 'built by codex; reviewed by claude' && ok "cw review names the builder and the reviewer" || bad "review banner: $o"
+grep -q -- '--tools Read,Grep,Glob' "$T/claude.log" && grep -q -- "--add-dir $W" "$T/claude.log" && grep -q -- '--model sonnet' "$T/claude.log" && ok "Claude review: read-only tools, worktree via --add-dir, the reviewer agent's model" || bad "claude args: $(head -1 "$T/claude.log")"
+! grep -q "^pwd $W" "$T/claude.log" && grep -q 'env CLAUDECODE=unset' "$T/claude.log" && ok "Claude review runs outside the worktree (no ticket hooks) and not as a nested session" || bad "claude cwd/env: $(grep -E '^(pwd|env)' "$T/claude.log")"
+grep -q '^diff --git' "$T/claude.log" && grep -q 'docs/tickets/001-demo.md' "$T/claude.log" && grep -q 'You never edit' "$T/claude.log" && ok "Claude review gets the diff, the ticket path and the reviewer rules" || bad "claude prompt: $(cat "$T/claude.log" | head -20)"
+: > "$T/claude.log"; cwr 001 --adversarial "auth flow" >/dev/null
+grep -q 'Adversarial focus: auth flow' "$T/claude.log" && ok "Claude review --adversarial passes the focus" || bad "claude adversarial: $(cat "$T/claude.log" | head -5)"
+CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claude's code" || bad "claude review exit code"
+: > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --same-vendor-review); rc=$?
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && echo "$o" | grep -q 'same-vendor override' && ok "--same-vendor-review on a Codex-built ticket runs Codex and says so" || bad "same-vendor: rc=$rc $o"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
+o=$(cwr 001); rc=$?
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review of a Claude-built ticket runs Codex, not Claude" || bad "claude-built review: rc=$rc $o $(cat "$T/claude.log")"
 # exclusions match the exact commands the build skill runs, quotes and rtk prefix included
 cp "$P/templates/settings.json" "$W/.claude/settings.json"
 for c in 'python3 "/p/code/0.2.0-rc1/scripts/cw" review 001' 'python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk git push -u origin ticket/001' 'rtk gh pr create --base main'; do
@@ -903,4 +967,33 @@ ex = json.load(open(sys.argv[1]))["sandbox"]["excludedCommands"]
 for r in ('python3 */scripts/cw restack *', 'python3 "*/scripts/cw" restack *', 'rtk python3 */scripts/cw restack *', 'rtk python3 "*/scripts/cw" restack *'):
     assert r in ex, r
 PY
+# 029: cw ci has one canonical form, and a version-only plugin.json diff is in scope
+expect "hook blocks a bare cw ci" 2 pm 'cw ci 001'
+expect "hook passes the canonical cw ci" 0 pm 'python3 "/x/scripts/cw" ci 001'
+expect "hook passes the canonical cw ci --log" 0 pm 'python3 "/x/scripts/cw" ci 001 --log'
+expect "hook passes the rtk canonical cw ci" 0 pm 'rtk python3 "/x/scripts/cw" ci 001'
+python3 - "$P/templates/settings.json" <<'PY' && ok "settings exclude cw ci in the plain, quoted and rtk forms and keep every deny rule" || bad "settings lack a cw ci exclusion or a deny rule"
+import json, sys
+c = json.load(open(sys.argv[1]))
+for r in ('python3 */scripts/cw ci *', 'python3 "*/scripts/cw" ci *', 'rtk python3 */scripts/cw ci *', 'rtk python3 "*/scripts/cw" ci *'):
+    assert r in c["sandbox"]["excludedCommands"], r
+for r in ("Bash(gh pr merge:*)", "Bash(git push origin main:*)", "Bash(git push * main)", "Bash(git push * main *)", "Bash(git push * HEAD:main*)",
+          "Bash(rtk gh pr merge:*)", "Bash(rtk git push origin main:*)", "Bash(rtk git push * main)", "Bash(rtk git push * main *)", "Bash(rtk git push * HEAD:main*)"):
+    assert r in c["permissions"]["deny"], r
+PY
+mkdir -p "$T/.claude-plugin"; printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$T/.claude-plugin/plugin.json"; git -C "$T" add .claude-plugin; git -C "$T" commit -qm "plugin.json"
+printf '# 041: bf\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n- check\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/041-bf.md"; git -C "$T" add docs; git -C "$T" commit -qm 041
+git -C "$T" worktree add -q -b ticket/041 .worktrees/ticket-041 main; W4="$T/.worktrees/ticket-041"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$W4/check"; git -C "$W4" commit -qam "stub check"
+sed -i 's/0.2.12/0.2.13/' "$W4/.claude-plugin/plugin.json"
+expect "stop accepts an uncommitted version-only plugin.json diff outside May edit" 0 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+git -C "$W4" commit -qam "Version 0.2.13"
+expect "stop accepts a committed version-only plugin.json diff outside May edit" 0 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+echo '{"name": "x", "version": "0.2.14"}' > "$W4/.claude-plugin/plugin.json"
+expect "stop accepts a version-only diff in a one-line manifest" 0 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+echo '{"name": "y", "version": "0.2.14"}' > "$W4/.claude-plugin/plugin.json"
+expect "stop rejects another key changed on the version line" 2 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+git -C "$W4" checkout -q -- .claude-plugin/plugin.json
+sed -i 's/"name": "x"/"name": "y"/' "$W4/.claude-plugin/plugin.json"
+expect "stop rejects a plugin.json edit that changes more than the version" 2 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
 exit $fails

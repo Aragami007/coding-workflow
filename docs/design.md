@@ -35,7 +35,7 @@ Each ticket runs in a fresh session or worktree and ends in a PR with test evide
    - **When Codex builds,** the brief is the ticket file plus a pointer to ponytail's `SKILL.md`. Codex doesn't load the plugin's skills, so it reads the file instead, and that costs Codex tokens, not Claude's.
 4. **Run the checks.** `./check fast` runs after each edit, and `./check full` must pass at the Stop hook.
 5. **Check the scope.** The scope guard already blocks Claude's edits outside "May edit"; this step checks Codex's edits against the same list. Anything outside goes back to the builder.
-6. **Review with the other vendor.** Claude built: `/codex:review --base <start>`. Codex built: the `reviewer` agent checks the diff against the ticket and `CODING_STANDARDS.md`. Both reviewers also flag domain names that conflict with GLOSSARY.md or appear in its Avoid lists. Claude then fixes correctness and naming findings only.
+6. **Review with the other vendor.** `cw review NNN` picks the reviewer from the ticket's builder: Codex for a Claude build, a headless read-only Claude with the `reviewer` agent's rules for a Codex build; it checks the diff against the ticket and `CODING_STANDARDS.md`. Both reviewers also flag domain names that conflict with GLOSSARY.md or appear in its Avoid lists. Claude then fixes correctness and naming findings only.
 7. **Commit and open the PR** using the `pr` template. The failing and passing test runs are the before and after.
 
 ### Ticket template
@@ -242,7 +242,7 @@ Install:
 /plugin install codex@openai-codex
 ```
 
-Maintenance: bump the version in `plugin.json` on each change, run `claude plugin validate . --strict` before pushing, and re-copy upstream skills only on purpose.
+Maintenance: `cw pr` sets the `plugin.json` version (one patch above `origin/main`); CI's `validate` job runs `claude plugin validate . --strict`; re-copy upstream skills only on purpose.
 
 ## Status dashboard
 

@@ -138,3 +138,9 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 
 - Symptom (found while designing the merge queue): `lint-tickets.py` accepts `Blocked by: #001, #002`, but `cwlib.blocker_of` read only the first number. With 001 merged and 002 open, `cw start` based the ticket on `main` and missed 002's code; with both open it stacked on 001 alone. `cw restack` also followed only the first blocker.
 - Fix: `blockers_of` reads every number. `base_branch` stacks on the one unmerged blocker, returns `main` when none is unmerged, and raises `NoBase` (naming them) when two or more are, so `cw start` refuses before creating a branch. `cw restack` with several blockers follows the one whose branch the PR targets, and refuses otherwise. Smoke: five new cases, each failing before the fix.
+
+## A Codex-built ticket reviewed by Codex (031, 0.2.14)
+
+- Symptom: ticket 031 (`Builder: codex`) reported "Codex built it" and then "cw review ran the review with Codex". PR #72 carried only Codex review notes.
+- Root cause: the review had two doors. `cw review` always called Codex; for a Codex build, build step 6 asked the session to spawn the `reviewer` agent instead. The session took the wrong door and nothing stopped it.
+- Fix: one door. `cw review NNN` reads the builder from the ticket state and calls the other vendor: the Codex companion for a Claude build, a headless read-only Claude (`claude -p`, the `reviewer` agent's rules and model, tools Read/Grep/Glob, the worktree through `--add-dir`) for a Codex build. The Claude review runs from a scratch folder so the ticket hooks stay out, and without `CLAUDECODE` so it is not refused as a nested session. `--same-vendor-review` (user override only) picks the builder's vendor. Build step 6 is one command for both builders. Smoke: 9 cases, 8 failing before the fix. A live Claude review was not run here (no sign-in in the cloud workspace); the CLI accepted every flag.

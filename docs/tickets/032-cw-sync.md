@@ -21,7 +21,10 @@ was; the user decides.
   has no uncommitted changes and whose session is not live. It skips each
   other ticket and prints why (one line each).
 - A stacked ticket whose blocker has merged goes through `cw restack NNN`,
-  not a merge.
+  not a merge. `cw restack` sets the version to main's plus one patch
+  (029's function) before its push, like `cw pr`: after 029 a rebased plugin
+  ticket otherwise fails the `version` check and the local pre-push hook
+  (029 review finding P1).
 - For each PR behind `main`, in its worktree, in order:
   1. `git fetch origin`; record the old tip; `git merge origin/main`.
   2. A conflict only on the `version` line of `.claude-plugin/plugin.json`:
@@ -64,7 +67,7 @@ run is a no-op.
 - .claude-plugin/plugin.json (version bump)
 
 ## Must not touch
-- `cw restack`'s behaviour: `cw sync` only calls it.
+- `cw restack`'s behaviour, except the version step above: `cw sync` only calls it.
 - `.github/workflows/`.
 - Any `deny` rule: no rule is removed or loosened. `cw sync` never pushes
   with force and never pushes a ref named `main`.
