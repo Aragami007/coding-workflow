@@ -93,8 +93,26 @@ _Avoid_: status, stage
 How `cw status` shows a ticket whose session is gone and whose state has not changed for ten minutes before reaching `pr`; not a stored phase.
 
 **Blocked phase**:
-A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move.
+A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`).
 _Avoid_: failed, error state
+
+**Merged ticket**:
+A ticket whose `ticket/NNN` PR is merged (squash merges included) or whose state file says `phase=merged`; `cw issues` opens no issue for it.
+_Avoid_: closed ticket, done ticket
+
+**Restack**:
+`cw restack NNN`: rebase a stacked ticket's branch onto `origin/main` after its blocker merges, check it, push it with `--force-with-lease` to `ticket/NNN` only, and retarget its PR to `main`.
+_Avoid_: re-stack, rebase script
+
+**Usage**:
+A ticket's token counts (input, output, cache write, cache read) summed from its transcripts and kept in its state file; shown by `cw status` and `cw watch`.
+_Avoid_: cost, spend
+
+### Retro
+
+**Retro log**:
+The file `docs/retro/YYYY-MM-DD.md` where a retro saves its findings, one file per day, each finding later marked as a ticket (`-> ticket NNN`) or `rejected: <reason>`.
+_Avoid_: retro notes, post-mortem
 
 ### Guards
 
