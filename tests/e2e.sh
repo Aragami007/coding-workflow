@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# bash tests/e2e.sh stub|real: the whole workflow on a fixture repo with a bare remote, plugin from this checkout.
+#   stub: offline and CI-safe. Stub claude, gh, node, uv and git-push logging record their arguments.
+#   real: real claude (and Codex review) and network; run by hand before each release. gh stays a stub,
+#         because the fixture remote is a local bare repo. The fixture runs with permissions bypassed.
+# Prints ok/FAIL lines; exit 1 on any FAIL.
+set -u
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE CLAUDE_CODE_DISABLE_ADVISOR_TOOL DISABLE_TELEMETRY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+stage=${1:-}
+case $stage in stub | real) ;; *) echo "usage: bash tests/e2e.sh stub|real" >&2; exit 2 ;; esac
+P=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
+fails=0
+ok()  { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fails=1; }
+eq()  { [ "$2" = "$3" ] && ok "$1" || bad "$1 (got: $2 / want: $3)"; }   # name got want
+
+export GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.com GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.com
+export GHSTUB=$T/gh CALLS=$T/calls.log CW_PLUGIN_CACHE=$T/nocache
+mkdir -p "$T/bin" "$GHSTUB"; : > "$CALLS"
+REAL_GIT=$(command -v git); REAL_CLAUDE=$(command -v claude || true)
+
+# stub gh: auth ok; pr list/create keep their state in $GHSTUB/prs
+cat > "$T/bin/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+D, a = os.environ["GHSTUB"], sys.argv[1:]
+open(os.environ["CALLS"], "a").write("gh " + " ".join(a) + "\n")
+try: prs = json.load(open(D + "/prs"))
+except OSError: prs = []
+def opt(k): return a[a.index(k) + 1] if k in a else None
+if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
+elif a[:2] == ["pr", "list"]:
+    st = opt("--state") or "open"
+    print(json.dumps([p for p in prs if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper())]))
+elif a[:2] == ["pr", "create"]:
+    n = len(prs) + 1
+    prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "reviewDecision": "",
+                "url": f"https://github.com/o/r/pull/{n}"})
+    json.dump(prs, open(D + "/prs", "w")); print(prs[-1]["url"])
+else: sys.exit(1)
+PY
+printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "%s"; fi\nexec %s "$@"\n' "$CALLS" "$REAL_GIT" > "$T/bin/git"   # logs pushes
+printf '#!/bin/sh\nexec python3 "%s/scripts/cw" "$@"\n' "$P" > "$T/bin/cw"   # bare `cw` (the shim) runs this checkout, also inside claude
+chmod +x "$T/bin/gh" "$T/bin/git" "$T/bin/cw"
+
+if [ "$stage" = stub ]; then
+  export HOME=$T/home
+  comp=$HOME/.claude/plugins/cache/openai-codex/codex/1.0.0/scripts/codex-companion.mjs
+  mkdir -p "$(dirname "$comp")"; : > "$comp"
+  printf '#!/bin/sh\necho "cwd=$PWD effort_env=${CLAUDE_CODE_EFFORT_LEVEL-unset} args=$*" >> "%s/claude.log"\n' "$T" > "$T/bin/claude"
+  printf '#!/bin/sh\necho "node cwd=$PWD args=$*" >> "%s"; echo "REVIEW OUT"\n' "$CALLS" > "$T/bin/node"
+  printf '#!/bin/sh\nexit 0\n' > "$T/bin/uv"   # no network: setup.py and cw start only run uv lock/sync
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/codex"
+  chmod +x "$T/bin/claude" "$T/bin/node" "$T/bin/uv" "$T/bin/codex"
+else
+  [ -n "$REAL_CLAUDE" ] || { echo "FAIL claude not found on PATH" >&2; exit 1; }
+  # cw start execs `claude --model .. --effort .. --advisor .. "/code:build N"`; run that call headless, plugin from this checkout
+  printf '#!/bin/sh\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format json "$@" > "%s/claude.json"\n' "$REAL_CLAUDE" "$P" "$T" > "$T/bin/claude"   # JSON to its own file, apart from cw's messages
+  chmod +x "$T/bin/claude"
+fi
+export PATH=$T/bin:$PATH
+
+R=$T/textstats; REMOTE=$T/remote.git
+cw()   { (cd "$R" && python3 "$P/scripts/cw" "$@" 2>&1); }
+st()   { python3 -c "import json,sys;print(json.load(open(sys.argv[1] + '/.git/coding-workflow/state/' + sys.argv[2] + '.json')).get(sys.argv[3], ''))" "$R" "$1" "$2"; }
+tree() { (cd "$R" && find . -path ./.git -prune -o -type f -print | sort | xargs md5sum | md5sum); }
+ticket() { # NNN title blocked-by builder effort-line
+  printf '# %s: %s\nBlocked by: %s\nBuilder: %s\n%s## Data shape\n`word_count(text: str) -> int` in src/textstats/words.py.\n## Delivers\n- `word_count` counts whitespace-separated words, with a test in tests/textstats/test_words.py.\n## May edit\n- src/textstats/words.py\n- tests/textstats/test_words.py\n## Must not touch\n- everything else\n## Check\n- `./check full` passes.\n' "$1" "$2" "$3" "$4" "$5" > "$R/docs/tickets/$1-$2.md"
+}
+
+# 1. setup on a new repo, then --refresh is a no-op
+git init -q -b main "$R"; git init -q --bare -b main "$REMOTE"; git -C "$R" remote add origin "$REMOTE"
+(cd "$R" && python3 "$P/scripts/setup.py" textstats >/dev/null) && [ -x "$R/check" ] && [ -d "$R/src/textstats" ] && grep -qx '.worktrees/' "$R/.gitignore" && ok "setup.py textstats sets up a new repo" || bad "setup.py textstats"
+before=$(tree); out=$(cd "$R" && python3 "$P/scripts/setup.py" --refresh); rc=$?
+[ $rc = 0 ] && [ -z "$out" ] && [ "$before" = "$(tree)" ] && ok "setup.py --refresh is a no-op" || bad "setup.py --refresh changed something: $out"
+
+# 2. spec and two tickets pass the ticket lint
+printf '# textstats\nCount words in a text.\n' > "$R/docs/specs/textstats.md"
+if [ "$stage" = real ]; then e1="Effort: low
+"; else e1="Effort: high
+"; fi
+ticket 001 words none claude "$e1"; ticket 002 lines '#001' codex ""
+(cd "$R" && python3 .code/lint-tickets.py docs/tickets) && ok "spec and tickets pass the ticket lint" || bad "ticket lint"
+git -C "$R" add -A; git -C "$R" commit -qm "textstats: setup, spec, tickets"; git -C "$R" push -q origin main
+
+if [ "$stage" = real ]; then
+  # the whole build, headless: cw start launches claude (wrapper above) with /code:build 001
+  cw start 001 > "$T/start.out"
+  eq "state reaches phase=pr" "$(st 001 phase)" pr
+  eq "state has check=pass" "$(st 001 check)" pass
+  W=$R/.worktrees/ticket-001
+  bad_files=$(python3 - "$P" "$R" <<'PY'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import cwlib as L
+root = sys.argv[2]; pats = L.may_edit(root, "001")
+files = subprocess.run(["git", "diff", "--name-only", "--no-renames", "main...ticket/001"], cwd=root, capture_output=True, text=True).stdout.split()
+print(" ".join(f for f in files if not L.allowed(f, pats, "001", root)) if files else "no commits")
+PY
+  )
+  [ -z "$bad_files" ] && ok "commit touches only May edit files" || bad "files outside May edit: $bad_files"
+  [ "$(grep -c '^gh pr create' "$CALLS")" = 1 ] && ok "one PR created" || bad "PR creates: $(grep -c '^gh pr create' "$CALLS")"
+  python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print('cost: $%s' % d['total_cost_usd'] if 'total_cost_usd' in d else 'cost: n/a')" "$T/claude.json" 2>/dev/null || echo "cost: n/a"
+  [ $fails = 0 ] && echo "e2e real: pass" || echo "e2e real: FAIL"
+  exit $fails
+fi
+
+# a later commit on origin, so cw start has to take a fresh base
+git clone -q "$REMOTE" "$T/other" && git -C "$T/other" commit -q --allow-empty -m "later" && git -C "$T/other" push -q origin main || bad "fixture: later commit on origin"
+M=$(git -C "$REMOTE" rev-parse main)
+[ "$M" != "$(git -C "$R" rev-parse main)" ] && ok "fixture: origin/main is ahead of local main" || bad "fixture: origin/main did not advance"
+
+# 3. cw start 001: fresh base, worktree, advisor
+CLAUDE_CODE_EFFORT_LEVEL=max cw start 001 >/dev/null
+W1=$R/.worktrees/ticket-001
+eq "start 001: ticket/001 is the fresh base" "$(git -C "$R" rev-parse ticket/001)" "$M"
+eq "start 001: local main fast-forwarded" "$(git -C "$R" rev-parse main)" "$M"
+eq "start 001: claude launched in the worktree with advisor" "$(tail -n1 "$T/claude.log")" "cwd=$W1 effort_env=unset args=--model sonnet --effort high --advisor opus /code:build 001"
+mkdir -p "$W1/src/textstats" "$W1/tests/textstats"; echo 'def word_count(text): return len(text.split())' > "$W1/src/textstats/words.py"
+git -C "$W1" add -A; git -C "$W1" commit -qm "001: word_count"; C1=$(git -C "$W1" rev-parse HEAD)
+
+# 4. cw start 002 before 001 merges: stacked, no advisor
+cw start 002 >/dev/null
+W2=$R/.worktrees/ticket-002
+eq "start 002: bases on ticket/001" "$(git -C "$R" rev-parse ticket/002)" "$C1"
+eq "start 002: no advisor" "$(tail -n1 "$T/claude.log")" "cwd=$W2 effort_env=unset args=--model sonnet --effort medium /code:build 002"
+
+# 5. cw review 001 hands the derived base to the Codex companion
+out=$(cw review 001)
+eq "review 001: companion called with the derived base" "$(grep '^node' "$CALLS")" "node cwd=$W1 args=$comp review --wait --base $M"
+echo "$out" | grep -q 'REVIEW OUT' && ok "review 001 prints the review" || bad "review output: $out"
+
+# 6. cw pr 001: auth first, push without -u, one PR; a rerun creates nothing
+mkdir -p "$R/.git/coding-workflow/state"; printf 'Summary\n' > "$R/.git/coding-workflow/state/001.pr.md"
+: > "$CALLS"; cw pr 001 >/dev/null; rc1=$?; cw pr 001 >/dev/null; rc2=$?
+eq "pr 001: both runs exit 0" "$rc1 $rc2" "0 0"
+a=$(grep -n '^gh auth status' "$CALLS" | head -n1 | cut -d: -f1); p=$(grep -n '^git push' "$CALLS" | head -n1 | cut -d: -f1)
+[ -n "$a" ] && [ -n "$p" ] && [ "$a" -lt "$p" ] && ok "pr 001: gh auth is checked before the push" || bad "auth/push order: auth line '$a', push line '$p'"
+eq "pr 001: push has no -u" "$(grep '^git push' "$CALLS" | sort -u)" "git push origin ticket/001:ticket/001"
+eq "pr 001: branch is on the remote" "$(git -C "$REMOTE" rev-parse ticket/001)" "$C1"
+eq "pr 001: one PR after two runs" "$(grep -c '^gh pr create' "$CALLS")" 1
+grep '^gh pr create' "$CALLS" | grep -q -- '--base main --head ticket/001 --title 001: words ' && ok "pr 001: base main, head ticket/001, titled from the ticket" || bad "pr create args: $(grep '^gh pr create' "$CALLS")"
+
+# 7. merge 001: cw clean removes its worktree; 002's base is the merge-base with main
+git -C "$R" merge -q --no-ff ticket/001 -m "Merge ticket/001"; sed -i 's/"OPEN"/"MERGED"/' "$GHSTUB/prs"
+out=$(cw clean)
+[ ! -d "$W1" ] && echo "$out" | grep -q 'removed ticket-001' && ! git -C "$R" rev-parse -q --verify ticket/001 >/dev/null && ok "clean removes the merged worktree and branch" || bad "clean: $out"
+[ -d "$W2" ] && echo "$out" | grep -q 'keep ticket-002' && ok "clean keeps the unmerged ticket" || bad "clean 002: $out"
+git -C "$W2" commit -q --allow-empty -m "002: work"
+eq "status base 002: merge-base with main" "$(cw status base 002)" "$C1"
+
+[ $fails = 0 ] && echo "e2e stub: pass" || echo "e2e stub: FAIL"
+exit $fails
