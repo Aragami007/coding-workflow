@@ -558,7 +558,7 @@ o=$(sc "$R" 002); rc=$?
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
 # skills must call cw pr/review/issues the sandbox-excluded way: python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" <sub>
 lint_cw() { # stdin: skill lines; prints offenders
-  grep -oE '(python3 "\$\{CLAUDE_PLUGIN_ROOT\}/scripts/cw"|(^|[^A-Za-z_-])cw["'"'"']?)[[:space:]]+(pr|review|issues)\b' | grep -v '^python3' || true
+  grep -oE '(python3 "\$\{CLAUDE_PLUGIN_ROOT\}/scripts/cw"|(^|[^A-Za-z_-])cw["'"'"']?)[[:space:]]+(pr|review|issues|restack)\b' | grep -v '^python3' || true
 }
 bad_line='2. `${CLAUDE_PLUGIN_ROOT}/scripts/cw issues`.'
 good_line='2. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" issues`.'
@@ -739,4 +739,117 @@ for bad_n in 0023 abc -1 "" ٢٧; do
   after=$(cd "$CI" && git branch --list 'ticket/*' | wc -l; ls .worktrees "$CI/.git/coding-workflow/state")
   [ $rc -ne 0 ] && [ "$before" = "$after" ] && echo "$o" | grep -q "ticket number must be 1 to 3 digits, got '$bad_n'" && ok "cw start '$bad_n' refused" || bad "start '$bad_n': rc=$rc $o"
 done
+# 026: cw restack. Fixture: ticket/001 squash-merged into main (its branch deleted), ticket/002 stacked on it and pushed.
+RSB=$T/rsbin; mkdir -p "$RSB"
+cat > "$RSB/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+D, a = os.environ["RSD"], sys.argv[1:]
+open(D + "/log", "a").write(" ".join(a) + "\n")
+def opt(k): return a[a.index(k) + 1] if k in a else None
+if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
+elif a[:2] == ["pr", "list"]:
+    if opt("--state") == "merged":
+        print("[]" if os.path.exists(D + "/nomerge") or opt("--head") != "ticket/001" else json.dumps([{"number": 5, "headRefOid": open(D + "/b_oid").read().strip(), "baseRefName": os.environ.get("RSBASE", "main")}]))
+    else: print(open(D + "/open").read() if os.path.exists(D + "/open") else "[]")
+elif a[:2] == ["pr", "edit"] and os.path.exists(D + "/open"): (lambda t: open(D + "/open", "w").write(t.replace("ticket/001", "main")))(open(D + "/open").read())
+elif a[:2] == ["pr", "edit"]: pass
+else: sys.exit(1)
+PY
+# git wrapper: logs every push; with LB set, a competing push to ticket/002 lands just before the real one
+printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "$RSD/pushes"; [ -z "${LB:-}" ] || "%s" -C "$LB" push -q origin ticket/002; fi\nexec "%s" "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$RSB/git"
+chmod +x "$RSB/gh" "$RSB/git"
+mkrs() { # dir checkrc [conflict]: sets S RSD W2; $RSD/b_oid is the merged blocker's tip
+  S=$1; RSD=$1.d; W2=$S/.worktrees/ticket-002; rm -rf "$RSD"; mkdir -p "$RSD"; mkr "$S"
+  printf '#!/bin/sh\nexit %s\n' "$2" > "$S/check"; chmod +x "$S/check"
+  git -C "$S" add -A; git -C "$S" commit -qm check; git -C "$S" push -q origin main
+  git -C "$S" switch -qc ticket/001; echo a > "$S/a"; git -C "$S" add a; git -C "$S" commit -qm a; git -C "$S" push -q origin ticket/001
+  git -C "$S" rev-parse HEAD > "$RSD/b_oid"; git -C "$S" switch -q main
+  git -C "$S" worktree add -q -b ticket/002 "$W2" ticket/001
+  if [ "${3:-}" = conflict ]; then echo a2 > "$W2/a"; git -C "$W2" commit -qam a2; else echo b > "$W2/b"; git -C "$W2" add b; git -C "$W2" commit -qm b; fi
+  git -C "$W2" push -q origin ticket/002
+  git -C "$S" merge -q --squash ticket/001; git -C "$S" commit -qm "squash 001"
+  [ "${3:-}" = conflict ] && { echo amain > "$S/a"; git -C "$S" commit -qam "main edits a"; }
+  git -C "$S" push -q origin main
+  git -C "$S" update-ref -d refs/heads/ticket/001; git --git-dir="$S.git" update-ref -d refs/heads/ticket/001   # merged and both branches deleted
+  git -C "$S" fetch -q --prune origin; }
+rs() { (cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" LB="${LB:-}" RSBASE="${RSBASE:-main}" python3 "$P/scripts/cw" restack "$@" 2>&1); }
+rst() { python3 -c "import json;print(json.load(open('$S/.git/coding-workflow/state/002.json')).get('$1',''))"; }
+mkrs "$T/rs1" 0; OLDR=$(git --git-dir="$S.git" rev-parse ticket/002); OLDH=$(git -C "$W2" rev-parse HEAD)
+mkdir -p "$S/.git/coding-workflow/state"; printf '## Summary\nx\n' > "$S/.git/coding-workflow/state/002.pr.md"
+echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"
+(cd "$S" && python3 "$P/scripts/cw" status set 002 phase=green >/dev/null)
+o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD)" = b ] && [ "$(git -C "$W2" merge-base HEAD origin/main)" = "$(git -C "$W2" rev-parse origin/main)" ] && ok "restack of a squash-merged blocker leaves only the ticket's own commit on origin/main" || bad "restack squash: rc=$rc $o"
+[ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$W2" rev-parse HEAD)" ] && [ "$(git -C "$W2" rev-parse HEAD)" != "$OLDH" ] && echo "$o" | grep -q "old tip $OLDH" && ok "restack pushes the rebased tip and prints the old and new tip" || bad "restack push/tips: $o"
+[ "$(wc -l < "$RSD/pushes")" = 1 ] && grep -qx "git push --no-follow-tags --force-with-lease=refs/heads/ticket/002:$OLDR origin ticket/002:ticket/002" "$RSD/pushes" && ! grep -q main "$RSD/pushes" && ok "the push is --force-with-lease to ticket/002 only, leased on the remote tip" || bad "restack push args: $(cat "$RSD/pushes")"
+grep -qx 'pr edit 9 --base main' "$RSD/log" && ok "restack retargets a PR that points at the blocker's branch" || bad "restack retarget: $(cat "$RSD/log")"
+[ "$(rst phase)" = green ] && ok "restack leaves the phase unchanged" || bad "restack phase: $(rst phase)"
+grep -q 'Branch rewrite: `cw restack`' "$S/.git/coding-workflow/state/002.pr.md" && ok "restack notes the branch rewrite in the PR body file" || bad "restack pr.md: $(cat "$S/.git/coding-workflow/state/002.pr.md")"
+: > "$RSD/pushes"; : > "$RSD/log"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ ! -s "$RSD/pushes" ] && ! grep -q 'pr edit' "$RSD/log" && echo "$o" | grep -q 'nothing to do' && ok "restack of an already restacked branch is a no-op, no push" || bad "restack rerun: rc=$rc $o $(cat "$RSD/pushes")"
+# the blocker merged with a merge commit
+MC=$T/rs2; mkrs "$MC" 0; git -C "$MC" reset -q --hard "$(git -C "$MC" rev-parse origin/main~1)"   # back to the pre-squash main
+git -C "$MC" merge -q --no-ff -m "Merge ticket/001" "$(cat "$MC.d/b_oid")"; git -C "$MC" push -q -f origin main; git -C "$MC" fetch -q origin
+S=$MC; RSD=$MC.d; W2=$MC/.worktrees/ticket-002; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD)" = b ] && ok "restack of a merge-commit blocker keeps only the ticket's own commit" || bad "restack merge commit: rc=$rc $o"
+# conflict: the branch stays exactly as it was, phase blocked-rebase, files named
+mkrs "$T/rs3" 0 conflict; OLDH=$(git -C "$W2" rev-parse HEAD); : > "$RSD/pushes"
+o=$(rs 002); rc=$?
+[ $rc != 0 ] && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ -z "$(git -C "$W2" status --porcelain --untracked-files=no)" ] && [ ! -d "$(git -C "$W2" rev-parse --git-path rebase-merge)" ] && ok "restack conflict aborts and leaves the branch as it was" || bad "restack conflict state: rc=$rc $o"
+[ "$(rst phase)" = blocked-rebase ] && echo "$o" | grep -qx 'a' && echo "$o" | grep -q 'PR:' && [ ! -s "$RSD/pushes" ] && ok "restack conflict sets blocked-rebase, names the files and the PR, pushes nothing" || bad "restack conflict report: phase=$(rst phase) $o"
+# failing ./check full: rebased branch kept, nothing pushed, old tip printed
+mkrs "$T/rs4" 1; OLDH=$(git -C "$W2" rev-parse HEAD); OLDR=$(git --git-dir="$S.git" rev-parse ticket/002)
+o=$(rs 002); rc=$?
+[ $rc != 0 ] && [ ! -s "$RSD/pushes" ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$OLDR" ] && echo "$o" | grep -q "reset --hard $OLDH" && ok "restack with a failing check pushes nothing and prints the old tip" || bad "restack check fail: rc=$rc $o"
+printf '#!/bin/sh\nexit 0\n' > "$W2/check"; git -C "$W2" commit -qam "fix check"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$W2" rev-parse HEAD)" ] && ok "restack rerun after the check is fixed pushes the rebased branch" || bad "restack retry after check fix: rc=$rc $o"
+# lease rejected: someone pushes between the fetch and the push
+mkrs "$T/rs5" 0; git clone -q "$S.git" "$T/lb5"; git -C "$T/lb5" switch -q ticket/002; git -C "$T/lb5" -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs
+(cd "$S" && python3 "$P/scripts/cw" status set 002 phase=green >/dev/null); echo '[{"number":9,"url":"u","baseRefName":"ticket/001"}]' > "$RSD/open"
+o=$(LB=$T/lb5 rs 002); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'rejected' && ! grep -q 'pr edit' "$RSD/log" && [ "$(rst phase)" = green ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$T/lb5" rev-parse HEAD)" ] && ok "restack with a rejected lease stops, retargets nothing, keeps their push" || bad "restack lease: rc=$rc $o"
+# someone already pushed before the fetch: stop before rebasing
+mkrs "$T/rs6" 0; git clone -q "$S.git" "$T/lb6"; git -C "$T/lb6" switch -q ticket/002; git -C "$T/lb6" -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs; git -C "$T/lb6" push -q origin ticket/002
+OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
+[ $rc != 0 ] && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack stops when the remote branch has commits the local one lacks" || bad "restack remote ahead: rc=$rc $o"
+# refusals change nothing
+mkrs "$T/rs7" 0; OLDH=$(git -C "$W2" rev-parse HEAD)
+touch "$RSD/nomerge"; o=$(rs 002); rc=$?; rm "$RSD/nomerge"
+[ $rc != 0 ] && echo "$o" | grep -q 'not merged' && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack refuses when the blocker's PR is not merged" || bad "restack unmerged: rc=$rc $o"
+sed -i 's/^Blocked by:.*/Blocked by: none/' "$W2/docs/tickets/002-beta.md"; o=$(rs 002); rc=$?; git -C "$W2" checkout -q -- docs
+[ $rc != 0 ] && echo "$o" | grep -q 'not stacked' && [ ! -s "$RSD/pushes" ] && ok "restack refuses a ticket that is not stacked" || bad "restack not stacked: rc=$rc $o"
+echo dirty >> "$W2/b"; o=$(rs 002); rc=$?; git -C "$W2" checkout -q -- b
+[ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$RSD/pushes" ] && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && ok "restack refuses a dirty worktree" || bad "restack dirty: rc=$rc $o"
+git -C "$W2" switch -q --detach; o=$(rs 002); rc=$?; git -C "$W2" switch -q ticket/002
+[ $rc != 0 ] && echo "$o" | grep -q 'ticket/002 checked out' && [ ! -s "$RSD/pushes" ] && ok "restack refuses a worktree not on ticket/NNN" || bad "restack wrong branch: rc=$rc $o"
+# a blocker merged into another ticket branch is not merged into main
+mkrs "$T/rs8" 0; OLDH=$(git -C "$W2" rev-parse HEAD); o=$(RSBASE=ticket/000 rs 002); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'not merged into main' && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack refuses a blocker merged into a branch other than main" || bad "restack base not main: rc=$rc $o"
+# untracked work, and merge commits above the blocker, are refused
+echo new > "$W2/new.txt"; o=$(rs 002); rc=$?; rm "$W2/new.txt"
+[ $rc != 0 ] && echo "$o" | grep -q 'untracked' && [ ! -s "$RSD/pushes" ] && ok "restack refuses an untracked file in the worktree" || bad "restack untracked: rc=$rc $o"
+git -C "$W2" switch -q -c side; echo s > "$W2/s"; git -C "$W2" add s; git -C "$W2" commit -qm side; git -C "$W2" switch -q ticket/002; git -C "$W2" merge -q --no-ff -m "merge side" side
+OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'merge commits' && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack refuses a ticket history with merge commits" || bad "restack merges: rc=$rc $o"
+# the blocker advanced after 002 started: its own commits are still the only ones replayed
+mkrs "$T/rs9" 0; git -C "$S" worktree add -q "$T/rs9b" -b adv "$(cat "$RSD/b_oid")"; echo late > "$T/rs9b/late"; git -C "$T/rs9b" add late; git -C "$T/rs9b" commit -qm late
+git -C "$T/rs9b" rev-parse HEAD > "$RSD/b_oid"; git -C "$S" fetch -q "$T/rs9b" adv   # the merged PR's head is a commit 002 never had
+o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD)" = b ] && ok "restack with a blocker that advanced after the ticket started replays only the ticket's commits" || bad "restack advanced blocker: rc=$rc $o"
+# hook and settings: the restack push passes, main pushes and merges stay denied, the call has one canonical form
+expect "hook allows git push --force-with-lease origin ticket/001" 0 pm 'git push --force-with-lease origin ticket/001'
+expect "hook allows the leased refspec push" 0 pm 'git push --force-with-lease=refs/heads/ticket/001:abc123 origin ticket/001:ticket/001'
+expect "hook denies a force push naming main" 2 pm 'git push --force-with-lease origin ticket/001:main'
+expect "hook still denies git push origin main" 2 pm 'git push origin main'
+expect "hook still denies gh pr merge" 2 pm 'gh pr merge 1'
+expect "hook blocks a bare cw restack" 2 pm 'cw restack 001'
+expect "hook passes the canonical cw restack" 0 pm 'python3 "/x/scripts/cw" restack 001'
+expect "hook passes the rtk canonical cw restack" 0 pm 'rtk python3 "/x/scripts/cw" restack 001'
+python3 - "$P/templates/settings.json" <<'PY' && ok "settings exclude cw restack in the plain, quoted and rtk forms" || bad "settings lack a restack exclusion"
+import json, sys
+ex = json.load(open(sys.argv[1]))["sandbox"]["excludedCommands"]
+for r in ('python3 */scripts/cw restack *', 'python3 "*/scripts/cw" restack *', 'rtk python3 */scripts/cw restack *', 'rtk python3 "*/scripts/cw" restack *'):
+    assert r in ex, r
+PY
 exit $fails
