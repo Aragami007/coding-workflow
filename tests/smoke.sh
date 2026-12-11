@@ -117,6 +117,30 @@ expect "pre-push passes when smoke.sh and claude would fail" 0 pp
 [ ! -e "$T/vr/tests/ran" ] && [ ! -e "$T/vb/called" ] && ok "pre-push runs no smoke and no claude" || bad "pre-push ran smoke or claude"
 printf 'exit 1\n' > "$T/vr/scripts/check-version.sh"
 expect "pre-push fails when check-version fails" 1 pp
+# 031: blocker CI check, with gh returning merged PRs only for ticket/002
+mkdir -p "$T/bc/bin" "$T/bc/docs/tickets"
+cat > "$T/bc/bin/gh" <<'SH'
+#!/bin/sh
+case "$*" in
+  'pr list --head ticket/001 --base main --state merged --json number') echo '[]' ;;
+  'pr list --head ticket/002 --base main --state merged --json number') echo '[{"number":42}]' ;;
+  *) echo "unexpected gh args: $*" >&2; exit 2 ;;
+esac
+SH
+chmod +x "$T/bc/bin/gh"
+bc() { (cd "$T/bc" && PATH="$T/bc/bin:$PATH" bash "$P/scripts/check-blockers.sh" "$1"); }
+for blockers in '#001' '#002' none '#002, #001'; do
+  printf 'Blocked by: %s\n' "$blockers" > "$T/bc/docs/tickets/031-blockers.md"
+  case "$blockers" in
+    '#002') expect "blockers passes with a merged blocker" 0 bc ticket/031 ;;
+    none) expect "blockers passes with no blockers" 0 bc ticket/031 ;;
+    *)
+      o=$(bc ticket/031 2>&1); rc=$?
+      [ "$rc" = 1 ] && [ "$o" = 'blocker #001 not merged into main' ] && ok "blockers fails for $blockers" || bad "blockers for $blockers (rc=$rc): $o"
+      ;;
+  esac
+done
+expect "blockers passes for a non-ticket head" 0 bc feature/031
 # 029: check-version.sh needs a version higher than the base's, in cwlib.ver_key order
 cvt() { # name want-rc old new [changed path, default scripts/a.sh]
   rm -rf "$T/cv"; mkdir -p "$T/cv/.claude-plugin" "$T/cv/scripts" "$T/cv/docs"; git init -q -b main "$T/cv"

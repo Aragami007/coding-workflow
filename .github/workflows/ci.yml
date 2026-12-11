@@ -8,3 +8,16 @@ jobs:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - run: bash scripts/check-version.sh origin/${{ github.base_ref }}
+  blockers:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: bash scripts/check-blockers.sh "$HEAD_REF"
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
