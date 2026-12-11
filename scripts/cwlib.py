@@ -18,6 +18,25 @@ def ver_key(v):
             tuple((1, int(x)) if x.isdigit() else (0, x) for x in re.findall(r"\d+|[A-Za-z]+", pre)))
 
 
+def version_above(cwd, base="origin/main"):
+    """One patch above the plugin.json version on `base` (0.2.12 -> 0.2.13), or None when base has none.
+    Rule: bump the core's patch and drop any pre-release, so 0.3.0-rc2 -> 0.3.1, which ver_key puts above it."""
+    rc, out = sh(["git", "show", f"{base}:.claude-plugin/plugin.json"], cwd)
+    if rc:
+        return None
+    a, b, c = (int(x) for x in json.loads(out)["version"].split("+")[0].partition("-")[0].split("."))
+    return f"{a}.{b}.{c + 1}"
+
+
+def version_only(old, new):
+    """True when two plugin.json texts differ only in the top-level version."""
+    try:
+        o, n = json.loads(old), json.loads(new)
+    except ValueError:
+        return False
+    return o != n and {**o, "version": 0} == {**n, "version": 0}
+
+
 def newest_installed():
     """(version, path) of the newest installed plugin version, or None. CW_PLUGIN_CACHE overrides the cache for tests."""
     cache = Path(os.environ.get("CW_PLUGIN_CACHE") or Path.home() / ".claude/plugins/cache/coding-workflow/code")

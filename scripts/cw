@@ -180,6 +180,22 @@ def pr(n):
         sys.exit(f"cw: write the PR body to {body} first")
     branch = f"ticket/{n}"
     L.need_gh(root)
+    wt, pj = Path(root) / ".worktrees" / f"ticket-{n}", ".claude-plugin/plugin.json"
+    if (wt / pj).is_file():  # the build never picks the version: one patch above main's, committed alone
+        if L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
+            sys.exit(f"cw: {wt} must have {branch} checked out")
+        if L.sh(["git", "status", "--porcelain", "--", pj], wt)[1]:
+            sys.exit(f"cw: {pj} has uncommitted changes; commit or discard them, then rerun")
+        if subprocess.run(["git", "fetch", "-q", "origin", "main"], cwd=wt).returncode:
+            sys.exit("cw: git fetch origin main failed; the version is set from origin/main")
+        v, txt = L.version_above(wt), (wt / pj).read_text()
+        new = re.sub(r'("version"\s*:\s*")[^"]*"', rf'\g<1>{v}"', txt, count=1)
+        if v and new != txt:
+            (wt / pj).write_text(new)
+            r = subprocess.run(["git", "commit", "-q", "-m", f"Version {v}", "--", pj], cwd=wt, capture_output=True, text=True)
+            if r.returncode or json.loads(new)["version"] != v:
+                (wt / pj).write_text(txt)  # a retry must see the old version
+                sys.exit(f"cw: version commit failed: {(r.stderr or r.stdout).strip() or 'no top-level version field'}")
     if L.push(root, branch):
         sys.exit(1)
     old = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url", "--limit", "1"], root, [])
