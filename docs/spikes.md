@@ -80,3 +80,8 @@ Sample line (other keys trimmed):
 - Cause: the call ran inside the sandbox. The sandbox write-protects `.git/config` and `.git/hooks` in every worktree (sandboxing docs), and it keeps gh's token file `~/.config/gh/hosts.yml` readable but not the system keyring. gh stored its token in the keyring, so inside the sandbox it had none. The same 401 made `pr_of` fail, so `cw status base` treated a merged blocker as unmerged.
 - Fix: gh's token lives in a file (`gh auth login --insecure-storage`, once per machine), so gh works inside the sandbox and `cw pr` no longer depends on `excludedCommands` matching. `cw pr`, `cw pr --docs` and `cw issues` check `gh auth status` first and print that command when it fails, before pushing anything. Pushes use `git push origin <branch>:<branch>` (no `-u`, no `.git/config` write). `base_branch` reads "blocker merged" from git (blocker tip is in `origin/main` or `main`), so it is right without gh; gh only covers squash merges. `cw doctor` fails when the token is keyring-only.
 - `cw review` still needs the exclusion: the Codex companion writes under `~/.claude/plugins/data`, which the sandbox cannot open.
+
+## Sandbox mount-point files trip the scope backstop (ticket 005 run)
+
+- Long sandboxed commands left empty files in the worktree for paths the sandbox protects: `.claude/agents`, `.claude/commands`, `.claude/hooks`, `.claude/launch.json`, `.claude/loop.md`, `.mcp.json`. The Stop hook listed them as changes outside May edit.
+- Fix (0.2.0-rc8): the backstop ignores an untracked file when it is empty and its path has a dot component. A non-empty file there, or an empty file outside dot folders, still blocks.

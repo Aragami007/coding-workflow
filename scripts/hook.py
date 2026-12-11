@@ -132,8 +132,11 @@ def scope_violations(root, n):
     start = L.review_base(root, n)
     tracked = L.sh(["git", "diff", "--name-only", start], root)[1].splitlines()
     new = L.sh(["git", "ls-files", "--others", "--exclude-standard"], root)[1].splitlines()
-    # shortcut: sandbox leaves empty dotfiles (.zshrc, .mcp.json) in the worktree; ignore empty untracked dotfiles
-    new = [f for f in new if not (Path(f).name.startswith(".") and (root / f).is_file() and (root / f).stat().st_size == 0)]
+    # The sandbox leaves empty mount-point files for the paths it protects (.zshrc, .mcp.json,
+    # .claude/agents, .claude/launch.json ...). Ignore an untracked file when it is empty and its
+    # path has a dot component; real work outside May edit is never an empty file in a dot folder.
+    new = [f for f in new if not (any(part.startswith(".") for part in Path(f).parts)
+                                  and (root / f).is_file() and (root / f).stat().st_size == 0)]
     return sorted({f for f in tracked + new if not L.allowed(f, pats, n, root)})
 
 
