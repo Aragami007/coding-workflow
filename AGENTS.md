@@ -1,6 +1,6 @@
 # coding-workflow plugin
 Design: docs/design.md. Terms: GLOSSARY.md. Open questions and live-run findings: docs/spikes.md.
 Tests: `bash tests/smoke.sh` (no FAIL lines). Hooks: `git config core.hooksPath .githooks`.
-Release: `cw pr` sets the `.claude-plugin/plugin.json` version (one patch above `origin/main`); the `version` check needs it higher than main's when skills/, hooks/, scripts/ or .claude-plugin/ change. `bash scripts/validate.sh`.
+Release: `cw pr` sets the `.claude-plugin/plugin.json` version (one patch above `origin/main`); the `version` check needs it higher than main's when skills/, hooks/, scripts/ or .claude-plugin/ change. `scripts/validate.sh` runs in CI (the `validate` job); it needs the claude CLI and network, so ticket sessions do not run it.
 Vendored skills: VENDORED.md lists patches; run scripts/lint-references.py after re-copying.
 Build plugin tickets with `cw start NNN`; never edit on main.

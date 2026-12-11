@@ -242,7 +242,7 @@ Install:
 /plugin install codex@openai-codex
 ```
 
-Maintenance: bump the version in `plugin.json` on each change, run `claude plugin validate . --strict` before pushing, and re-copy upstream skills only on purpose.
+Maintenance: `cw pr` sets the `plugin.json` version (one patch above `origin/main`); CI's `validate` job runs `claude plugin validate . --strict`; re-copy upstream skills only on purpose.
 
 ## Status dashboard
 
