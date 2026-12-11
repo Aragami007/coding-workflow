@@ -9,7 +9,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE CLAUDE_CODE_DISABLE_ADVISOR_TOOL DISA
 stage=${1:-}
 case $stage in stub | real) ;; *) echo "usage: bash tests/e2e.sh stub|real" >&2; exit 2 ;; esac
 P=$(cd "$(dirname "$0")/.." && pwd)
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
 fails=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=1; }
@@ -41,7 +41,8 @@ elif a[:2] == ["pr", "create"]:
 else: sys.exit(1)
 PY
 printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "%s"; fi\nexec %s "$@"\n' "$CALLS" "$REAL_GIT" > "$T/bin/git"   # logs pushes
-chmod +x "$T/bin/gh" "$T/bin/git"
+printf '#!/bin/sh\nexec python3 "%s/scripts/cw" "$@"\n' "$P" > "$T/bin/cw"   # bare `cw` (the shim) runs this checkout, also inside claude
+chmod +x "$T/bin/gh" "$T/bin/git" "$T/bin/cw"
 
 if [ "$stage" = stub ]; then
   export HOME=$T/home
@@ -55,7 +56,7 @@ if [ "$stage" = stub ]; then
 else
   [ -n "$REAL_CLAUDE" ] || { echo "FAIL claude not found on PATH" >&2; exit 1; }
   # cw start execs `claude --model .. --effort .. --advisor .. "/code:build N"`; run that call headless, plugin from this checkout
-  printf '#!/bin/sh\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format json "$@"\n' "$REAL_CLAUDE" "$P" > "$T/bin/claude"
+  printf '#!/bin/sh\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format json "$@" > "%s/claude.json"\n' "$REAL_CLAUDE" "$P" "$T" > "$T/bin/claude"   # JSON to its own file, apart from cw's messages
   chmod +x "$T/bin/claude"
 fi
 export PATH=$T/bin:$PATH
@@ -71,8 +72,8 @@ ticket() { # NNN title blocked-by builder effort-line
 # 1. setup on a new repo, then --refresh is a no-op
 git init -q -b main "$R"; git init -q --bare -b main "$REMOTE"; git -C "$R" remote add origin "$REMOTE"
 (cd "$R" && python3 "$P/scripts/setup.py" textstats >/dev/null) && [ -x "$R/check" ] && [ -d "$R/src/textstats" ] && grep -qx '.worktrees/' "$R/.gitignore" && ok "setup.py textstats sets up a new repo" || bad "setup.py textstats"
-before=$(tree); out=$(cd "$R" && python3 "$P/scripts/setup.py" --refresh)
-[ -z "$out" ] && [ "$before" = "$(tree)" ] && ok "setup.py --refresh is a no-op" || bad "setup.py --refresh changed something: $out"
+before=$(tree); out=$(cd "$R" && python3 "$P/scripts/setup.py" --refresh); rc=$?
+[ $rc = 0 ] && [ -z "$out" ] && [ "$before" = "$(tree)" ] && ok "setup.py --refresh is a no-op" || bad "setup.py --refresh changed something: $out"
 
 # 2. spec and two tickets pass the ticket lint
 printf '# textstats\nCount words in a text.\n' > "$R/docs/specs/textstats.md"
@@ -85,7 +86,7 @@ git -C "$R" add -A; git -C "$R" commit -qm "textstats: setup, spec, tickets"; gi
 
 if [ "$stage" = real ]; then
   # the whole build, headless: cw start launches claude (wrapper above) with /code:build 001
-  cw start 001 > "$T/claude.json"
+  cw start 001 > "$T/start.out"
   eq "state reaches phase=pr" "$(st 001 phase)" pr
   eq "state has check=pass" "$(st 001 check)" pass
   W=$R/.worktrees/ticket-001
@@ -93,7 +94,7 @@ if [ "$stage" = real ]; then
 import subprocess, sys
 sys.path.insert(0, sys.argv[1] + "/scripts"); import cwlib as L
 root = sys.argv[2]; pats = L.may_edit(root, "001")
-files = subprocess.run(["git", "diff", "--name-only", "main...ticket/001"], cwd=root, capture_output=True, text=True).stdout.split()
+files = subprocess.run(["git", "diff", "--name-only", "--no-renames", "main...ticket/001"], cwd=root, capture_output=True, text=True).stdout.split()
 print(" ".join(f for f in files if not L.allowed(f, pats, "001", root)) if files else "no commits")
 PY
   )
@@ -105,8 +106,9 @@ PY
 fi
 
 # a later commit on origin, so cw start has to take a fresh base
-git clone -q "$REMOTE" "$T/other"; git -C "$T/other" commit -q --allow-empty -m "later"; git -C "$T/other" push -q origin main
+git clone -q "$REMOTE" "$T/other" && git -C "$T/other" commit -q --allow-empty -m "later" && git -C "$T/other" push -q origin main || bad "fixture: later commit on origin"
 M=$(git -C "$REMOTE" rev-parse main)
+[ "$M" != "$(git -C "$R" rev-parse main)" ] && ok "fixture: origin/main is ahead of local main" || bad "fixture: origin/main did not advance"
 
 # 3. cw start 001: fresh base, worktree, advisor
 CLAUDE_CODE_EFFORT_LEVEL=max cw start 001 >/dev/null
@@ -130,7 +132,8 @@ echo "$out" | grep -q 'REVIEW OUT' && ok "review 001 prints the review" || bad "
 
 # 6. cw pr 001: auth first, push without -u, one PR; a rerun creates nothing
 mkdir -p "$R/.git/coding-workflow/state"; printf 'Summary\n' > "$R/.git/coding-workflow/state/001.pr.md"
-: > "$CALLS"; cw pr 001 >/dev/null; cw pr 001 >/dev/null
+: > "$CALLS"; cw pr 001 >/dev/null; rc1=$?; cw pr 001 >/dev/null; rc2=$?
+eq "pr 001: both runs exit 0" "$rc1 $rc2" "0 0"
 a=$(grep -n '^gh auth status' "$CALLS" | head -n1 | cut -d: -f1); p=$(grep -n '^git push' "$CALLS" | head -n1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$p" ] && [ "$a" -lt "$p" ] && ok "pr 001: gh auth is checked before the push" || bad "auth/push order: auth line '$a', push line '$p'"
 eq "pr 001: push has no -u" "$(grep '^git push' "$CALLS" | sort -u)" "git push origin ticket/001:ticket/001"
