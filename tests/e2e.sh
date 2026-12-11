@@ -10,7 +10,7 @@ stage=${1:-}
 case $stage in stub | real) ;; *) echo "usage: bash tests/e2e.sh stub|real" >&2; exit 2 ;; esac
 P=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
-trap 'trap - EXIT; echo; echo "interrupted; fixture kept: $T"; exit 130' INT
+trap 'trap - EXIT; echo; echo "interrupted; fixture kept: $T"; exit 130' INT TERM
 fails=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=1; }
@@ -57,12 +57,17 @@ if [ "$stage" = stub ]; then
 else
   [ -n "$REAL_CLAUDE" ] || { echo "FAIL claude not found on PATH" >&2; exit 1; }
   echo "fixture: $T   (watch: tail -f $T/claude.json)"
-  # progress: tail -f $T/claude.json (one JSON event per line)
-  # cw start execs `claude --model .. --effort .. --advisor .. "/code:build N"`; run that call headless, plugin from this checkout
-  printf '#!/bin/sh\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format stream-json --verbose "$@" > "%s/claude.json" 2> "%s/claude.err"\n' "$REAL_CLAUDE" "$P" "$T" "$T" > "$T/bin/claude"   # JSON to its own file, apart from cw's messages
-  chmod +x "$T/bin/claude"
 fi
 export PATH=$T/bin:$PATH
+if [ "$stage" = real ]; then
+  # cw start execs `claude --model .. --effort .. --advisor .. "/code:build N"`; run that call headless, plugin from this checkout.
+  # The wrapper sits in its own dir, on PATH only for cw start, and drops that dir before exec: REAL_CLAUDE may be a
+  # dispatcher that looks `claude` up on PATH again (omarchy agent-accounts), which would find this wrapper and loop.
+  mkdir -p "$T/cbin"
+  printf '#!/bin/sh\n[ -z "$CW_E2E_WRAPPED" ] || { echo "e2e: claude wrapper re-entered" >&2; exit 97; }\nexport CW_E2E_WRAPPED=1 PATH="%s"\nexec "%s" -p --plugin-dir "%s" --permission-mode bypassPermissions --output-format stream-json --verbose "$@" > "%s/claude.json" 2> "%s/claude.err"\n' \
+    "$PATH" "$REAL_CLAUDE" "$P" "$T" "$T" > "$T/cbin/claude"   # events to their own file, apart from cw's messages
+  chmod +x "$T/cbin/claude"
+fi
 
 R=$T/textstats; REMOTE=$T/remote.git
 cw()   { (cd "$R" && python3 "$P/scripts/cw" "$@" 2>&1); }
@@ -89,7 +94,7 @@ git -C "$R" add -A; git -C "$R" commit -qm "textstats: setup, spec, tickets"; gi
 
 if [ "$stage" = real ]; then
   # the whole build, headless: cw start launches claude (wrapper above) with /code:build 001
-  cw start 001 > "$T/start.out"
+  (export PATH="$T/cbin:$PATH"; cw start 001) > "$T/start.out"
   eq "state reaches phase=pr" "$(st 001 phase)" pr
   eq "state has check=pass" "$(st 001 check)" pass
   W=$R/.worktrees/ticket-001
@@ -103,7 +108,15 @@ PY
   )
   [ -z "$bad_files" ] && ok "commit touches only May edit files" || bad "files outside May edit: $bad_files"
   [ "$(grep -c '^gh pr create' "$CALLS")" = 1 ] && ok "one PR created" || bad "PR creates: $(grep -c '^gh pr create' "$CALLS")"
-  python3 -c "import json,sys;d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]);print('cost: $%s' % d['total_cost_usd'] if 'total_cost_usd' in d else 'cost: n/a')" "$T/claude.json" 2>/dev/null || echo "cost: n/a"
+  # claude.json is stream-json: one event per line, the last one of type "result" has the outcome
+  result() { python3 -c "import json,sys
+r={}
+for l in open(sys.argv[1]):
+    try: e=json.loads(l)
+    except ValueError: continue
+    if e.get('type')=='result': r=e
+$1" "$T/claude.json" 2>/dev/null; }
+  result "print('cost: \$%s' % r['total_cost_usd'] if 'total_cost_usd' in r else 'cost: n/a')" || echo "cost: n/a"
   if [ $fails = 0 ]; then echo "e2e real: pass"; exit 0; fi
   # keep the fixture for debugging and say why claude stopped
   trap - EXIT
@@ -111,7 +124,7 @@ PY
   echo "--- cw start output"; tail -n 20 "$T/start.out" 2>/dev/null
   echo "--- claude stderr"; tail -n 20 "$T/claude.err" 2>/dev/null
   echo "--- claude result"
-  python3 -c "import json,sys;d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]);[print(k+':',str(d.get(k))[:600]) for k in ('type','subtype','is_error','num_turns','duration_ms','result')]" "$T/claude.json" 2>/dev/null || tail -c 1500 "$T/claude.json" 2>/dev/null || echo "(no claude.json)"
+  result "[print(k+':',str(r.get(k))[:600]) for k in ('subtype','is_error','num_turns','duration_ms','result')] if r else sys.exit(1)" || tail -c 1500 "$T/claude.json" 2>/dev/null || echo "(no claude.json)"
   exit $fails
 fi
 
