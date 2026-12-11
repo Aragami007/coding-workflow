@@ -53,7 +53,11 @@
       "rtk python3 */scripts/cw issues*",
       "rtk python3 \"*/scripts/cw\" pr *",
       "rtk python3 \"*/scripts/cw\" review *",
-      "rtk python3 \"*/scripts/cw\" issues*"
+      "rtk python3 \"*/scripts/cw\" issues*",
+      "python3 */scripts/cw restack *",
+      "python3 \"*/scripts/cw\" restack *",
+      "rtk python3 */scripts/cw restack *",
+      "rtk python3 \"*/scripts/cw\" restack *"
     ]
   }
 }
