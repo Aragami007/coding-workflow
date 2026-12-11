@@ -327,7 +327,8 @@ def review_base(root, n):
 
 PLUGIN_JSON = ".claude-plugin/plugin.json"
 CONTEXT = 3  # lines of context in a fingerprint: where a hunk sits is told by its neighbours
-DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff"]  # the same hunks on any machine
+DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff", "--no-textconv"]  # the same hunks on any machine
+GIT_PINS = ["-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false"]  # a user's layout settings
 STRING = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
 ENTRY = re.compile(rb'\s*:\s*')
 
@@ -398,7 +399,7 @@ def _manifest_diff(cwd, base, tip):
     with tempfile.TemporaryDirectory(prefix="cw-fp-") as tmp:
         (Path(tmp) / "a").write_bytes(old)
         (Path(tmp) / "b").write_bytes(new)
-        r = subprocess.run(["git", "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True)
+        r = subprocess.run(["git", *GIT_PINS, "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True)
     if r.returncode not in (0, 1):
         raise RuntimeError(f"git diff --no-index failed: {r.stderr.decode(errors='replace').strip()}")
     lines = r.stdout.splitlines(keepends=True)
@@ -409,9 +410,9 @@ def fingerprint(cwd, base, tip="HEAD"):
     """The fingerprint of a ticket's own change: a hash of the diff from `base` to `tip` (a commit; every read is of that
     commit, never of the checkout), with three lines of context and no hunk numbers or blob ids, so a merge of main away
     from the change keeps it and a whitespace edit or a hunk moved to other lines does not. plugin.json is compared without its release
-    version. '' when there is no diff. Plumbing (diff-tree), so no user diff config; the diff stays bytes.
+    version. '' when there is no diff. Plumbing (diff-tree) with the diff settings pinned, so no user diff config counts; the diff stays bytes.
     Spec compliance: the verdict is tied to this value."""
-    r = subprocess.run(["git", "diff-tree", "-p", f"-U{CONTEXT}", "--full-index", "--no-renames", *DIFF_FLAGS, base, tip],
+    r = subprocess.run(["git", *GIT_PINS, "diff-tree", "-p", f"-U{CONTEXT}", "--full-index", "--no-renames", *DIFF_FLAGS, base, tip],
                        cwd=cwd, capture_output=True)
     if r.returncode or not r.stdout:
         return ""

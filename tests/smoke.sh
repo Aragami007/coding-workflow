@@ -240,6 +240,13 @@ scfix; sg checkout -q main; printf '}\nz\nz\n}\nx\nz\ny\nw\n' > "$T/sc/.claude-p
 sg checkout -q ticket/050; sg merge -q --no-edit main; B=$(git -C "$T/sc" merge-base main HEAD); printf 'w\nz\ny\nz\n}\n}\nx\nz\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam m2
 F1=$(fpl "$B"); F2=$(cd "$T/sc" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.algorithm GIT_CONFIG_VALUE_0=patience python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.fingerprint('.', sys.argv[1]))" "$B")
 [ -n "$F1" ] && [ "$F1" = "$F2" ] && ok "fingerprint: a manifest edit hashes the same under another diff.algorithm" || bad "diff config: $F1 $F2"
+# a user's diff layout settings (blank-line suppression, prefixes, relative paths) do not change the fingerprint: the tree diff and the manifest diff pin them
+scfix; sg checkout -q main; printf '{\n  "name": "x",\n\n  "keywords": ["a"],\n  "version": "0.2.12",\n\n  "author": "t"\n}\n' > "$T/sc/.claude-plugin/plugin.json"; printf 'one\n\nthree\nfour\n\nsix\n' > "$T/sc/src/d.txt"; sg add -A; sg commit -qm "base with blank lines"
+sg checkout -q ticket/050; sg merge -q --no-edit main; B=$(git -C "$T/sc" merge-base main HEAD)
+sed -i 's/\["a"\]/["a", "b"]/' "$T/sc/.claude-plugin/plugin.json"; printf 'one\n\nthree\nFOUR\n\nsix\n' > "$T/sc/src/d.txt"; sg commit -qam "edit next to blank lines"
+printf '[diff]\n\tsuppressBlankEmpty = true\n\tnoprefix = true\n\tmnemonicPrefix = true\n\trelative = true\n' > "$T/difflayout.cfg"
+F1=$(fpl "$B"); F2=$(GIT_CONFIG_GLOBAL="$T/difflayout.cfg" fpl "$B"); F3=$(GIT_CONFIG_GLOBAL="$T/difflayout.cfg" FPDIR="$T/sc/src" fpl "$B")
+[ -n "$F1" ] && [ "$F1" = "$F2" ] && [ "$F1" = "$F3" ] && ok "fingerprint: diff layout settings in the user's git config (also from a subfolder) do not change it" || bad "diff layout config: $F1 $F2 $F3"
 # a mode change of plugin.json is part of the fingerprint
 scfix; FP=$(scfp); chmod +x "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "mode"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a mode change of plugin.json is a change" || bad "manifest mode: $o"
@@ -388,7 +395,9 @@ git -C "$T/pv/.worktrees/ticket-040" checkout -q ticket/040
 pvfix "$T/pn" no; o=$(pvcw "$T/pn"); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$T/pn.git" log -1 --format=%s ticket/040)" = work ] && ok "cw pr with no plugin.json pushes with no version commit" || bad "no plugin.json: rc=$rc $o"
 # 030: cw pr writes the Spec compliance line from the state file, replaces an older one and refuses a stale fingerprint
-pvstate() { (cd "$1" && python3 "$P/scripts/cw" status set 040 "${@:2}" >/dev/null); }
+# test-only: seed the state file through cwlib; cw status set refuses the reviewer-owned spec_* keys
+seed() { (cd "$1" && python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;L.update('.', sys.argv[1], **dict(a.split('=', 1) for a in sys.argv[2:]))" "${@:2}"); }
+pvstate() { seed "$1" 040 "${@:2}"; }
 pvfp() { FPDIR="$1/.worktrees/ticket-040" fpl "$(git -C "$1/.worktrees/ticket-040" merge-base main HEAD)"; }
 pvfix "$T/ps" yes; rm -f "$T/gh.created"; PB="$T/ps/.git/coding-workflow/state/040.pr.md"; FP=$(pvfp "$T/ps")
 pvcw "$T/ps" >/dev/null; [ "$(grep -c '^Spec compliance' "$PB")" = 0 ] && ok "cw pr with no recorded verdict leaves the body alone" || bad "line without verdict: $(cat "$PB")"
@@ -461,22 +470,22 @@ SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; r
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "the same diff failing again is not a second fix attempt" || bad "same fp twice: $(r1 phase)"
 wcommit 1; SPEC_OUT='- spec: fail: still no test' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "fix attempt 1 fails: still fixing" || bad "fix 1: $(r1 phase)"
 wcommit 2; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && ok "2 failed fix attempts: phase=blocked-review, and cw review says so" || bad "fix 2: $(r1 phase) $o"
-HC=$(git -C "$W" rev-parse HEAD); BR=$(git -C "$W" branch --show-current); (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_verdict=none spec_failed= >/dev/null); o=$(NODE_COMMIT=$W cwx review 001); rc=$?; git -C "$W" checkout -q -B "$BR" "$HC"
+HC=$(git -C "$W" rev-parse HEAD); BR=$(git -C "$W" branch --show-current); seed "$T" 001 phase=review spec_verdict=none spec_failed=; o=$(NODE_COMMIT=$W cwx review 001); rc=$?; git -C "$W" checkout -q -B "$BR" "$HC"
 [ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Codex spec pass runs records nothing" || bad "codex branch moved: rc=$rc $(r1 spec_verdict) $o"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
+seed "$T" 001 phase=review spec_failed=
 SPEC_OUT= cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ -n "$(r1 spec_reasons)" ] && [ "$(r1 phase)" = fixing ] && ok "no final spec line counts as a fail with a reason" || bad "no spec line: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT='- `spec: pass`' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line in backticks parses" || bad "backtick pass: $(r1 spec_verdict)"
+seed "$T" 001 phase=review spec_failed=; SPEC_OUT='- `spec: pass`' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line in backticks parses" || bad "backtick pass: $(r1 spec_verdict)"
 SPEC_OUT=$'- spec: fail: gaps\n- spec: pass' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && ok "the last entry of Next steps is the verdict" || bad "last entry: $(r1 spec_verdict)"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); NODE_RAW=1 cwx review 001 >/dev/null
+seed "$T" 001 phase=review spec_failed=; NODE_RAW=1 cwx review 001 >/dev/null
 [ "$(r1 spec_verdict)" = fail ] && ok "a pass line in Codex's raw fallback (no structured Verdict header) is not a verdict" || bad "pass quoted in raw output: $(r1 spec_verdict)"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); export SPEC_OUT='- spec: fail: x'; HA=$(git -C "$W" rev-parse HEAD); cwx review 001 >/dev/null
+seed "$T" 001 phase=review spec_failed=; export SPEC_OUT='- spec: fail: x'; HA=$(git -C "$W" rev-parse HEAD); cwx review 001 >/dev/null
 wcommit 7; cwx review 001 >/dev/null; git -C "$W" reset -q --hard "$HA"; cwx review 001 >/dev/null; unset SPEC_OUT
 [ "$(r1 phase)" = blocked-review ] && ok "going back to an older failing diff still counts as a fix attempt" || bad "revisited diff: $(r1 phase)"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT=$'- spec: pass\n- spec: maybe' cwx review 001 >/dev/null
+seed "$T" 001 phase=review spec_failed=
+seed "$T" 001 phase=review spec_failed=; SPEC_OUT=$'- spec: pass\n- spec: maybe' cwx review 001 >/dev/null
 [ "$(r1 spec_verdict)" = fail ] && ok "a malformed last spec line is a fail, whatever pass line came before it" || bad "malformed last line: $(r1 spec_verdict)"
 SPEC_OUT='- spec: pass: with extra words' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && ok "'spec: pass' with extra words is not a pass" || bad "pass with extras: $(r1 spec_verdict)"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
+seed "$T" 001 phase=review spec_failed=
 : > "$T/node.log"; echo x > "$W/src/dirty.py"; o=$(cwx review 001); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree with uncommitted files and calls nobody" || bad "dirty review: rc=$rc $o $(cat "$T/node.log")"
 rm "$W/src/dirty.py"; git -C "$W" reset -q --hard "$H0"; git -C "$W" clean -qfd src
@@ -494,17 +503,40 @@ grep -q '^diff --git' "$T/claude.log" && grep -q 'docs/tickets/001-demo.md' "$T/
 grep -q 'Adversarial focus: auth flow' "$T/claude.log" && ok "Claude review --adversarial passes the focus" || bad "claude adversarial: $(cat "$T/claude.log" | head -5)"
 # 030: the headless Claude is told the spec and the final line; the driver records its verdict with --verdict
 : > "$T/claude.log"; cwr 001 >/dev/null; grep -q 'docs/specs/demo.md' "$T/claude.log" && grep -q 'spec: fail: <reasons>' "$T/claude.log" && ok "Claude review prompt names the spec and the final line" || bad "claude spec prompt: $(head -12 "$T/claude.log")"
-st1() { (cd "$T" && python3 "$P/scripts/cw" status set 001 "$@" >/dev/null); }
+st1() { seed "$T" 001 "$@"; }
 st1 phase=review spec_failed= spec_verdict= spec_reasons=; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null
 [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw reads the headless Claude's final spec line itself and records it" || bad "claude auto pass: $(r1 spec_verdict) $(r1 spec_fingerprint)"
 CLAUDE_SPEC='spec: fail: edge case missing' cwr 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "edge case missing" ] && [ "$(r1 phase)" = fixing ] && ok "a Claude spec: fail line records the reasons and sets phase=fixing" || bad "claude auto fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 st1 phase=review spec_verdict=none; HM=$(git -C "$W" rev-parse HEAD); FM=$(wfp); CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null; rc=$?; FN=$(wfp); git -C "$W" reset -q --hard "$H0"
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$FM" ] && [ "$FN" != "$FM" ] && [ "$(r1 spec_reviewed_tip)" = "$HM" ] && ok "a branch that moved during the Claude review records the fingerprint of the commit that was reviewed" || bad "branch moved: rc=$rc $(r1 spec_verdict) fp=$(r1 spec_fingerprint) reviewed=$FM now=$FN"
+# 030: the headless Claude is shown the diff of the tip cw captured, not the live HEAD
+CT=$(git -C "$W" rev-parse HEAD); CB=$(git -C "$W" merge-base main HEAD); BR=$(git -C "$W" branch --show-current); wcommit 8; : > "$T/claude.log"
+(cd "$T" && PATH="$T/clbin:$PATH" python3 - "$P/scripts/cw" "$W" "$CB" "$CT" <<'PY' >/dev/null 2>&1
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+cw = SourceFileLoader("cwmod", sys.argv[1]).load_module()
+cw.claude_review(Path(sys.argv[2]), "001", sys.argv[3], None, sys.argv[4])
+PY
+)
+git -C "$W" checkout -q -B "$BR" "$CT"
+grep -q '^diff --git' "$T/claude.log" && ! grep -q 'spec8.py' "$T/claude.log" && grep -q "git diff ${CB:0:9} ${CT:0:9}" "$T/claude.log" && ok "the Claude review reads the diff up to the captured tip, not HEAD" || bad "claude diff endpoint: $(grep -n 'spec8\|git diff' "$T/claude.log")"
+# 030: a fail verdict replaces the Spec compliance line of the open PR's body, so an old pass cannot stay live
+SDR="$T/.git/coding-workflow/state"; cwr 001 >/dev/null; : > "$T/gh.log"; touch "$T/gh.created"
+printf 'Summary\nA remote edit\n\nSpec compliance: pass %s\n' "$(wfp)" > "$T/gh.live"
+o=$(cwr 001 --verdict 'spec: fail: edge case missing'); rc=$?
+[ $rc = 0 ] && grep -q "^gh pr edit 7 --body-file $SDR/001.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$SDR/001.pr.live.md" && grep -qx 'Spec compliance: fail: edge case missing' "$SDR/001.pr.live.md" && ! grep -q 'Spec compliance: pass' "$SDR/001.pr.live.md" && ok "a fail verdict puts the fail line into the open PR's body and keeps the rest" || bad "fail line in PR: rc=$rc $o $(cat "$T/gh.log") $(cat "$SDR/001.pr.live.md" 2>&1)"
+: > "$T/gh.log"; cwr 001 --verdict 'spec: pass' >/dev/null; ! grep -q '^gh pr edit' "$T/gh.log" && ok "a pass verdict leaves the PR body to cw pr" || bad "pass edited the PR: $(cat "$T/gh.log")"
+rm -f "$T/gh.created"; : > "$T/gh.log"; o=$(cwr 001 --verdict 'spec: fail: again'); rc=$?
+[ $rc = 0 ] && ! grep -q '^gh pr edit' "$T/gh.log" && ok "a fail verdict with no open PR edits nothing" || bad "fail without PR: rc=$rc $o $(cat "$T/gh.log")"
+touch "$T/gh.created" "$T/gh.viewfail"; : > "$T/gh.log"; o=$(cwr 001 --verdict 'spec: fail: again'); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'cw pr 001' && ! grep -q '^gh pr edit' "$T/gh.log" && [ "$(r1 spec_verdict)" = fail ] && ok "a PR body that cannot be read stops cw review with the way to fix it, the verdict stays recorded" || bad "fail with unreadable PR: rc=$rc $o"
+rm -f "$T/gh.created" "$T/gh.viewfail" "$T/gh.live"; : > "$T/gh.log"
 st1 phase=review spec_failed= spec_verdict=; cwr 001 >/dev/null; cwr 001 --verdict 'spec: pass' >/dev/null; rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw review --verdict records a pass with the fingerprint" || bad "verdict pass: rc=$rc $(r1 spec_verdict) $(r1 spec_fingerprint)"
 cwr 001 --verdict 'spec: fail: the edge case is missing' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "the edge case is missing" ] && [ "$(r1 phase)" = fixing ] && ok "cw review --verdict records a fail and sets phase=fixing" || bad "verdict fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 cwr 001 --verdict 'looks fine to me' >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" != "the edge case is missing" ] && ok "an unparsable --verdict line counts as a fail" || bad "verdict garbage: $(r1 spec_verdict) '$(r1 spec_reasons)'"
-(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude spec_verdict=none >/dev/null); o=$(cwr 001 --verdict 'spec: pass'); rc=$?
+seed "$T" 001 builder=claude spec_verdict=none; o=$(cwr 001 --verdict 'spec: pass'); rc=$?
 [ $rc != 0 ] && [ "$(r1 spec_verdict)" = none ] && ok "--verdict is refused for a Claude-built ticket (Codex reviews it itself)" || bad "verdict on claude build: rc=$rc $(r1 spec_verdict) $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null)
 CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claude's code" || bad "claude review exit code"
@@ -513,6 +545,15 @@ CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claud
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
 [ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review of a Claude-built ticket runs Codex, not Claude" || bad "claude-built review: rc=$rc $o $(cat "$T/claude.log")"
+# 030: cw status set never writes a reviewer-owned key (spec_*): only cw review does; the tests seed the state file through cwlib
+seed "$T" 001 phase=review spec_verdict=none spec_fingerprint=keep
+for k in spec_verdict=pass spec_fingerprint=x spec_reviewed_tip=x spec_reviewed_base=x spec_failed= spec_reasons=x spec_anything=1; do
+  o=$(cd "$T" && python3 "$P/scripts/cw" status set 001 "$k" 2>&1); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q "${k%%=*}" && ok "cw status set refuses ${k%%=*}" || bad "status set ${k%%=*}: rc=$rc $o"
+done
+o=$(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=red spec_verdict=pass 2>&1); rc=$?
+[ $rc != 0 ] && [ "$(r1 phase)" = review ] && [ "$(r1 spec_verdict)" = none ] && [ "$(r1 spec_fingerprint)" = keep ] && ok "cw status set refuses the whole call when one key is reviewer-owned" || bad "status set mixed: rc=$rc $(r1 phase) $(r1 spec_verdict) $o"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=green >/dev/null); [ "$(r1 phase)" = green ] && ok "cw status set still writes other keys" || bad "status set phase: $(r1 phase)"
 # exclusions match the exact commands the build skill runs, quotes and rtk prefix included
 cp "$P/templates/settings.json" "$W/.claude/settings.json"
 for c in 'python3 "/p/code/0.2.0-rc1/scripts/cw" review 001' 'python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk git push -u origin ticket/001' 'rtk gh pr create --base main'; do

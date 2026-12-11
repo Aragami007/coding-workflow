@@ -70,6 +70,15 @@ version change after the verdict (still passes); a stacked PR after restack
 (same fingerprint); a non-ticket head (passes); a ticket with no `Spec:`
 line.
 
+## Not in this ticket
+- The gates run main's copy of the checker: ticket 033. Until then the job
+  runs `check-spec-compliance.sh` from the PR head.
+- Retargeting a stacked PR to `main` before its blocker merges: ticket 032
+  (`cw sync` / restack).
+- Known limit: an edit moved between two blocks with identical 3-line context
+  keeps its fingerprint. It is listed in the PR's Merge Danger only:
+  `docs/spikes.md` is outside May edit.
+
 ## May edit
 - scripts/cw
 - scripts/cwlib.py

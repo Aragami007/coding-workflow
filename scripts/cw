@@ -170,6 +170,48 @@ def watch(n=None, once=False):
         time.sleep(5); tick += 1
 
 
+def spec_line_of(st):
+    """The PR body line for a recorded verdict, or None when there is none. Only cw writes it."""
+    if st.get("spec_verdict") not in ("pass", "fail"):
+        return None
+    return (f"Spec compliance: pass {st['spec_fingerprint']}" if st["spec_verdict"] == "pass" and st.get("spec_fingerprint")
+            else f"Spec compliance: fail: {' '.join(str(st.get('spec_reasons') or 'no reasons recorded').split())}")
+
+
+def edit_pr_body(root, num, path):
+    r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(path)], cwd=root, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
+
+
+def put_spec_line(root, n, num, line):
+    """Make `line` the one Spec compliance line of the live body of PR `num` and keep the rest of that body (a body edited
+    on GitHub keeps its edits). The body is left alone when it already has that line, and when it cannot be read."""
+    live = subprocess.run(["gh", "pr", "view", str(num), "--json", "body", "--jq", ".body"], cwd=root, capture_output=True, text=True)
+    if live.returncode:  # change nothing, so no edit made on GitHub is lost; rerun
+        sys.exit(f"cw: gh pr view failed: {(live.stderr or live.stdout).strip() or 'no output'}; the PR body was not touched, rerun cw pr {n}")
+    lt = live.stdout.replace("\r", "")  # an empty body is a body too
+    if [x for x in lt.splitlines() if x.startswith("Spec compliance:")] != [line]:
+        fix = L.state_dir(root) / f"{n}.pr.live.md"
+        fix.write_text((re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + "\n\n").lstrip("\n") + f"{line}\n")
+        edit_pr_body(root, num, fix)
+
+
+def fail_line_to_pr(root, n):
+    """After a fail verdict: an open PR of ticket NNN gets the fail line at once (as cw pr would write it), so an older pass
+    line cannot stay live. No open PR: nothing to do. A PR that cannot be looked up is said, not hidden."""
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "open", "--json", "number", "--limit", "1"],
+                           cwd=root, capture_output=True, text=True)
+        found = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError):
+        found = None
+    if found is None:
+        print(f"cw: could not look up the PR of ticket {n}; if one is open, run cw pr {n} so its Spec compliance line shows this fail.", file=sys.stderr)
+    elif found:
+        put_spec_line(root, n, found[0]["number"], spec_line_of(L.load(root, n)))
+
+
 def pr(n):
     """Push ticket/NNN and open its PR from <state_dir>/NNN.pr.md. Runs outside the sandbox; safe to rerun."""
     root = repo()
@@ -216,8 +258,7 @@ def pr(n):
     if st.get("spec_verdict") not in ("pass", "fail") and re.search(r"^Spec compliance:", body.read_text(), re.M):
         body.write_text(re.sub(r"^Spec compliance:.*\n?", "", body.read_text(), flags=re.M).rstrip("\n") + "\n")  # only cw writes it, from a recorded verdict
     if st.get("spec_verdict") in ("pass", "fail"):  # cw writes this line, the session never does; an older line is replaced
-        spec_line = (f"Spec compliance: pass {st['spec_fingerprint']}" if st["spec_verdict"] == "pass" and st.get("spec_fingerprint")
-                     else f"Spec compliance: fail: {' '.join(str(st.get('spec_reasons') or 'no reasons recorded').split())}")
+        spec_line = spec_line_of(st)
         line, text = spec_line, body.read_text()
         new = re.sub(r"^Spec compliance:.*\n?", "", text, flags=re.M).rstrip("\n") + f"\n\n{line}\n" if re.search(r"^Spec compliance:", text, re.M) \
             else text.rstrip("\n") + f"\n\n{line}\n"
@@ -226,10 +267,7 @@ def pr(n):
     digest = hashlib.sha256(body.read_bytes()).hexdigest()
     core = hashlib.sha256(re.sub(r"^Spec compliance:.*\n?", "", body.read_text(), flags=re.M).rstrip().encode()).hexdigest()  # the body without the verdict line
 
-    def edit(num, path):
-        r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(path)], cwd=root, capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
+    edit = lambda num, path: edit_pr_body(root, num, path)
 
     if old:
         url, num = old[0].get("url", ""), old[0]["number"]
@@ -241,15 +279,7 @@ def pr(n):
         if known and known != digest and not line_only:  # the body file changed (a CI fix note): update the PR; a body edited on GitHub is kept otherwise
             edit(num, body)
         elif spec_line:  # a body edited on GitHub may have lost or changed the verdict line: put back that line only, keep the rest
-            live = subprocess.run(["gh", "pr", "view", str(num), "--json", "body", "--jq", ".body"], cwd=root, capture_output=True, text=True)
-            lt = live.stdout.replace("\r", "")
-            if live.returncode == 0:  # an empty body is a body too
-                if [x for x in lt.splitlines() if x.startswith("Spec compliance:")] != [spec_line]:
-                    fix = L.state_dir(root) / f"{n}.pr.live.md"
-                    fix.write_text((re.sub(r"^Spec compliance:.*\n?", "", lt, flags=re.M).rstrip("\n") + "\n\n").lstrip("\n") + f"{spec_line}\n")
-                    edit(num, fix)
-            else:  # the live body cannot be read: change nothing, so no edit made on GitHub is lost; rerun
-                sys.exit(f"cw: gh pr view failed: {(live.stderr or live.stdout).strip() or 'no output'}; the PR body was not touched, rerun cw pr {n}")
+            put_spec_line(root, n, num, spec_line)
     else:
         try:
             pr_base = L.base_branch(root, n).removeprefix("origin/")
@@ -504,6 +534,8 @@ def record_verdict(root, wt, n, text, tip, source, base):
     print(f"cw: spec compliance: {'pass ' + fp if verdict == 'pass' else 'fail: ' + reasons}", file=sys.stderr)
     if kw.get("phase") == "blocked-review":
         print(f"cw: blocked: the spec compliance review failed on {len(failed)} diffs ({REVIEW_FIXES} fix attempts). Stop and tell the user.", file=sys.stderr)
+    if verdict == "fail":
+        fail_line_to_pr(root, n)
 
 
 def spec_focus(wt, n):
@@ -581,27 +613,28 @@ def review(n, focus=None, same_vendor=False, verdict=None):
             sys.exit(f"cw: the branch moved while ticket {n} was reviewed ({tip[:9]} -> {tip_of(wt)[:9]}); nothing recorded. Run the review again.")
         record_verdict(root, wt, n, steps[-1] if steps and isinstance(steps[-1], str) else "", tip, "entry", base)  # the last entry, as one string
         return
-    rc, out = claude_review(wt, n, base, focus)
+    rc, out = claude_review(wt, n, base, focus, tip)
     sys.stdout.write(out)
     if rc or focus is not None:
         sys.exit(rc)
     record_verdict(root, wt, n, out, tip, "claude", base)  # cw reads the final line itself; --verdict is for a line given by hand
 
 
-def claude_review(wt, n, base, focus):
+def claude_review(wt, n, base, focus, tip):
     """A read-only headless Claude review: (exit code, its output), for the caller to print verbatim. It runs from a scratch folder, not the worktree,
-    so the ticket hooks (scope guard, Stop backstop) stay out of it; it reads the worktree through --add-dir."""
+    so the ticket hooks (scope guard, Stop backstop) stay out of it; it reads the worktree through --add-dir. The diff it is
+    given ends at `tip`, the commit cw captured for the verdict, never at the live HEAD."""
     agent = (Path(__file__).resolve().parent.parent / "agents" / "reviewer.md").read_text()
     rules = agent.split("---", 2)[2].strip() if agent.startswith("---") else agent
     model = (re.search(r"^model:\s*(\S+)", agent, re.M) or [None, "sonnet"])[1]
     tf = L.ticket_file(wt, n)
-    diff = L.sh(["git", "diff", f"{base}...HEAD"], wt)[1]
+    diff = L.sh(["git", *L.GIT_PINS, "diff", *L.DIFF_FLAGS, base, tip], wt)[1]
     prompt = (f"Review ticket {n}. Worktree: {wt}\nTicket: {tf or 'docs/tickets/' + n + '-*.md (missing)'}\n"
               f"Review base: {base}\nRead the ticket, CODING_STANDARDS.md and GLOSSARY.md in the worktree if present.\n"
               + (f"Spec: {spec[1]} (read it in the worktree).\n" if tf and (spec := re.search(r"^Spec:\s*(\S+)", tf.read_text(), re.M)) else "Spec: none (check the diff against the ticket alone and say so in the reasons of a fail).\n")
               + "Also check spec compliance. End your report with one final line, exactly `spec: pass` or `spec: fail: <reasons>`.\n"
               + (f"Adversarial focus: {focus or 'the riskiest change'}. Look hard for ways this breaks.\n" if focus is not None else "")
-              + f"\nDiff (git diff {base[:9]}...HEAD):\n{diff}\n")
+              + f"\nDiff (git diff {base[:9]} {tip[:9]}):\n{diff}\n")
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")}
     cmd = ["claude", "-p", "--model", model, "--append-system-prompt", rules, "--tools", "Read,Grep,Glob",
            "--allowedTools", "Read,Grep,Glob", "--add-dir", str(wt), "--strict-mcp-config",
@@ -709,6 +742,9 @@ def status(args):
     root = repo()
     if args[0] == "set":  # cw status set NNN phase=red ...
         kv = dict(a.split("=", 1) for a in args[2:])
+        owned = [k for k in kv if k.strip().lower().startswith("spec_")]
+        if owned:  # the spec compliance record is the reviewer's: only cw review writes it, never a session
+            sys.exit(f"cw: status set refuses {', '.join(owned)}: the spec_* keys belong to cw review. Nothing was written.")
         L.update(root, args[1], last_activity=L.now(), **kv)
     elif args[0] == "base":  # cw status base NNN: the review base, derived
         try:
