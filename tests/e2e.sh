@@ -139,7 +139,10 @@ import subprocess, sys
 sys.path.insert(0, sys.argv[1] + "/scripts"); import cwlib as L
 root = sys.argv[2]; pats = L.may_edit(root, "001")
 files = subprocess.run(["git", "diff", "--name-only", "--no-renames", "main...ticket/001"], cwd=root, capture_output=True, text=True).stdout.split()
-print(" ".join(f for f in files if not L.allowed(f, pats, "001", root)) if files else "no commits")
+sh = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, text=True).stdout
+base = sh("merge-base", "main", "ticket/001").strip(); pj = ".claude-plugin/plugin.json"
+ok = lambda f: L.allowed(f, pats, "001", root) or (f == pj and L.version_only(sh("show", f"{base}:{pj}"), sh("show", f"ticket/001:{pj}")))  # cw pr's version commit is in scope
+print(" ".join(f for f in files if not ok(f)) if files else "no commits")
 PY
   )
   [ -z "$bad_files" ] && ok "commit touches only May edit files" || bad "files outside May edit: $bad_files"

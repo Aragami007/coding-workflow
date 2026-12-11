@@ -28,6 +28,15 @@ def version_above(cwd, base="origin/main"):
     return f"{a}.{b}.{c + 1}"
 
 
+def version_only(old, new):
+    """True when two plugin.json texts differ only in the top-level version."""
+    try:
+        o, n = json.loads(old), json.loads(new)
+    except ValueError:
+        return False
+    return o != n and {**o, "version": 0} == {**n, "version": 0}
+
+
 def newest_installed():
     """(version, path) of the newest installed plugin version, or None. CW_PLUGIN_CACHE overrides the cache for tests."""
     cache = Path(os.environ.get("CW_PLUGIN_CACHE") or Path.home() / ".claude/plugins/cache/coding-workflow/code")

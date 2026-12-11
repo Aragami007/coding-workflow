@@ -267,6 +267,12 @@ pvfix "$T/pv" yes; o=$(pvcw "$T/pv"); rc=$?
 [ "$(git --git-dir="$T/pv.git" log -1 --format=%s ticket/040)" = "Version 0.2.15" ] && [ "$(git --git-dir="$T/pv.git" show --stat --format= ticket/040 | grep -c '|')" = 1 ] && ok "cw pr commits only the version change, message 'Version 0.2.15'" || bad "version commit: $(git --git-dir="$T/pv.git" show --stat ticket/040)"
 tip=$(git -C "$T/pv" rev-parse ticket/040); o=$(pvcw "$T/pv"); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$T/pv" rev-parse ticket/040)" = "$tip" ] && ok "a second cw pr adds no commit" || bad "second cw pr: rc=$rc $o"
+echo '{"name": "x", "version": "9.9.9"}' > "$T/pv/.worktrees/ticket-040/.claude-plugin/plugin.json"; o=$(pvcw "$T/pv"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ "$(git -C "$T/pv" rev-parse ticket/040)" = "$tip" ] && ok "cw pr refuses a manifest with uncommitted changes" || bad "dirty manifest: rc=$rc $o"
+git -C "$T/pv/.worktrees/ticket-040" checkout -q -- .claude-plugin/plugin.json; git -C "$T/pv/.worktrees/ticket-040" checkout -q --detach
+o=$(pvcw "$T/pv"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'ticket/040 checked out' && ok "cw pr refuses a worktree not on ticket/040" || bad "detached: rc=$rc $o"
+git -C "$T/pv/.worktrees/ticket-040" checkout -q ticket/040
 pvfix "$T/pn" no; o=$(pvcw "$T/pn"); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$T/pn.git" log -1 --format=%s ticket/040)" = work ] && ok "cw pr with no plugin.json pushes with no version commit" || bad "no plugin.json: rc=$rc $o"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
@@ -941,6 +947,11 @@ sed -i 's/0.2.12/0.2.13/' "$W4/.claude-plugin/plugin.json"
 expect "stop accepts an uncommitted version-only plugin.json diff outside May edit" 0 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
 git -C "$W4" commit -qam "Version 0.2.13"
 expect "stop accepts a committed version-only plugin.json diff outside May edit" 0 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+echo '{"name": "x", "version": "0.2.14"}' > "$W4/.claude-plugin/plugin.json"
+expect "stop accepts a version-only diff in a one-line manifest" 0 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+echo '{"name": "y", "version": "0.2.14"}' > "$W4/.claude-plugin/plugin.json"
+expect "stop rejects another key changed on the version line" 2 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+git -C "$W4" checkout -q -- .claude-plugin/plugin.json
 sed -i 's/"name": "x"/"name": "y"/' "$W4/.claude-plugin/plugin.json"
 expect "stop rejects a plugin.json edit that changes more than the version" 2 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
 exit $fails

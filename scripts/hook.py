@@ -161,11 +161,13 @@ def scope_violations(root, n):
 
 
 def version_only(root, start, f):
-    """cw pr sets the version, so a plugin.json diff that touches only the version line is in scope."""
+    """cw pr sets the version, so a plugin.json that differs from the base only in its version is in scope."""
     if f != ".claude-plugin/plugin.json":
         return False
-    d = [x for x in L.sh(["git", "diff", "-U0", start, "--", f], root)[1].splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")]
-    return bool(d) and all(re.match(r'[+-]\s*"version"\s*:', x) for x in d)
+    try:
+        return L.version_only(L.sh(["git", "show", f"{start}:{f}"], root)[1], (root / f).read_text())
+    except OSError:
+        return False
 
 
 def excluded(root, cmd):
