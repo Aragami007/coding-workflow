@@ -2,6 +2,7 @@
 Blocked by: none
 Builder: claude
 Effort: medium
+Issue: #63
 
 ## Data shape
 Build this only after the merge-queue tickets have merged: once the queue
