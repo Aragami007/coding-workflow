@@ -127,3 +127,9 @@ e2e real: pass
 ### `/usage` per ticket
 
 Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input, output, cache write, cache read) over the ticket's transcripts, count each message id once, and store the result as `usage` in the state file. The `tok` column shows the sum (`1.2M`, `340k`), `-` without a transcript. Cost is out of scope: transcripts hold no cost field. Sandbox check: a real `cw` call from a ticket session read `~/.claude/projects/<ticket project>/*.jsonl` without a sandbox exclusion (sample: 24 input, 5504 output, 53768 cache write, 740773 cache read = 800k). Earlier tickets (015, 016, 005) were not recorded; their usage is not recoverable. Earlier e2e real run costs: $0.229, $0.215, $0.153.
+
+## Commits authored as `t <t@t>` (0.2.9)
+
+- Symptom: about 50 commits on `main`, from `b2f2a31` through ticket 024, are authored `t <t@t>`. `git config --show-origin --get-all user.email` in the main checkout listed `file:.git/config t@t` after the two global entries.
+- Root cause: smoke fixtures set `user.email t@t` with a local `git config`. Before the `GIT_*` unset and the 0.2.8 temp-dir guard, a fixture ran against the real repo and wrote that into its `.git/config`. Worktrees share that file, so every ticket session committed as `t`.
+- Fix: unset the local `user.email` and `user.name`. `cw doctor` now fails when the checkout's local `user.email` differs from the global one, and names the unset commands. `.mailmap` maps `t <t@t>` to the real identity for `git log` and `git shortlog`; GitHub's web views ignore it. History is not rewritten.
