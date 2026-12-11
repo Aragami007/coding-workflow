@@ -43,10 +43,12 @@
       "python3 */scripts/cw review *",
       "python3 */scripts/cw issues*",
       "python3 */scripts/cw restack *",
+      "python3 */scripts/cw ci *",
       "python3 \"*/scripts/cw\" pr *",
       "python3 \"*/scripts/cw\" review *",
       "python3 \"*/scripts/cw\" issues*",
       "python3 \"*/scripts/cw\" restack *",
+      "python3 \"*/scripts/cw\" ci *",
       "rtk git push *",
       "rtk gh pr create *",
       "rtk node */plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs*",
@@ -54,10 +56,12 @@
       "rtk python3 */scripts/cw review *",
       "rtk python3 */scripts/cw issues*",
       "rtk python3 */scripts/cw restack *",
+      "rtk python3 */scripts/cw ci *",
       "rtk python3 \"*/scripts/cw\" pr *",
       "rtk python3 \"*/scripts/cw\" review *",
       "rtk python3 \"*/scripts/cw\" issues*",
-      "rtk python3 \"*/scripts/cw\" restack *"
+      "rtk python3 \"*/scripts/cw\" restack *",
+      "rtk python3 \"*/scripts/cw\" ci *"
     ]
   }
 }

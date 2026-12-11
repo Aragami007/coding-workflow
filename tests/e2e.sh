@@ -123,6 +123,7 @@ if [ "$stage" = real ]; then e1="Effort: low
 "; fi
 ticket 001 words none claude "$e1"; ticket 002 lines '#001' codex ""
 (cd "$R" && python3 .code/lint-tickets.py docs/tickets) && ok "spec and tickets pass the ticket lint" || bad "ticket lint"
+mkdir -p "$R/.claude-plugin"; printf '{"name": "textstats", "version": "0.2.12"}\n' > "$R/.claude-plugin/plugin.json"   # cw pr sets the version from main's
 git -C "$R" add -A; git -C "$R" commit -qm "textstats: setup, spec, tickets"; git -C "$R" push -q origin main
 
 if [ "$stage" = real ]; then
@@ -195,7 +196,8 @@ eq "pr 001: both runs exit 0" "$rc1 $rc2" "0 0"
 a=$(grep -n '^gh auth status' "$CALLS" | head -n1 | cut -d: -f1); p=$(grep -n '^git push' "$CALLS" | head -n1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$p" ] && [ "$a" -lt "$p" ] && ok "pr 001: gh auth is checked before the push" || bad "auth/push order: auth line '$a', push line '$p'"
 eq "pr 001: push has no -u" "$(grep '^git push' "$CALLS" | sort -u)" "git push origin ticket/001:ticket/001"
-eq "pr 001: branch is on the remote" "$(git --git-dir="$REMOTE" rev-parse ticket/001)" "$C1"
+eq "pr 001: branch is on the remote, one commit above the build" "$(git --git-dir="$REMOTE" rev-parse ticket/001~1)" "$C1"
+eq "pr 001: the PR branch holds main's version plus one patch" "$(git --git-dir="$REMOTE" show ticket/001:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" 0.2.13
 eq "pr 001: one PR after two runs" "$(grep -c '^gh pr create' "$CALLS")" 1
 grep '^gh pr create' "$CALLS" | grep -q -- '--base main --head ticket/001 --title 001: words ' && ok "pr 001: base main, head ticket/001, titled from the ticket" || bad "pr create args: $(grep '^gh pr create' "$CALLS")"
 

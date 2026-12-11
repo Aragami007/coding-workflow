@@ -13,10 +13,10 @@ LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.
 DEPDIRS = ("node_modules", ".venv", "venv", "site-packages", "dist", "__pycache__")
 # merge and push-to-main, at any command start, with or without the rtk prefix (rtk proxy runs the raw command)
 DENY = re.compile(r"(^|[;&|(\n])\s*(rtk\s+(proxy\s+)?)?(gh pr merge|git push\b[^;&|\n]*\bmain\b)")
-# a cw pr|review|issues|restack call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
-CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues|restack)\b([^;&|<>\n]*)""", re.I)
+# a cw pr|review|issues|restack|ci call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
+CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues|restack|ci)\b([^;&|<>\n]*)""", re.I)
 # the one form the sandbox exclusion matches: nothing but the call itself
-CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack)(?: [^;&|<>$`()\n]*)?$')
+CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack|ci)(?: [^;&|<>$`()\n]*)?$')
 PIPE_TRIM = re.compile(r"(?<!\|)\|(?!\|)\s*(?:rtk\s+)?(?:head|tail)\b(?:[^|;&\n]|2>&1)*$")
 
 
@@ -157,7 +157,15 @@ def scope_violations(root, n):
     # path has a dot component; real work outside May edit is never an empty file in a dot folder.
     new = [f for f in new if not (any(part.startswith(".") for part in Path(f).parts)
                                   and (root / f).is_file() and (root / f).stat().st_size == 0)]
-    return sorted({f for f in tracked + new if not L.allowed(f, pats, n, root)})
+    return sorted({f for f in tracked + new if not L.allowed(f, pats, n, root) and not version_only(root, start, f)})
+
+
+def version_only(root, start, f):
+    """cw pr sets the version, so a plugin.json diff that touches only the version line is in scope."""
+    if f != ".claude-plugin/plugin.json":
+        return False
+    d = [x for x in L.sh(["git", "diff", "-U0", start, "--", f], root)[1].splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")]
+    return bool(d) and all(re.match(r'[+-]\s*"version"\s*:', x) for x in d)
 
 
 def excluded(root, cmd):
