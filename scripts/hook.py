@@ -13,6 +13,11 @@ LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.
 DEPDIRS = ("node_modules", ".venv", "venv", "site-packages", "dist", "__pycache__")
 # merge and push-to-main, at any command start, with or without the rtk prefix (rtk proxy runs the raw command)
 DENY = re.compile(r"(^|[;&|(\n])\s*(rtk\s+(proxy\s+)?)?(gh pr merge|git push\b[^;&|\n]*\bmain\b)")
+# a cw pr|review|issues call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
+CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues)\b([^;&|<>\n]*)""", re.I)
+# the one form the sandbox exclusion matches: nothing but the call itself
+CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues)(?: [^;&|<>$`()\n]*)?$')
+PIPE_TRIM = re.compile(r"(?<!\|)\|(?!\|)\s*(?:rtk\s+)?(?:head|tail)\b(?:[^|;&\n]|2>&1)*$")
 
 
 def block(msg):
@@ -41,6 +46,13 @@ def main():
 
     if ev == "pre-bash" and DENY.search(ti.get("command", "")):  # every repo, on the original text
         block("Denied: merging and pushing to main are yours to do.")
+
+    cmd0 = ti.get("command", "").strip()
+    if ev == "pre-bash" and not CW_CANON.match(cmd0) and CW_CALL.search(cmd0):  # every repo
+        m = CW_CALL.search(cmd0)
+        root_cw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cw")
+        block("cw must run as its own Bash call, exactly like this (the sandbox exclusion matches the whole command):\n"
+              f'python3 "{root_cw}" {m.group(1)}' + (f" {m.group(2).strip()}" if m.group(2).strip() else ""))
 
     if not t:
         return  # everything below is ticket-worktree only
@@ -95,6 +107,10 @@ def main():
         L.update(cwd, n, check="pass", fails=0, first_fail="", last_activity=L.now())
     elif ev == "pre-bash":
         cmd = ti.get("command", "")
+        if CW_CANON.match(cmd0):
+            return  # unwrapped, so the sandbox exclusion matches
+        if PIPE_TRIM.search(cmd.rstrip()):
+            block("Output is already trimmed and the exit code reported; run it without the pipe.")
         if "#nolog" in cmd or len(cmd) > 4000 or excluded(root, cmd):
             return  # wrapping would hide the command from sandbox excludedCommands matching
         call = re.sub(r"\W", "", d.get("tool_use_id") or "") or uuid.uuid4().hex[:8]  # no shell metacharacters in the log name

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Fixture-repo checks for hooks, setup and cw. Prints FAIL lines; exit 1 on any.
 set -u
+export CW_NO_VALIDATE=1   # no claude CLI during checks (it reaches api.anthropic.com and datadoghq.com)
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture must not touch the real repo
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
+mkdir "$T/nocl"; printf '#!/bin/sh\nexit 1\n' > "$T/nocl/claude"; chmod +x "$T/nocl/claude"; PATH="$T/nocl:$PATH"   # setup.py runs `claude plugin list`; never reach the real CLI from a check
 ok()   { echo "ok   $1"; }
 bad()  { echo "FAIL $1"; fails=1; }
 expect() { # name expected-rc cmd...
@@ -195,6 +197,7 @@ o=$(run_wrapped "seq 1 31"); echo "$o" | grep -q 'full log:' && ok "31 lines tri
 mkdir -p "$T/bin"; printf '#!/bin/sh\necho "ARGS: $*"\necho "EFFORT_ENV=${CLAUDE_CODE_EFFORT_LEVEL-unset}"\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
 tk() { printf '# %s: t\nBlocked by: none\nBuilder: %s\n%sEffort_PLACEHOLDER## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" "" | sed "s/Effort_PLACEHOLDER/$3/" > "$T/docs/tickets/$1-t.md"; }
 tk 002 claude 'Effort: high\n'; tk 003 codex ''; tk 004 claude 'Effort: turbo\n'; tk 005 claude ''
+git -C "$T" add docs/tickets; git -C "$T" commit -qm "fixture tickets"   # cw start needs the ticket on the base commit
 cws() { (cd "$T" && PATH="$T/bin:$PATH" "$@" python3 "$P/scripts/cw" start $N $F 2>&1); }
 N=002 F=--same-vendor-review o=$(cws env CLAUDE_CODE_EFFORT_LEVEL=max | grep ARGS)
 [ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 002 --same-vendor-review" ] && ok "claude ticket: sonnet, effort high, advisor opus, flag forwarded" || bad "claude ticket args: $o"
@@ -364,6 +367,62 @@ b=$(python3 -c "import sys;sys.path.insert(0,'$P/scripts');from cwlib import EFF
 [ "$(python3 -c "print(tuple($a)==$b)")" = True ] && ok "lint EFFORTS equals cwlib.EFFORTS" || bad "EFFORTS differ: $a vs $b"
 b1=$(cd "$T/pk" && find . -path ./.git -prune -o -type f -print | sort | md5sum); (cd "$T/pk" && python3 "$P/scripts/setup.py" textstats >/dev/null)
 [ "$b1" = "$(cd "$T/pk" && find . -path ./.git -prune -o -type f -print | sort | md5sum)" ] && ok "setup rerun with package is a no-op" || bad "setup rerun with package changed files"
+# 012: canonical cw call, honest exit codes
+mv "$W/.claude/settings.json" "$T/settings.bak"   # no exclusions: only the canonical rule may skip the wrapper
+CANON='python3 "'$P'/scripts/cw" review 011'
+for c in 'CW=x; python3 "$CW" review 011' 'git commit -m a && python3 "/p/scripts/cw" pr 011' 'cd x && python3 "/p/scripts/cw" issues'; do
+  o=$(pb "$c" idX 2>&1); rc=$?
+  want='python3 "'$P'/scripts/cw" '$(echo "$c" | sed -E 's/.*"[^"]*cw" |.*"\$CW" //')
+  [ $rc = 2 ] && echo "$o" | grep -qF "$want" && ok "pre-bash blocks non-canonical cw call, names: $want" || bad "non-canonical cw call (rc=$rc want '$want'): $c -> $o"
+done
+for c in 'python3 "/p/scripts/cw" review 011' 'rtk python3 "/p/scripts/cw" review 011' 'python3 "/p/scripts/cw" pr 011' 'python3 "/p/scripts/cw" issues'; do
+  o=$(pb "$c" idX 2>&1); rc=$?
+  [ $rc = 0 ] && [ -z "$o" ] && ok "canonical cw call passes unwrapped: $c" || bad "canonical cw call (rc=$rc): $c -> $o"
+done
+expect "pre-bash blocks non-canonical cw call in the main checkout too" 2 pm 'cd x && python3 "/p/scripts/cw" pr 011'
+expect "pre-bash allows echo that mentions cw review" 0 pb 'echo python3 "/p/scripts/cw" review 011' idX
+expect "pre-bash allows cw start (not a call it polices)" 0 pb 'python3 "/p/scripts/cw" status set 001 phase=red' idX
+mv "$T/settings.bak" "$W/.claude/settings.json"
+o=$(pb 'pytest -q | tail -5' idX 2>&1); rc=$?
+[ $rc = 2 ] && echo "$o" | grep -qF "Output is already trimmed and the exit code reported; run it without the pipe." && ok "pre-bash blocks | tail in a ticket worktree" || bad "pipe into tail (rc=$rc): $o"
+expect "pre-bash blocks | head" 2 pb 'git log 2>&1 | head -n 3' idX
+expect "pre-bash blocks | rtk tail" 2 pb 'pytest -q | rtk tail -5' idX
+expect "pre-bash passes plain pytest -q" 0 pb 'pytest -q' idX
+expect "pre-bash passes a pipe that does not end in tail or head" 0 pb 'head -c 5 big.txt | tr a b' idX
+expect "main checkout allows | tail" 0 pm 'pytest -q | tail -5'
+# 012: pre-push skips the claude CLI when CW_NO_VALIDATE is set
+PP="$T/pp"; mkdir -p "$PP/tests" "$PP/scripts" "$PP/.githooks" "$PP/.claude-plugin" "$PP/bin"
+cp "$P/.githooks/pre-push" "$PP/.githooks/"; cp "$P/scripts/check-version.sh" "$PP/scripts/"
+printf 'exit 0\n' > "$PP/tests/smoke.sh"; printf 'import sys\n' > "$PP/scripts/lint-references.py"; echo '{"version":"1"}' > "$PP/.claude-plugin/plugin.json"
+printf '#!/bin/sh\necho "claude was called" >&2\nexit 1\n' > "$PP/bin/claude"; chmod +x "$PP/bin/claude"
+git -C "$PP" init -q -b main
+expect "pre-push calls claude validate when CW_NO_VALIDATE is unset (control)" 1 sh -c "cd $PP && env -u CW_NO_VALIDATE PATH=$PP/bin:\$PATH bash .githooks/pre-push"
+expect "pre-push with CW_NO_VALIDATE set does not call claude" 0 sh -c "cd $PP && CW_NO_VALIDATE=1 PATH=$PP/bin:\$PATH bash .githooks/pre-push"
+grep -q 'CW_NO_VALIDATE' "$P/check" && ok "./check sets CW_NO_VALIDATE" || bad "./check does not set CW_NO_VALIDATE"
+# 012: cw start takes a fresh base
+sf() { # dir: clone + bare origin; tickets 001 and 003 (blocked by #002) on main
+  rm -rf "$1" "$1.git" "$1.o"; git init -q --bare -b main "$1.git"; git init -q -b main "$1"
+  git -C "$1" config user.email t@t; git -C "$1" config user.name t; git -C "$1" remote add origin "$1.git"; mkdir -p "$1/docs/tickets"
+  for n in 001 003; do printf '# %s: s\nBlocked by: %s\nBuilder: codex\n## Data shape\nx\n## Delivers\nx\n## May edit\n- a\n## Must not touch\nx\n## Check\nx\n' "$n" "$([ $n = 003 ] && echo '#002' || echo none)" > "$1/docs/tickets/$n-s.md"; done
+  git -C "$1" add -A; git -C "$1" commit -qm init; git -C "$1" push -q origin main
+  git clone -q "$1.git" "$1.o"; git -C "$1.o" config user.email t@t; git -C "$1.o" config user.name t; }
+sc() { (cd "$1" && PATH="$T/ghbin:$T/bin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" start "$2" 2>&1); }   # stub claude first on PATH
+echo '[]' > "$GH/prs"
+R=$T/s1; sf "$R"; mkdir -p "$R.o/docs/tickets"
+printf '# 002: late\nBlocked by: none\nBuilder: codex\n## Data shape\nx\n## Delivers\nx\n## May edit\n- a\n## Must not touch\nx\n## Check\nx\n' > "$R.o/docs/tickets/002-late.md"
+git -C "$R.o" add -A; git -C "$R.o" commit -qm "late ticket"; git -C "$R.o" push -q origin main
+o=$(sc "$R" 002); rc=$?; tip=$(git -C "$R.git" rev-parse main)
+[ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/002)" = "$tip" ] && ok "cw start bases the worktree on origin/main when local main is behind" || bad "fresh base (rc=$rc tip=$tip got=$(git -C "$R" rev-parse ticket/002 2>&1)): $o"
+[ "$(git -C "$R" rev-parse main)" = "$tip" ] && ok "cw start fast-forwards local main" || bad "local main not fast-forwarded"
+R=$T/s2; sf "$R"; git -C "$R.o" commit -q --allow-empty -m remote; git -C "$R.o" push -q origin main; git -C "$R" commit -q --allow-empty -m local
+o=$(sc "$R" 001); rc=$?
+[ $rc -ne 0 ] && echo "$o" | grep -qi 'diverged' && [ ! -d "$R/.worktrees/ticket-001" ] && ok "cw start refuses when local main diverged" || bad "diverged main (rc=$rc): $o"
+R=$T/s3; sf "$R"; printf '# 009: loose\nBlocked by: none\nBuilder: codex\n## Data shape\nx\n## Delivers\nx\n## May edit\n- a\n## Must not touch\nx\n## Check\nx\n' > "$R/docs/tickets/009-loose.md"
+o=$(sc "$R" 009); rc=$?
+[ $rc -ne 0 ] && echo "$o" | grep -q 'docs/tickets/009-' && echo "$o" | grep -q 'main' && [ ! -d "$R/.worktrees/ticket-009" ] && ok "cw start refuses a ticket missing on the base, naming base and file" || bad "missing ticket (rc=$rc): $o"
+R=$T/s4; sf "$R"; git -C "$R.o" switch -q -c ticket/002; git -C "$R.o" commit -q --allow-empty -m blocker; git -C "$R.o" push -q origin ticket/002
+o=$(sc "$R" 003); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/003)" = "$(git -C "$R.git" rev-parse ticket/002)" ] && ok "stacked ticket bases on origin/ticket/<blocker>" || bad "stacked base (rc=$rc): $o"
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
 # skills must call cw pr/review/issues the sandbox-excluded way: python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" <sub>
 lint_cw() { # stdin: skill lines; prints offenders
