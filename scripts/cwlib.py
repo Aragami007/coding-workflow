@@ -326,6 +326,8 @@ def review_base(root, n):
 
 
 PLUGIN_JSON = ".claude-plugin/plugin.json"
+CONTEXT = 3  # lines of context in a fingerprint: where a hunk sits is told by its neighbours
+DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff"]  # the same hunks on any machine
 STRING = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
 ENTRY = re.compile(rb'\s*:\s*')
 
@@ -385,8 +387,8 @@ def _normal(f):
 
 
 def _manifest_diff(cwd, base, tip):
-    """The plugin.json section of the diff from `base` to `tip` with its release version masked in both copies: None when
-    a copy is missing (kept as git shows it), [] when only the version changed."""
+    """The plugin.json hunks of the diff from `base` to `tip` with its release version masked in both copies: None when
+    a copy is missing (kept as git shows it), [] when only the version changed. Raises RuntimeError when git fails."""
     blobs = [subprocess.run(["git", "show", f"{ref}:{PLUGIN_JSON}"], cwd=cwd, capture_output=True) for ref in (base, tip)]
     if any(b.returncode for b in blobs):
         return None
@@ -396,18 +398,20 @@ def _manifest_diff(cwd, base, tip):
     with tempfile.TemporaryDirectory(prefix="cw-fp-") as tmp:
         (Path(tmp) / "a").write_bytes(old)
         (Path(tmp) / "b").write_bytes(new)
-        r = subprocess.run(["git", "diff", "--no-index", "-U1", "--no-color", "--no-ext-diff", "a", "b"], cwd=tmp, capture_output=True)
+        r = subprocess.run(["git", "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True)
+    if r.returncode not in (0, 1):
+        raise RuntimeError(f"git diff --no-index failed: {r.stderr.decode(errors='replace').strip()}")
     lines = r.stdout.splitlines(keepends=True)
     return lines[next((i for i, ln in enumerate(lines) if ln.startswith(b"@@")), len(lines)):]
 
 
 def fingerprint(cwd, base, tip="HEAD"):
     """The fingerprint of a ticket's own change: a hash of the diff from `base` to `tip` (a commit; every read is of that
-    commit, never of the checkout), with one line of context and no hunk numbers or blob ids, so a merge of main elsewhere
-    keeps it and a whitespace edit or a hunk moved to other lines does not. plugin.json is compared without its release
+    commit, never of the checkout), with three lines of context and no hunk numbers or blob ids, so a merge of main away
+    from the change keeps it and a whitespace edit or a hunk moved to other lines does not. plugin.json is compared without its release
     version. '' when there is no diff. Plumbing (diff-tree), so no user diff config; the diff stays bytes.
     Spec compliance: the verdict is tied to this value."""
-    r = subprocess.run(["git", "diff-tree", "-p", "-U1", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", base, tip],
+    r = subprocess.run(["git", "diff-tree", "-p", f"-U{CONTEXT}", "--full-index", "--no-renames", *DIFF_FLAGS, base, tip],
                        cwd=cwd, capture_output=True)
     if r.returncode or not r.stdout:
         return ""
@@ -420,11 +424,16 @@ def fingerprint(cwd, base, tip="HEAD"):
             cur.append(line)
     head, out = b"diff --git a/%s b/%s" % (PLUGIN_JSON.encode(), PLUGIN_JSON.encode()), []
     for f in files:
-        hunks = _manifest_diff(cwd, base, tip) if f[0].rstrip(b"\r\n") == head else None
+        try:
+            hunks = _manifest_diff(cwd, base, tip) if f[0].rstrip(b"\r\n") == head else None
+        except RuntimeError:
+            return ""
         if hunks is None:
             out += _normal(f)
-        elif hunks:  # a version-only change leaves none and the file drops out
-            out += [f[0], b"--- a/%s\n" % PLUGIN_JSON.encode(), b"+++ b/%s\n" % PLUGIN_JSON.encode()] + _normal(hunks)
+        elif hunks:  # a version-only change leaves none and the file drops out; modes stay in the header
+            out += _normal(f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))] + hunks)
+        elif any(ln.startswith((b"old mode", b"new mode")) for ln in f):
+            out += _normal(f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))])
     return hashlib.sha256(b"".join(out)).hexdigest()[:40] if out else ""
 
 

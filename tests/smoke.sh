@@ -192,8 +192,8 @@ Spec compliance: fail: edited on GitHub"); [ $? = 1 ] && echo "$o" | grep -q 'mo
 o=$(cd "$T/sc" && printf 'Summary\r\nSpec compliance: pass %s\r\n' "$FP" | bash "$P/scripts/check-spec-compliance.sh" ticket/050 main - 2>&1); [ $? = 0 ] && ok "spec-compliance accepts a CRLF body" || bad "spec-compliance crlf: $o"
 printf 'Summary\nSpec compliance: pass %s\n' "$FP" > "$T/sc.body"; o=$(cd "$T/sc" && bash "$P/scripts/check-spec-compliance.sh" ticket/050 main "$T/sc.body" 2>&1); [ $? = 0 ] && ok "spec-compliance reads the body from a file" || bad "spec-compliance file: $o"
 o=$(scx x "" feature/x); [ $? = 0 ] && ok "spec-compliance passes a non-ticket head" || bad "spec-compliance non-ticket: $o"
-# main moves next to the ticket's change (a.txt line 12, a version bump) and is merged in; then the version is set again: still the same fingerprint
-sg checkout -q main; sed -i '12s/.*/twelve/' "$T/sc/src/a.txt"; sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "main moves"
+# main moves near the ticket's change (a.txt line 14, a version bump) and is merged in; then the version is set again: still the same fingerprint
+sg checkout -q main; sed -i '14s/.*/fourteen/' "$T/sc/src/a.txt"; sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "main moves"
 sg checkout -q ticket/050; sg merge -q --no-edit main; sed -i 's/0.2.13/0.2.14/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.14"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance still passes after a merge of main next to the change and a version change" || bad "spec-compliance after merge: $o"
 sed -i '20s/.*/changed/' "$T/sc/src/b.txt"; sg commit -qam "code change after the verdict"
@@ -230,6 +230,19 @@ o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a nes
 # the fingerprint is of the commit that was reviewed, whatever HEAD is now
 scfix; X=$(git -C "$T/sc" rev-parse HEAD); B=$(git -C "$T/sc" merge-base main HEAD); FP=$(fpl "$B"); sed -i '20s/.*/later/' "$T/sc/src/b.txt"; sg commit -qam later
 [ -n "$FP" ] && [ "$(fpl "$B" "$X")" = "$FP" ] && [ "$(fpl "$B" HEAD)" != "$FP" ] && ok "fingerprint of a given commit ignores the current HEAD" || bad "fingerprint of tip: want=$FP got=$(fpl "$B" "$X") head=$(fpl "$B" HEAD)"
+# an edit moved to another block with similar neighbours is told apart by its wider context
+scfix; sg checkout -q main; printf 'x\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n' > "$T/sc/src/c.txt"; sg add src/c.txt; sg commit -qm c; sg checkout -q ticket/050; sg merge -q --no-edit main
+sed -i '3s/.*/y/' "$T/sc/src/c.txt"; sg commit -qam "edit 3"; FP=$(scfp)
+sed -i '3s/.*/x/;9s/.*/y/' "$T/sc/src/c.txt"; sg commit -qam "edit 9"; FP2=$(scfp)
+[ -n "$FP" ] && [ "$FP" != "$FP2" ] && ok "fingerprint: the same edit in another block of repeated lines differs" || bad "block move: $FP $FP2"
+# git settings do not change the fingerprint: this manifest edit has other hunks under diff.algorithm=patience
+scfix; sg checkout -q main; printf '}\nz\nz\n}\nx\nz\ny\nw\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam m1
+sg checkout -q ticket/050; sg merge -q --no-edit main; B=$(git -C "$T/sc" merge-base main HEAD); printf 'w\nz\ny\nz\n}\n}\nx\nz\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam m2
+F1=$(fpl "$B"); F2=$(cd "$T/sc" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.algorithm GIT_CONFIG_VALUE_0=patience python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.fingerprint('.', sys.argv[1]))" "$B")
+[ -n "$F1" ] && [ "$F1" = "$F2" ] && ok "fingerprint: a manifest edit hashes the same under another diff.algorithm" || bad "diff config: $F1 $F2"
+# a mode change of plugin.json is part of the fingerprint
+scfix; FP=$(scfp); chmod +x "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "mode"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a mode change of plugin.json is a change" || bad "manifest mode: $o"
 # only the root manifest is exempt: a manifest of the same name in another folder is code
 scfix; FP=$(scfp); mkdir -p "$T/sc/fixtures/.claude-plugin"; printf '{"version": "1"}\n' > "$T/sc/fixtures/.claude-plugin/plugin.json"; sg add -A; sg commit -qm "a fixture manifest"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a plugin.json in another folder is part of the fingerprint" || bad "spec-compliance other manifest: $o"
@@ -401,6 +414,10 @@ pvfix "$T/pe" yes; rm -f "$T/gh.created"; pvstate "$T/pe" spec_verdict=pass spec
 # the version cw pr sets is the top-level one, whatever the key order
 pvfix "$T/pvn" nested; rm -f "$T/gh.created"; o=$(pvcw "$T/pvn"); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$T/pvn.git" show ticket/040:.claude-plugin/plugin.json | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["version"],d["dependencies"][0]["version"])')" = "0.2.15 1" ] && ok "cw pr sets the top-level version and leaves a nested version before it alone" || bad "nested version: rc=$rc $o"
+pvfix "$T/pvc" yes; rm -f "$T/gh.created"
+printf '{\r\n  "name": "x",\r\n  "version": "0.2.12"\r\n}\r\n' > "$T/pvc/.worktrees/ticket-040/.claude-plugin/plugin.json"; git -C "$T/pvc/.worktrees/ticket-040" commit -qam "crlf manifest"
+o=$(pvcw "$T/pvc"); rc=$?; git --git-dir="$T/pvc.git" show ticket/040:.claude-plugin/plugin.json > "$T/pvc.json"
+[ $rc = 0 ] && grep -q '"version": "0.2.15"' "$T/pvc.json" && [ "$(grep -c $'\r' "$T/pvc.json")" = 4 ] && ok "cw pr keeps CRLF line endings when it sets the version" || bad "crlf version: rc=$rc $o $(od -c "$T/pvc.json")"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
 cat > "$T/nodejson.py" <<'PYJ'
@@ -415,7 +432,7 @@ PYJ
 cat > "$T/bin/node" <<NODE
 #!/bin/sh
 echo "node \$*" >> "$T/node.log"
-case "\$*" in *adversarial-review*) python3 "$T/nodejson.py"; exit \${NODE_RC:-0};; esac
+case "\$*" in *adversarial-review*) [ -z "\${NODE_COMMIT:-}" ] || { echo moved > "\$NODE_COMMIT/src/moved2.py"; git -C "\$NODE_COMMIT" add src; git -C "\$NODE_COMMIT" commit -q -m moved2; }; python3 "$T/nodejson.py"; exit \${NODE_RC:-0};; esac
 echo "REVIEW OUT in \$(pwd)"
 exit \${NODE_RC:-0}
 NODE
@@ -442,6 +459,8 @@ SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; r
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "the same diff failing again is not a second fix attempt" || bad "same fp twice: $(r1 phase)"
 wcommit 1; SPEC_OUT='- spec: fail: still no test' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "fix attempt 1 fails: still fixing" || bad "fix 1: $(r1 phase)"
 wcommit 2; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && ok "2 failed fix attempts: phase=blocked-review, and cw review says so" || bad "fix 2: $(r1 phase) $o"
+HC=$(git -C "$W" rev-parse HEAD); BR=$(git -C "$W" branch --show-current); (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_verdict=none spec_failed= >/dev/null); o=$(NODE_COMMIT=$W cwx review 001); rc=$?; git -C "$W" checkout -q -B "$BR" "$HC"
+[ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Codex spec pass runs records nothing" || bad "codex branch moved: rc=$rc $(r1 spec_verdict) $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null)
 SPEC_OUT= cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ -n "$(r1 spec_reasons)" ] && [ "$(r1 phase)" = fixing ] && ok "no final spec line counts as a fail with a reason" || bad "no spec line: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 phase=review spec_failed= >/dev/null); SPEC_OUT='- `spec: pass`' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line in backticks parses" || bad "backtick pass: $(r1 spec_verdict)"
