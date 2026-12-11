@@ -365,7 +365,12 @@ def run_in(args, cwd, stdin):
 
 def is_merged(root, n):
     """A merged ticket/NNN PR (any of several) or phase=merged in the state file. A failed lookup is not merged."""
-    return load(root, n).get("phase") == "merged" or bool(
+    try:
+        if load(root, n).get("phase") == "merged":
+            return True
+    except OSError:  # state dir missing and not creatable: fall back to GitHub
+        pass
+    return bool(
         gh_json(["pr", "list", "--head", f"ticket/{n}", "--state", "merged", "--json", "number", "--limit", "1"], root, []))
 
 
@@ -404,10 +409,10 @@ def sync_issues(root):
                 lines.append(f"{n}: #{num} unreadable")
             elif view.get("title") != title or cur.strip() != body.strip():
                 retitle = view.get("title") != title
-                rcs = [run_in(["gh", "issue", "edit", num, "--title", title], root, None)[0]] if retitle else []
-                if cur.strip() != body.strip():
-                    rcs.append(run_in(["gh", "issue", "edit", num, "--body-file", "-"], root, body)[0])
-                lines.append(f"{n}: #{num} edit failed" if any(rcs) else f"{n}: {'retitled' if retitle else 'updated'} #{num}")
+                args = ["gh", "issue", "edit", num] + (["--title", title] if retitle else []) \
+                    + (["--body-file", "-"] if cur.strip() != body.strip() else [])
+                rc = run_in(args, root, body)[0]  # one call: title and body change together or not at all
+                lines.append(f"{n}: #{num} edit failed" if rc else f"{n}: {'retitled' if retitle else 'updated'} #{num}")
             else:
                 lines.append(f"{n}: ok #{num}")
     return lines
