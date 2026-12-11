@@ -24,6 +24,8 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 4. Present these candidates to the user, in order of severity.
 
+5. **Save the findings (plugin patch).** Write them to `docs/retro/YYYY-MM-DD.md` (today's date). Create `docs/retro/` if it is missing. If the file exists, append a new `## Retro <n>` heading; never overwrite. Write each finding as a bullet with an `Outcome: open` line. Print the file path. Commit nothing. In a ticket worktree the scope guard blocks this write: skip the save and tell the user to rerun the retro from the main checkout.
+
 ## Reference
 
 ### Implementation vs Review
