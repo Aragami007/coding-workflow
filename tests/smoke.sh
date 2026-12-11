@@ -2,6 +2,7 @@
 # Fixture-repo checks for hooks, setup and cw. Prints FAIL lines; exit 1 on any.
 set -u
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE   # pre-push sets these; the fixture must not touch the real repo
+# bare fixture repos are read with --git-dir: git refuses an implicit bare repo when safe.bareRepository=explicit
 [ -n "${SMOKE_CRASH:-}" ] && exit 3   # simulates a crash before any output
 P=$(cd "$(dirname "$0")/.." && pwd); H="python3 $P/scripts/hook.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T"; fails=0
@@ -475,7 +476,7 @@ echo '[]' > "$GH/prs"
 R=$T/s1; sf "$R"; mkdir -p "$R.o/docs/tickets"
 printf '# 002: late\nBlocked by: none\nBuilder: codex\n## Data shape\nx\n## Delivers\nx\n## May edit\n- a\n## Must not touch\nx\n## Check\nx\n' > "$R.o/docs/tickets/002-late.md"
 git -C "$R.o" add -A; git -C "$R.o" commit -qm "late ticket"; git -C "$R.o" push -q origin main
-o=$(sc "$R" 002); rc=$?; tip=$(git -C "$R.git" rev-parse main)
+o=$(sc "$R" 002); rc=$?; tip=$(git --git-dir="$R.git" rev-parse main)
 [ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/002)" = "$tip" ] && ok "cw start bases the worktree on origin/main when local main is behind" || bad "fresh base (rc=$rc tip=$tip got=$(git -C "$R" rev-parse ticket/002 2>&1)): $o"
 [ "$(git -C "$R" rev-parse main)" = "$tip" ] && ok "cw start fast-forwards local main" || bad "local main not fast-forwarded"
 R=$T/s2; sf "$R"; git -C "$R.o" commit -q --allow-empty -m remote; git -C "$R.o" push -q origin main; git -C "$R" commit -q --allow-empty -m local
@@ -486,7 +487,7 @@ o=$(sc "$R" 009); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'docs/tickets/009-' && echo "$o" | grep -q 'main' && [ ! -d "$R/.worktrees/ticket-009" ] && ok "cw start refuses a ticket missing on the base, naming base and file" || bad "missing ticket (rc=$rc): $o"
 R=$T/s4; sf "$R"; git -C "$R.o" switch -q -c ticket/002; git -C "$R.o" commit -q --allow-empty -m blocker; git -C "$R.o" push -q origin ticket/002
 o=$(sc "$R" 003); rc=$?
-[ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/003)" = "$(git -C "$R.git" rev-parse ticket/002)" ] && ok "stacked ticket bases on origin/ticket/<blocker>" || bad "stacked base (rc=$rc): $o"
+[ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/003)" = "$(git --git-dir="$R.git" rev-parse ticket/002)" ] && ok "stacked ticket bases on origin/ticket/<blocker>" || bad "stacked base (rc=$rc): $o"
 # 015: a stacked ticket exists only on origin/main; ticket/001 was cut before it landed
 R=$T/s5; sf "$R"
 git -C "$R.o" switch -qc ticket/001; git -C "$R.o" commit -q --allow-empty -m blocker; git -C "$R.o" push -q "$R" ticket/001; git -C "$R.o" switch -q main

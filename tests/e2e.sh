@@ -165,7 +165,7 @@ fi
 
 # a later commit on origin, so cw start has to take a fresh base
 git clone -q "$REMOTE" "$T/other" && git -C "$T/other" commit -q --allow-empty -m "later" && git -C "$T/other" push -q origin main || bad "fixture: later commit on origin"
-M=$(git -C "$REMOTE" rev-parse main)
+M=$(git --git-dir="$REMOTE" rev-parse main)
 [ "$M" != "$(git -C "$R" rev-parse main)" ] && ok "fixture: origin/main is ahead of local main" || bad "fixture: origin/main did not advance"
 
 # 3. cw start 001: fresh base, worktree, advisor
@@ -195,7 +195,7 @@ eq "pr 001: both runs exit 0" "$rc1 $rc2" "0 0"
 a=$(grep -n '^gh auth status' "$CALLS" | head -n1 | cut -d: -f1); p=$(grep -n '^git push' "$CALLS" | head -n1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$p" ] && [ "$a" -lt "$p" ] && ok "pr 001: gh auth is checked before the push" || bad "auth/push order: auth line '$a', push line '$p'"
 eq "pr 001: push has no -u" "$(grep '^git push' "$CALLS" | sort -u)" "git push origin ticket/001:ticket/001"
-eq "pr 001: branch is on the remote" "$(git -C "$REMOTE" rev-parse ticket/001)" "$C1"
+eq "pr 001: branch is on the remote" "$(git --git-dir="$REMOTE" rev-parse ticket/001)" "$C1"
 eq "pr 001: one PR after two runs" "$(grep -c '^gh pr create' "$CALLS")" 1
 grep '^gh pr create' "$CALLS" | grep -q -- '--base main --head ticket/001 --title 001: words ' && ok "pr 001: base main, head ticket/001, titled from the ticket" || bad "pr create args: $(grep '^gh pr create' "$CALLS")"
 
