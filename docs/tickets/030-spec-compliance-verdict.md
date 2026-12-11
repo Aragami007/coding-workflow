@@ -10,8 +10,9 @@ Spec: docs/specs/merge-queue.md
 its ticket's Delivers, May edit and Check say, and what its Spec says. The
 reviewer ends with one final line, `spec: pass` or `spec: fail: <reasons>`.
 
-**Fingerprint**: `git patch-id --stable` of the ticket's own diff against its
-Review base, leaving out the `version` line of
+**Fingerprint**: a hash of the ticket's own diff against its Review base (three
+lines of context, no hunk line numbers, so whitespace and a moved hunk change
+it; `git patch-id` ignores both), leaving out the top-level `version` of
 `.claude-plugin/plugin.json`. For a PR into `main` the Review base is
 `merge-base(origin/main, HEAD)`; for a stacked PR it is the merge-base with
 the PR's base branch, so a restack keeps the same fingerprint. Merging

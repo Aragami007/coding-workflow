@@ -76,7 +76,7 @@ The commit a ticket's diff is reviewed and scope-checked against: the merge-base
 _Avoid_: start commit, diff base
 
 **Fingerprint**:
-`git patch-id --stable` of a ticket's own diff against its Review base, without the `version` line of `.claude-plugin/plugin.json`. It stays the same through a merge of `main`, a version change and a restack, and changes with any change to the ticket's code, so it ties a Spec compliance verdict to one diff.
+A hash of a ticket's own diff against its Review base (three lines of context, no hunk numbers), without the top-level `version` of `.claude-plugin/plugin.json`. It stays the same through a merge of `main` away from the change, a version change and a restack, and changes with any change to the ticket's code, whitespace included, so it ties a Spec compliance verdict to one diff.
 _Avoid_: hash, checksum, patch id
 
 **Spec compliance**:
