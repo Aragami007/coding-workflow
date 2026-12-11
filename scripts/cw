@@ -117,7 +117,7 @@ def adv_cell(s):
 
 
 def usage_cell(s):
-    return L.tok(sum(s["usage"].values())) if L.transcripts_of(s) and s.get("usage") else "-"
+    return L.tok(sum(s["usage"].values())) if s.get("usage") else "-"
 
 
 def title_of(root, n):
@@ -142,7 +142,7 @@ def watch(n=None, once=False):
             if c != s.get("advisor_calls"):
                 L.update(root, s["ticket"], advisor_calls=c)
                 s["advisor_calls"] = c
-            u = L.usage_total(s) if L.transcripts_of(s) else None
+            u = L.usage_total(s)
             if u and u != s.get("usage"):
                 L.update(root, s["ticket"], usage=u)
                 s["usage"] = u
@@ -427,9 +427,6 @@ def status(args):
         if t:
             s = L.load(cwd, t[0])
             adv = f" · adv {L.advisor_total(s)}" if s.get("advisor") else ""
-            u = L.usage_total(s) if L.transcripts_of(s) else None
-            if u and u != s.get("usage"):
-                L.update(cwd, t[0], usage=u)
             print(f"{t[0]} · {s.get('phase', '-')} · check {s.get('check', '-')}{adv}")
     else:
         watch(args[0] if args[0] != "show" else None, once=True)
@@ -448,7 +445,9 @@ def main():
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
     elif c == "doctor": doctor()
     elif c == "review" and len(a) >= 2: review(pad(a[1]), a[3] if len(a) > 3 and a[2] == "--adversarial" else "" if a[2:3] == ["--adversarial"] else None)
-    elif c == "watch": watch(pad(a[1]) if len(a) > 1 else None)
+    elif c == "watch":
+        nums = [x for x in a[1:] if x != "--once"]
+        watch(pad(nums[0]) if nums else None, once="--once" in a)
     else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | review NNN [--adversarial FOCUS] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 

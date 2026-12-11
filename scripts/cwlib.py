@@ -308,29 +308,26 @@ USAGE_KEYS = (("input", "input_tokens"), ("output", "output_tokens"),
               ("cache_write", "cache_creation_input_tokens"), ("cache_read", "cache_read_input_tokens"))
 
 
-def usage_calls(path):
-    """Token counts of one transcript. A message repeated on several lines counts once, by message id (last line wins).
-    An unreadable file or a half-written line is skipped."""
-    seen = {}
-    try:
-        for line in open(path):
-            if '"usage"' not in line:
-                continue
-            try:
-                m = json.loads(line).get("message", {})
-                if m.get("id") and isinstance(m.get("usage"), dict):
-                    seen[m["id"]] = m["usage"]
-            except (ValueError, AttributeError):
-                continue
-    except (OSError, TypeError):
-        pass
-    return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS}
-
-
 def usage_total(s):
-    """Token counts summed over the ticket's transcripts."""
-    parts = [usage_calls(p) for p in transcripts_of(s)]
-    return {k: sum(p[k] for p in parts) for k, _ in USAGE_KEYS}
+    """Token counts over the ticket's transcripts, or None when none can be read.
+    A message id counts once across all transcripts (last line wins). Unreadable files and half-written lines are skipped."""
+    seen, readable = {}, False
+    for path in transcripts_of(s):
+        try:
+            with open(path, "rb") as f:
+                for raw in f:
+                    if b'"usage"' not in raw:
+                        continue
+                    try:
+                        m = json.loads(raw.decode()).get("message", {})
+                        if m.get("id") and isinstance(m.get("usage"), dict):
+                            seen[m["id"]] = m["usage"]
+                    except (ValueError, AttributeError):  # includes UnicodeDecodeError
+                        continue
+            readable = True
+        except (OSError, TypeError):
+            continue
+    return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS} if readable else None
 
 
 def tok(n):
