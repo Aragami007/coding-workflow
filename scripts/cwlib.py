@@ -187,6 +187,11 @@ def _rev(root, ref):
     return out if rc == 0 else None
 
 
+def _ticket_path_at(root, n, ref):
+    _, out = sh(["git", "ls-tree", "--name-only", ref, "docs/tickets/"], root)
+    return next((x for x in out.splitlines() if re.fullmatch(rf"docs/tickets/{re.escape(n)}-[^/]*\.md", x)), None)
+
+
 def fresh_base(root, n):
     """Fetch, then return (commit, label, ticket_text) to base a new ticket worktree on.
     main is fast-forwarded to origin/main when behind; a diverged main raises NoBase.
@@ -196,7 +201,15 @@ def fresh_base(root, n):
         if r.returncode:
             raise NoBase(f"git fetch origin failed: {(r.stderr or r.stdout).strip()}")
     tf = ticket_file(root, n)
-    b = base_branch(root, n, tf.read_text() if tf else None)
+    text = tf.read_text() if tf else None
+    from_origin = False
+    if not tf:
+        path = _ticket_path_at(root, n, "origin/main")
+        if path:
+            rc, out = sh(["git", "show", f"origin/main:{path}"], root)
+            if rc == 0:
+                text, from_origin = out, True
+    b = base_branch(root, n, text)
     if b == "main":
         local, remote = _rev(root, "main"), _rev(root, "origin/main")
         if local and remote and local != remote:
@@ -221,8 +234,9 @@ def fresh_base(root, n):
     sha = _rev(root, ref)
     if not sha:
         raise NoBase(f"base {label} does not exist.")
-    rc, out = sh(["git", "ls-tree", "--name-only", sha, "docs/tickets/"], root)
-    path = next((x for x in out.splitlines() if re.fullmatch(rf"docs/tickets/{re.escape(n)}-[^/]*\.md", x)), None)
+    path = _ticket_path_at(root, n, sha)
+    if not path and from_origin:
+        return sha, label, text
     if not path:
         raise NoBase(f"docs/tickets/{n}-*.md does not exist on {label} ({sha[:9]}). Commit and push the ticket to {label}, then rerun.")
     return sha, label, sh(["git", "show", f"{sha}:{path}"], root)[1]

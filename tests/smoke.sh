@@ -478,6 +478,13 @@ o=$(sc "$R" 009); rc=$?
 R=$T/s4; sf "$R"; git -C "$R.o" switch -q -c ticket/002; git -C "$R.o" commit -q --allow-empty -m blocker; git -C "$R.o" push -q origin ticket/002
 o=$(sc "$R" 003); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/003)" = "$(git -C "$R.git" rev-parse ticket/002)" ] && ok "stacked ticket bases on origin/ticket/<blocker>" || bad "stacked base (rc=$rc): $o"
+# 015: a stacked ticket exists only on origin/main; ticket/001 was cut before it landed
+R=$T/s5; sf "$R"
+git -C "$R.o" switch -qc ticket/001; git -C "$R.o" commit -q --allow-empty -m blocker; git -C "$R.o" push -q "$R" ticket/001; git -C "$R.o" switch -q main
+printf '# 002: late stack\nBlocked by: #001\nBuilder: codex\n## Data shape\nx\n## Delivers\nx\n## May edit\n- a\n## Must not touch\nx\n## Check\nx\n' > "$R.o/docs/tickets/002-late.md"
+git -C "$R.o" add -A; git -C "$R.o" commit -qm "late stacked ticket"; git -C "$R.o" push -q origin main
+o=$(sc "$R" 002); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/002)" = "$(git -C "$R" rev-parse ticket/001)" ] && ok "cw start stacks a ticket missing from local main on ticket/001" || bad "late stacked base (rc=$rc): $o"
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
 # skills must call cw pr/review/issues the sandbox-excluded way: python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" <sub>
 lint_cw() { # stdin: skill lines; prints offenders
