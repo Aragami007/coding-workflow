@@ -1800,7 +1800,7 @@ rr; mkdir -p "$RN/.git/coding-workflow/state"; echo '{"ticket":"001","phase":"bl
 mksy "$T/sy35b" 0 real
 python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))' "$S/.git/coding-workflow/state/001.json"
 o=$(sy)
-[ "$(syst phase)" = blocked-timeout ] && [ "$(syst blocked_from)" = blocked-sync ] && echo "$o" | grep -q -- 'cw start 001 --extend' && ok "a sync conflict keeps the limit block and names --extend" || bad "sync over limit block: $(syst phase) $o"
+[ "$(syst phase)" = blocked-timeout ] && [ "$(syst blocked_from)" = ci ] && echo "$o" | grep -q -- 'cw start 001 --extend' && ok "a sync conflict keeps the limit block and names --extend" || bad "sync over limit block: $(syst phase) $o"
 python3 - "$P" "$LM" <<'PY' && ok "parallel state writes of one ticket lose nothing" || bad "state writes are not locked"
 import subprocess, sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
@@ -1813,6 +1813,42 @@ PY
 rm -f "$LS/009.json"
 lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci"}'
 o=$(lms 001 --extend 30 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001 --resume-ci" ] && [ "$(lmg 001 timeout)" = 30 ] && [ "$(lmg 001 phase)" = '"ci"' ] && ok "--extend of a ticket blocked at ci resumes step 8 with the new minutes" || bad "extend ci: '$o'"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"pr"}'
+o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q -- '--resume-ci' && [ "$(lmg 001 phase)" = '"ci"' ] && ok "a ticket blocked at pr resumes at step 8" || bad "extend pr: '$o'"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci","spec_verdict":"fail"}'
+o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q '/code:build 001' && ! echo "$o" | grep -q -- '--resume-ci' && ok "a review that failed on a blocked ticket is fixed by a build, not skipped" || bad "extend spec fail: '$o'"
+lmset 001 '{"spec_verdict":"pass"}'
+python3 - "$P" "$LM" <<'PY' && ok "a later phase moves the resume point of a limit block only to a PR phase" || bad "later phase over a limit block"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+d = sys.argv[2]
+def state(**kw):
+    L.update(d, "009", **kw)
+    s = L.load(d, "009")
+    return s.get("phase"), s.get("blocked_from")
+L.update(d, "009", phase="ci")
+assert state(phase="blocked-timeout") == ("blocked-timeout", "ci")
+for later in ("blocked-sync", "blocked-rebase", "blocked-ci", "fixing", "blocked-budget"):
+    assert state(phase=later) == ("blocked-timeout", "ci"), later
+assert state(phase="ci-pass") == ("blocked-timeout", "ci-pass")
+assert state(phase="merged")[0] == "merged"
+PY
+rm -f "$LS/009.json"
+python3 - "$P" "$LM" <<'PY' && ok "a phase written during the usage recount is the one a limit block remembers" || bad "stale blocked_from"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+d = sys.argv[2]
+L.update(d, "009", phase="ci", budget=100, transcripts=[])
+def slow_count(state):
+    L.update(d, "009", phase="ci-pass")
+    return {"input": 500}
+L.usage_total = slow_count
+assert L.limit_hit(d, "009") == "blocked-budget"
+assert L.load(d, "009")["blocked_from"] == "ci-pass"
+PY
+rm -f "$LS/009.json"
 LW="$LM/.worktrees/ticket-002"; lmset 002 '{"limit_start":1}'
 expect "a ticket with no limits is never denied" 0 lmb ls
 [ "$(lmg 002 phase)" = '"queued"' ] && ok "no limits: phase unchanged" || bad "no limits phase: $(lmg 002 phase)"

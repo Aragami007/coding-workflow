@@ -94,9 +94,14 @@ def update(cwd, n, **kw):
     with open(d / f"{n}.state.lock", "w") as lock:  # not ticket_lock: cw pr and cw review call this while holding it
         fcntl.flock(lock, fcntl.LOCK_EX)
         s = load(cwd, n)
-        # only cw start (which passes blocked_from) and a merge lift a limit block; any other phase is just where it resumes
-        if s.get("phase") in LIMIT_PHASES and kw.get("phase", "merged") != "merged" and "blocked_from" not in kw:
-            kw["blocked_from"] = kw.pop("phase")
+        phase = kw.get("phase")
+        if s.get("phase") in LIMIT_PHASES:  # only cw start (which passes blocked_from) and a merge lift a limit block
+            if phase and phase != "merged" and "blocked_from" not in kw:
+                del kw["phase"]
+                if phase in PR_OPEN:  # any other later phase (a sync or CI block, a fix) must not hide that the PR exists
+                    kw["blocked_from"] = phase
+        elif phase in LIMIT_PHASES:
+            kw["blocked_from"] = s.get("phase")  # read under the lock: a phase written during a Usage recount counts
         s.update(kw)
         s["ticket"] = n
         tmp = d / f".{n}.tmp"
@@ -257,6 +262,7 @@ def blockers_of(main_root, n, text=None):
     return re.findall(r"#?(\d+)", m.group(1)) if m else []
 
 
+PR_OPEN = ("pr", "ci", "ci-pass")  # the build's own phases once its PR is open
 PR_LATE = ("pr", "ci", "ci-pass", "blocked-ci", "merged")  # phases that mean the ticket's PR exists (cw run: far enough to stack on)
 
 
@@ -634,7 +640,7 @@ def limit_hit(cwd, n, transcript=None, recount=False):
         if usage and sum(usage.values()) >= s["budget"]:
             hit = "blocked-budget"
     if hit:
-        kw.update(phase=hit, blocked_from=s.get("phase"), last_activity=t)
+        kw.update(phase=hit, last_activity=t)
     if kw:
         update(cwd, n, **kw)
     return hit

@@ -86,8 +86,9 @@ def start(n, flags=(), extend=None):
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     advisor = "opus" if builder == "claude" else None
-    # PR is open and CI is running (or passed, when a limit blocked it after that): build step 8 only
-    resume = st.get("blocked_from") in ("ci", "ci-pass") if blocked else st.get("phase") == "ci"
+    # PR is open and CI is running, or a limit blocked the build after its PR: build step 8 only.
+    # A failed review needs the whole build, which fixes it.
+    resume = st.get("blocked_from") in L.PR_OPEN and st.get("spec_verdict") != "fail" if blocked else st.get("phase") == "ci"
     keep = resume or blocked  # the same build goes on: its transcripts, and so its usage, stay
     if keep:  # an earlier --extend stays
         limits["budget"] = max(limits["budget"] or 0, st.get("budget") or 0) or None
@@ -500,7 +501,7 @@ def restack(n):
     print(f"old tip {old}\nnew tip {new}\nPR: {prs[0].get('url', '') if prs else 'no open PR'}")
 
 
-SYNC_PHASES = ("pr", "ci", "ci-pass")
+SYNC_PHASES = L.PR_OPEN
 
 
 def version_only_merge(wt, ver):
