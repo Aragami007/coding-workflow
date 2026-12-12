@@ -1,4 +1,4 @@
-# 040: Spec-compliance hardening before auto-merge trusts it
+# 040: Spec-compliance hardening and a single review call
 Blocked by: #032
 Builder: claude
 Effort: high
@@ -13,6 +13,15 @@ fix these here.
 
 ## Delivers
 Each with a test that fails first:
+- **One review, not two.** For a Claude build, `cw review NNN` makes a single
+  Codex call (`adversarial-review --json`) whose focus asks for both the code
+  review (correctness, naming against `GLOSSARY.md`, scope against the
+  ticket) and the spec-compliance verdict against the ticket and its spec.
+  It prints the findings in readable form, as the plain review did, and reads
+  the verdict from the same output. The separate plain `review` run is gone.
+  The user's `--adversarial FOCUS` is added to that one focus. The Claude
+  path (Codex build) is already one call and stays so. Same safety, half the
+  Codex time and quota per review.
 - `cw pr` pushes exactly the commit it validated
   (`git push origin <validated sha>:refs/heads/ticket/NNN`), never the moving
   branch ref; a commit that lands meanwhile makes it refuse.
@@ -39,6 +48,7 @@ Each with a test that fails first:
   ticket alone.
 
 ## May edit
+- docs/design.md
 - scripts/cw
 - scripts/cwlib.py
 - scripts/check-spec-compliance.sh
@@ -57,4 +67,7 @@ Each with a test that fails first:
 ## Check
 - `bash tests/smoke.sh` has no FAIL lines; one new case per Delivers item,
   each failing before its fix.
+  For the single review: the stub companion is called once per `cw review`
+  of a Claude build (never `review` then `adversarial-review`), its findings
+  are printed, and its verdict is recorded.
 - `bash tests/e2e.sh stub` passes.
