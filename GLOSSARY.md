@@ -167,6 +167,10 @@ _Avoid_: mount point, ghost file
 **State dir**:
 `<main checkout>/.git/coding-workflow/state/`, holding one JSON state file and an optional PR body (`NNN.pr.md`) per ticket.
 
+**Evidence bundle**:
+The folder `cw diagnose NNN` writes under the state dir, `diagnose/NNN-<timestamp>/`, with a `README.md` index: what a person needs to understand a stuck ticket without re-running it. Token-like strings are masked in it.
+_Avoid_: dump, report, log bundle
+
 **Shim**:
 `scripts/cw-shim`, installed as `~/.local/bin/cw`, which runs the newest installed plugin version's `cw`.
 _Avoid_: wrapper, launcher

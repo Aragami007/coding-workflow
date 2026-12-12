@@ -1046,6 +1046,10 @@ PY
 o=$(cd "$RF" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); echo "$o" | grep -q '^ok   settings' && ok "cw doctor passes the settings line after refresh" || bad "doctor settings after: $o"
 b=$(md5sum "$RF/.claude/settings.json"); o=$(cd "$RF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
 [ -z "$o" ] && [ "$b" = "$(md5sum "$RF/.claude/settings.json")" ] && ok "second refresh prints nothing and changes nothing" || bad "second refresh: $o"
+# the plugin's own repo runs its gates from scripts/ (ci.yml): refresh there adds no gates.yml and no .code/ gate scripts
+SELF=$T/selfrepo; mkdir -p "$SELF"; git -C "$P" archive HEAD | tar -x -C "$SELF"; rm -f "$SELF/.github/workflows/gates.yml" "$SELF"/.code/check-*.sh "$SELF/.code/cwlib.py"
+o=$(cd "$SELF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+[ ! -e "$SELF/.github/workflows/gates.yml" ] && [ ! -e "$SELF/.code/check-version.sh" ] && [ ! -e "$SELF/.code/cwlib.py" ] && ok "refresh in the plugin's own repo adds no gates.yml or .code gate scripts" || bad "self refresh: $o $(ls "$SELF/.code" "$SELF/.github/workflows")"
 # 020: --refresh updates the plugin's own .code/ files, never repo-owned ones
 RC="$T/rc020"; mkdir -p "$RC" && echo "x = 1" > "$RC/a.py"
 (cd "$RC" && python3 "$P/scripts/setup.py" >/dev/null 2>&1)
@@ -1774,4 +1778,139 @@ ex = json.load(open(sys.argv[1]))["sandbox"]["excludedCommands"]
 for r in ('python3 */scripts/cw codex *', 'python3 "*/scripts/cw" codex *', 'rtk python3 */scripts/cw codex *', 'rtk python3 "*/scripts/cw" codex *'):
     assert r in ex, r
 PY
+# cw diagnose: the evidence bundle of a stuck ticket
+DG=$T/dg; DH=$T/dghome; DB=$T/dgbin; mkdir -p "$DG/docs/tickets" "$DH/.claude" "$DB"
+printf '# 001: alpha\nBlocked by: none\n\n## May edit\n- a.txt\n' > "$DG/docs/tickets/001-alpha.md"
+printf '# 002: beta\nBlocked by: none\n' > "$DG/docs/tickets/002-beta.md"
+(cd "$DG" && git init -q -b main . && echo one > a.txt && git add a.txt docs && git -c user.email=t@t -c user.name=t commit -qm "dg base" && git worktree add -q -b ticket/001 .worktrees/ticket-001)
+DW=$DG/.worktrees/ticket-001; DS=$DG/.git/coding-workflow/state; mkdir -p "$DS/diagnose"
+echo two >> "$DW/a.txt"
+printf 'DGSECRET=hunter2-planted\n' > "$DW/.env"; mkdir -p "$DW/secrets"; echo dg-secret-file > "$DW/secrets/key"
+TOK=ghp_0123456789abcdefghijklmnopqrstuvwxyz
+python3 - "$DS" "$TOK" <<'EOF'
+import json, sys
+ds, tok = sys.argv[1], sys.argv[2]
+def call(i, cmd, out, err=False):
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": cmd}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": out, "is_error": err}]}}]
+rows = call("t1", "echo " + tok, tok + " sk-abcdefgh12345678 Bearer abc.def-ghi12345\n[exit 0]")
+rows += call("t2", "cat .env", "DGSECRET=hunter2-planted\n[exit 0]")
+rows += call("t3", "pytest -q tests/dg", "Traceback\nAssertionError: dg boom\n[exit 1]", True)
+rows += call("t4", "git add a.txt", "PreToolUse:Bash hook error: dg hook says no", True)
+rows += call("t5", "ls", "a.txt")
+rows.insert(0, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": "/x/.env", "content": "K=hunter2-planted"}}]}})
+rows.insert(1, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w2", "name": "Bash", "input": {"command": "echo K=hunter2-planted > .env"}}]}})
+rows.append({"type": "user", "permissionMode": "dg-bypass", "message": {"content": "hi"}})
+old = call("old9", "cat .env", "DGSECRET=hunter2-planted")
+open(ds + "/old.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in old))
+import os; os.utime(ds + "/old.jsonl", (1, 1))
+open(ds + "/t.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+json.dump({"ticket": "001", "phase": "red", "transcripts": [ds + "/old.jsonl", ds + "/t.jsonl"], "first_fail": ""}, open(ds + "/001.json", "w"))
+EOF
+echo "dg pr body" > "$DS/001.pr.md"; echo "dg stop note" > "$DS/001.stop.md"; echo "dg wrapped log $TOK" > "$DS/001.t1.log"; echo "DGSECRET=hunter2-planted" > "$DS/001.old9.log"; echo "DGSECRET=hunter2-planted" > "$DS/001.orphan.log"
+echo "{\"sandbox\":{\"enabled\":true},\"permissions\":{\"deny\":[\"Read(./dg-deny)\"]},\"env\":{\"X\":\"dg-env-value\"}}" > "$DH/.claude/settings.json"
+printf '#!/bin/sh\necho "9.9.9 (dg claude)"\n' > "$DB/claude"
+cat > "$DB/gh" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "pr list") echo '[{"number":7,"state":"OPEN","headRefOid":"0","url":"u"}]' ;;
+  "pr checks") echo '[{"name":"smoke","bucket":"fail","link":"https://x/actions/runs/99/job/1"}]' ;;
+  "run view") printf 'smoke\tstep\t2026-01-01T00:00:00Z ##[error]dg CI boom\n' ;;
+  "--version "*) echo "gh version 0.0-dg" ;;
+esac
+EOF
+chmod +x "$DB/gh" "$DB/claude"
+dg() { (cd "$DG" && HOME="$DH" PATH="$DB:$PATH" python3 "$P/scripts/cw" diagnose "$@" 2>&1); }
+o=$(dg 001); rc=$?; B=$(echo "$o" | head -n 1)
+[ $rc = 0 ] && [ -f "$B/README.md" ] && case $B in "$DS"/diagnose/001-*) true ;; *) false ;; esac && ok "cw diagnose prints the bundle path" || bad "diagnose (rc=$rc): $o"
+has() { grep -q -- "$2" "$B/$1" 2>/dev/null && ok "diagnose: $1 holds $3" || bad "diagnose: $1 lacks $3"; }
+has state.json '"phase": "red"' "the state file"
+has ticket.md '# 001: alpha' "the ticket"
+has git.txt 'a.txt | 1 +' "the diff stat"
+has git.txt 'dg base' "git log"
+has git.txt ' M a.txt\|modified: *a.txt' "git status"
+has transcript.jsonl 'pytest -q tests/dg' "the transcript tail"
+has commands.txt 'exit 1.*pytest -q tests/dg' "the commands and exit codes"
+has hooks.txt 'dg hook says no' "hook errors of the transcript"
+has hooks.txt 'dg wrapped log' "the command logs"
+has pr.md 'dg pr body' "the PR body"
+has stop.md 'dg stop note' "the stop note"
+has ci.txt 'dg CI boom' "the failed CI log"
+has env.txt '9.9.9 (dg claude)' "the claude version"
+has env.txt 'gh version 0.0-dg' "the gh version"
+has env.txt 'Read(./dg-deny)' "the permission settings"
+[ -f "$B/transcript.jsonl" ] && ! grep -rqE 'hunter2-planted|dg-secret-file|dg-env-value' "$B" && ! find "$B" -name '.env*' | grep -q . && ok "diagnose: no .env, secrets/ or settings env reaches the bundle" || bad "diagnose: a secret file reached the bundle"
+[ -f "$B/transcript.jsonl" ] && ! grep -rqE 'ghp_[0-9a-z]{8}|sk-abcdefgh|abc\.def-ghi' "$B" && ! echo "$o" | grep -q ghp_0 && grep -q masked "$B/transcript.jsonl" && ok "diagnose: token-like strings are masked in every file" || bad "diagnose: a token is not masked"
+has commands.txt 'exit 0: ls' "exit 0 of a call with no exit line"
+has env.txt 'dg-bypass' "the permission mode of the session"
+# an unwrapped failing call whose message matches no error word, and a gh that hangs
+python3 - "$DS" <<'EOF'
+import json, sys
+rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "cat nofile"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "content": "Exit code 1\ncat: nofile: No such file or directory", "is_error": True}]}}]
+open(sys.argv[1] + "/u.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+s = json.load(open(sys.argv[1] + "/001.json")); json.dump({**s, "transcripts": s["transcripts"] + [sys.argv[1] + "/u.jsonl"]}, open(sys.argv[1] + "/u.state", "w"))
+EOF
+cp "$DS/001.json" "$DS/001.keep"; cp "$DS/u.state" "$DS/001.json"; touch "$DS/u.jsonl"; mkdir -p "$T/hanggh"; printf '#!/bin/sh\nexec sleep 30\n' > "$T/hanggh/gh"; chmod +x "$T/hanggh/gh"
+u=$(cd "$DG" && HOME="$DH" PATH="$T/hanggh:$DB:$PATH" CW_GH_TIMEOUT=1 timeout 25 python3 "$P/scripts/cw" diagnose 001 2>&1); urc=$?
+[ $urc = 0 ] && echo "$u" | grep -q '^last command: cat nofile (exit 1)$' && echo "$u" | grep -q '^last error: cat: nofile: No such file' && ok "diagnose: a plain error line is reported, and a hanging gh does not stop the bundle" || bad "diagnose plain error (rc=$urc): $u"
+mv "$DS/001.keep" "$DS/001.json"; rm "$DS/u.jsonl" "$DS/u.state"
+[ "$(echo "$o" | wc -l)" = 6 ] && echo "$o" | grep -q '^phase: red$' && echo "$o" | grep -q '^last command: git add a.txt (error)$' && echo "$o" | grep -q '^last error: .*dg hook says no' && echo "$o" | grep -q '^CI: PR #7 fail$' && echo "$o" | grep -q '^versions: .*claude 9.9.9' && ok "diagnose: the summary is 5 lines and names the last failing command" || bad "diagnose summary: $o"
+# no worktree, no state: still a bundle, and it says what is missing; the failgh gh fails every call
+o=$(cd "$DG" && HOME="$DH" PATH="$DB:$PATH" PATH="$T/failgh:$PATH" python3 "$P/scripts/cw" diagnose 2 2>&1); rc=$?; B=$(echo "$o" | head -n 1)
+[ $rc = 0 ] && grep -q 'missing.*worktree' "$B/README.md" && grep -q '002: beta' "$B/ticket.md" && echo "$o" | grep -q '^phase: none' && ok "diagnose: a ticket with no worktree still writes a bundle that says so" || bad "diagnose no worktree (rc=$rc): $o"
+printf '#!/bin/sh\necho "$@" >> "%s/dg.ghlog"\nexit 1\n' "$T" > "$T/dg.gh"; mkdir -p "$T/loggh"; mv "$T/dg.gh" "$T/loggh/gh"; chmod +x "$T/loggh/gh"
+(cd "$DG" && git branch -q ticket/003 && git -C .worktrees/ticket-001 -c user.email=t@t -c user.name=t commit -qam dgw && git worktree add -q -b ticket/004 .worktrees/ticket-004 ticket/001)
+printf '# 004: delta\nBlocked by: #001\n' > "$DG/docs/tickets/004-delta.md"
+(cd "$DG" && HOME="$DH" PATH="$T/loggh:$DB:$PATH" python3 "$P/scripts/cw" diagnose 4 >/dev/null 2>&1)
+! grep -q 'ticket/001' "$T/dg.ghlog" && grep -q 'ticket/004' "$T/dg.ghlog" && ok "diagnose: gh is asked about the ticket's own PR only" || bad "diagnose gh calls: $(cat "$T/dg.ghlog" 2>&1)"
+# a session with no transcript in its state: the newest one of the worktree's project folder is used
+python3 -c "import json;p='$DS/001.json';s=json.load(open(p));s['transcripts']=[];json.dump(s,open(p,'w'))"
+slug=$(python3 -c "import re,os;print(re.sub(r'[^A-Za-z0-9]','-',os.path.realpath('$DW')))"); mkdir -p "$DH/.claude/projects/$slug"; mv "$DS/t.jsonl" "$DH/.claude/projects/$slug/s.jsonl"
+o=$(dg 001); B=$(echo "$o" | head -n 1); has commands.txt 'pytest -q tests/dg' "commands from the project folder transcript"
+# protected names with no dot after .env, and the secrets folder named without a slash, in an older session
+python3 - "$DS" <<'EOF'
+import json, os, sys
+ds = sys.argv[1]
+def call(i, cmd, out):
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": cmd}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": out}]}}]
+rows = call("p1", "cat .envrc", "export DB_PASS=dg-envrc-value") + call("p2", "grep -r PASS secrets", "db:PASS=dg-secrets-value")
+open(ds + "/p.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows)); os.utime(ds + "/p.jsonl", (2, 2))
+s = json.load(open(ds + "/001.json")); json.dump({**s, "transcripts": [ds + "/p.jsonl"]}, open(ds + "/001.json", "w"))
+EOF
+echo "export DB_PASS=dg-envrc-value" > "$DS/001.p1.log"; echo "db:PASS=dg-secrets-value" > "$DS/001.p2.log"
+o=$(dg 001); B=$(echo "$o" | head -n 1)
+[ -f "$B/hooks.txt" ] && ! grep -rq 'dg-envrc-value' "$B" && ok "diagnose: the log of a command that names .envrc stays out" || bad "diagnose: .envrc contents reached the bundle"
+[ -f "$B/hooks.txt" ] && ! grep -rq 'dg-secrets-value' "$B" && ok "diagnose: the log of a command that names the secrets folder stays out" || bad "diagnose: secrets/ contents reached the bundle"
+# a successful call that prints a child's exit code, and an older transcript that cannot be read
+python3 - "$DS" <<'EOF'
+import json, os, sys
+ds = sys.argv[1]
+rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "x1", "name": "Bash", "input": {"command": "python3 run.py"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x1", "content": "child said:\nExit code 3\ndone"}]}}]
+open(ds + "/x.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+open(ds + "/locked.jsonl", "w").write("{}\n"); os.utime(ds + "/locked.jsonl", (3, 3)); os.chmod(ds + "/locked.jsonl", 0)
+s = json.load(open(ds + "/001.json")); json.dump({**s, "transcripts": [ds + "/locked.jsonl", ds + "/x.jsonl"]}, open(ds + "/001.json", "w"))
+EOF
+rm "$DH/.claude/projects/$slug/s.jsonl"
+o=$(dg 001); rc=$?; B=$(echo "$o" | head -n 1)
+[ $rc = 0 ] && grep -q 'unreadable.*locked.jsonl' "$B/README.md" && ok "diagnose: an unreadable older transcript is named and the bundle is still written" || bad "diagnose unreadable transcript (rc=$rc): $o"
+has commands.txt 'exit 0: python3 run.py' "exit 0 of a successful call that printed another exit code"
+# a live session started with --settings FILE: the file's two keys are in the snapshot, its env values are not
+echo '{"permissions":{"deny":["Read(./dg-over-deny)"]},"env":{"X":"dg-over-env"}}' > "$DW/over.json"
+(cd "$DW" && exec python3 -c 'import time; time.sleep(60)' --settings over.json) & over=$!
+python3 -c "import json;p='$DS/001.json';s=json.load(open(p));s['pid']=$over;json.dump(s,open(p,'w'))"
+sleep 1; o=$(dg 001); B=$(echo "$o" | head -n 1); kill $over
+has env.txt 'dg-over-deny' "the rules of a --settings file"
+[ -f "$B/env.txt" ] && ! grep -rq 'dg-over-env' "$B" && ok "diagnose: env values of a --settings file stay out" || bad "diagnose: a --settings env value reached the bundle"
+# offline review base: a ticket rebased onto main after its blocker was squash-merged, and one still stacked on its blocker
+(cd "$DG" && git worktree add -q -b ticket/005 .worktrees/ticket-005 main && echo blk > .worktrees/ticket-005/blk.txt && git -C .worktrees/ticket-005 add blk.txt \
+  && git -C .worktrees/ticket-005 -c user.email=t@t -c user.name=t commit -qm dg5 && echo blk > blk.txt && git add blk.txt && git -c user.email=t@t -c user.name=t commit -qm "dg squash 5" \
+  && git worktree add -q -b ticket/006 .worktrees/ticket-006 main)
+printf '# 006: zeta\nBlocked by: #005\n' > "$DG/docs/tickets/006-zeta.md"
+o=$(dg 006); B=$(echo "$o" | head -n 1)
+grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q blk.txt && ok "diagnose: after a squash merge the review base is main" || bad "diagnose squash base: $(cat "$B/git.txt")"
+o=$(dg 004); B=$(echo "$o" | head -n 1)
+grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q a.txt && ok "diagnose: a stacked ticket keeps its blocker's branch as review base" || bad "diagnose stacked base: $(cat "$B/git.txt")"
 exit $fails
