@@ -1278,7 +1278,7 @@ def run(args):
         s = L.load(root, n); ph = s.get("phase", "")
         if n in running or ph in ("pr", "ci", "ci-pass") or live(s):
             return True
-        if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-"):
+        if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or (Path(root) / ".worktrees" / f"ticket-{n}").exists():
             return False
         ok, _, open_ = run_ready(root, n, named)
         return ok or all(moves(b) for b in open_)

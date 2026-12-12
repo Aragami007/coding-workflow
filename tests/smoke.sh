@@ -1678,6 +1678,8 @@ echo '{"ticket":"001","phase":"red","last_activity":1}' > "$RN/.git/coding-workf
 grep -q '^rename-window -t @5 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 stalled; tmux attach' && ok "a stalled ticket's window is renamed 001! and one line is printed" || bad "run stalled: $o"
 rr; git -C "$RN" worktree add -q "$RN/.worktrees/ticket-002" ticket/002; o=$(rn 002 --once)
 [ "$(nw)" = 0 ] && ok "a ticket that already has a worktree is not started again" || bad "run worktree: $o"
+o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" timeout 20 python3 "$P/scripts/cw" run 002 2>&1); rc=$?
+[ $rc = 1 ] && ok "a worktree ticket with no window is not movable: cw run exits 1 without --once" || bad "run worktree loop (rc=$rc): $o"
 git -C "$RN" worktree remove --force "$RN/.worktrees/ticket-002"
 rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
