@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          if gh pr view "$PR_URL" --json labels --jq '.labels[].name' | grep -qx hold; then exit 0; fi  # a hold added since this run began
-          gh pr merge --auto --merge "$PR_URL"
+          held=$(gh pr view "$PR_URL" --json labels --jq '[.labels[].name] | index("hold") != null')  # a hold added since this run began
+          if [ "$held" = false ]; then gh pr merge --auto --merge "$PR_URL"; fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
