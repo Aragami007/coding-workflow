@@ -113,11 +113,11 @@ A ticket whose `ticket/NNN` PR is merged (squash merges included) or whose state
 _Avoid_: closed ticket, done ticket
 
 **Restack**:
-`cw restack NNN`: rebase a stacked ticket's branch onto `origin/main` after its blocker merges, check it, push it with `--force-with-lease` to `ticket/NNN` only, and retarget its PR to `main`.
+`cw restack NNN`: rebase a stacked ticket's branch onto `origin/main` after its blocker merges, push it with `--force-with-lease` to `ticket/NNN` only, and retarget its PR to `main`.
 _Avoid_: re-stack, rebase script
 
 **Sync**:
-`cw sync [NNN]`: bring an open ticket PR that is behind `main` up to date. It merges `origin/main` into `ticket/NNN` (no rebase), sets the version, runs `./check full` and pushes with no force; on a real conflict or a failing check it leaves the branch as it was and sets `blocked-sync`. It handles only tickets at `pr`, `ci` or `ci-pass` with a clean worktree and no live session; a stacked ticket whose blocker has merged goes to Restack instead. `cw watch` runs it when the `origin/main` tip moves. Sync merges and never rewrites history; Restack rebases and pushes with `--force-with-lease`.
+`cw sync [NNN]`: bring an open ticket PR that is behind `main` up to date. It merges `origin/main` into `ticket/NNN` (no rebase), sets the version and pushes with no force, leaving the checks to CI; on a real conflict it leaves the branch as it was and sets `blocked-sync`. It handles only tickets at `pr`, `ci` or `ci-pass` with a clean worktree and no live session; a stacked ticket whose blocker has merged goes to Restack instead. `cw watch` runs it when the `origin/main` tip moves. Sync merges and never rewrites history; Restack rebases and pushes with `--force-with-lease`.
 _Avoid_: update branch, rebase
 
 **Usage**:
