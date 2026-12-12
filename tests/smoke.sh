@@ -1704,13 +1704,17 @@ rows = call("t1", "echo " + tok, tok + " sk-abcdefgh12345678 Bearer abc.def-ghi1
 rows += call("t2", "cat .env", "DGSECRET=hunter2-planted\n[exit 0]")
 rows += call("t3", "pytest -q tests/dg", "Traceback\nAssertionError: dg boom\n[exit 1]", True)
 rows += call("t4", "git add a.txt", "PreToolUse:Bash hook error: dg hook says no", True)
-rows += call("t5", "ls", "a.txt\n[exit 0]")
+rows += call("t5", "ls", "a.txt")
 rows.insert(0, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": "/x/.env", "content": "K=hunter2-planted"}}]}})
 rows.insert(1, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w2", "name": "Bash", "input": {"command": "echo K=hunter2-planted > .env"}}]}})
+rows.append({"type": "user", "permissionMode": "dg-bypass", "message": {"content": "hi"}})
+old = call("old9", "cat .env", "DGSECRET=hunter2-planted")
+open(ds + "/old.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in old))
+import os; os.utime(ds + "/old.jsonl", (1, 1))
 open(ds + "/t.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
-json.dump({"ticket": "001", "phase": "red", "transcripts": [ds + "/t.jsonl"], "first_fail": ""}, open(ds + "/001.json", "w"))
+json.dump({"ticket": "001", "phase": "red", "transcripts": [ds + "/old.jsonl", ds + "/t.jsonl"], "first_fail": ""}, open(ds + "/001.json", "w"))
 EOF
-echo "dg pr body" > "$DS/001.pr.md"; echo "dg stop note" > "$DS/001.stop.md"; echo "dg wrapped log $TOK" > "$DS/001.toolu_abc.log"
+echo "dg pr body" > "$DS/001.pr.md"; echo "dg stop note" > "$DS/001.stop.md"; echo "dg wrapped log $TOK" > "$DS/001.t1.log"; echo "DGSECRET=hunter2-planted" > "$DS/001.old9.log"; echo "DGSECRET=hunter2-planted" > "$DS/001.orphan.log"
 echo "{\"sandbox\":{\"enabled\":true},\"permissions\":{\"deny\":[\"Read(./dg-deny)\"]},\"env\":{\"X\":\"dg-env-value\"}}" > "$DH/.claude/settings.json"
 printf '#!/bin/sh\necho "9.9.9 (dg claude)"\n' > "$DB/claude"
 cat > "$DB/gh" <<'EOF'
@@ -1744,10 +1748,29 @@ has env.txt 'gh version 0.0-dg' "the gh version"
 has env.txt 'Read(./dg-deny)' "the permission settings"
 [ -f "$B/transcript.jsonl" ] && ! grep -rqE 'hunter2-planted|dg-secret-file|dg-env-value' "$B" && ! find "$B" -name '.env*' | grep -q . && ok "diagnose: no .env, secrets/ or settings env reaches the bundle" || bad "diagnose: a secret file reached the bundle"
 [ -f "$B/transcript.jsonl" ] && ! grep -rqE 'ghp_[0-9a-z]{8}|sk-abcdefgh|abc\.def-ghi' "$B" && ! echo "$o" | grep -q ghp_0 && grep -q masked "$B/transcript.jsonl" && ok "diagnose: token-like strings are masked in every file" || bad "diagnose: a token is not masked"
-[ "$(echo "$o" | wc -l)" = 6 ] && echo "$o" | grep -q '^phase: red$' && echo "$o" | grep -q '^last command: git add a.txt (blocked)$' && echo "$o" | grep -q '^last error: .*dg hook says no' && echo "$o" | grep -q '^CI: PR #7 fail$' && echo "$o" | grep -q '^versions: .*claude 9.9.9' && ok "diagnose: the summary is 5 lines and names the last failing command" || bad "diagnose summary: $o"
+has commands.txt 'exit 0: ls' "exit 0 of a call with no exit line"
+has env.txt 'dg-bypass' "the permission mode of the session"
+# an unwrapped failing call whose message matches no error word, and a gh that hangs
+python3 - "$DS" <<'EOF'
+import json, sys
+rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "cat nofile"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "content": "Exit code 1\ncat: nofile: No such file or directory", "is_error": True}]}}]
+open(sys.argv[1] + "/u.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+s = json.load(open(sys.argv[1] + "/001.json")); json.dump({**s, "transcripts": s["transcripts"] + [sys.argv[1] + "/u.jsonl"]}, open(sys.argv[1] + "/u.state", "w"))
+EOF
+cp "$DS/001.json" "$DS/001.keep"; cp "$DS/u.state" "$DS/001.json"; touch "$DS/u.jsonl"; mkdir -p "$T/hanggh"; printf '#!/bin/sh\nexec sleep 30\n' > "$T/hanggh/gh"; chmod +x "$T/hanggh/gh"
+u=$(cd "$DG" && HOME="$DH" PATH="$T/hanggh:$DB:$PATH" CW_GH_TIMEOUT=1 timeout 25 python3 "$P/scripts/cw" diagnose 001 2>&1); urc=$?
+[ $urc = 0 ] && echo "$u" | grep -q '^last command: cat nofile (exit 1)$' && echo "$u" | grep -q '^last error: cat: nofile: No such file' && ok "diagnose: a plain error line is reported, and a hanging gh does not stop the bundle" || bad "diagnose plain error (rc=$urc): $u"
+mv "$DS/001.keep" "$DS/001.json"; rm "$DS/u.jsonl" "$DS/u.state"
+[ "$(echo "$o" | wc -l)" = 6 ] && echo "$o" | grep -q '^phase: red$' && echo "$o" | grep -q '^last command: git add a.txt (error)$' && echo "$o" | grep -q '^last error: .*dg hook says no' && echo "$o" | grep -q '^CI: PR #7 fail$' && echo "$o" | grep -q '^versions: .*claude 9.9.9' && ok "diagnose: the summary is 5 lines and names the last failing command" || bad "diagnose summary: $o"
 # no worktree, no state: still a bundle, and it says what is missing; the failgh gh fails every call
 o=$(cd "$DG" && HOME="$DH" PATH="$DB:$PATH" PATH="$T/failgh:$PATH" python3 "$P/scripts/cw" diagnose 2 2>&1); rc=$?; B=$(echo "$o" | head -n 1)
 [ $rc = 0 ] && grep -q 'missing.*worktree' "$B/README.md" && grep -q '002: beta' "$B/ticket.md" && echo "$o" | grep -q '^phase: none' && ok "diagnose: a ticket with no worktree still writes a bundle that says so" || bad "diagnose no worktree (rc=$rc): $o"
+printf '#!/bin/sh\necho "$@" >> "%s/dg.ghlog"\nexit 1\n' "$T" > "$T/dg.gh"; mkdir -p "$T/loggh"; mv "$T/dg.gh" "$T/loggh/gh"; chmod +x "$T/loggh/gh"
+(cd "$DG" && git branch -q ticket/003 && git -C .worktrees/ticket-001 -c user.email=t@t -c user.name=t commit -qam dgw && git worktree add -q -b ticket/004 .worktrees/ticket-004 ticket/001)
+printf '# 004: delta\nBlocked by: #001\n' > "$DG/docs/tickets/004-delta.md"
+(cd "$DG" && HOME="$DH" PATH="$T/loggh:$DB:$PATH" python3 "$P/scripts/cw" diagnose 4 >/dev/null 2>&1)
+! grep -q 'ticket/001' "$T/dg.ghlog" && grep -q 'ticket/004' "$T/dg.ghlog" && ok "diagnose: gh is asked about the ticket's own PR only" || bad "diagnose gh calls: $(cat "$T/dg.ghlog" 2>&1)"
 # a session with no transcript in its state: the newest one of the worktree's project folder is used
 python3 -c "import json;p='$DS/001.json';s=json.load(open(p));s['transcripts']=[];json.dump(s,open(p,'w'))"
 slug=$(python3 -c "import re,os;print(re.sub(r'[^A-Za-z0-9]','-',os.path.realpath('$DW')))"); mkdir -p "$DH/.claude/projects/$slug"; mv "$DS/t.jsonl" "$DH/.claude/projects/$slug/s.jsonl"
