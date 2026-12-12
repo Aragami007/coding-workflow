@@ -33,13 +33,13 @@ def limit_msg(cwd, n, phase):
             f"allowed. The user resumes with `cw start {n} --extend <minutes|tokens>`.")
 
 
-def limit_gate(ev, d, cwd, n):
-    """Deny a tool call once the ticket is past its time limit or token budget."""
-    ti = d.get("tool_input") or {}
+def limit_gate(d, cwd, n):
+    """Deny a tool call of any kind once the ticket is past its time limit or token budget."""
+    ti, tool = d.get("tool_input") or {}, d.get("tool_name")
     # an allowed call records nothing: the first denied call, or Stop, records the block and asks for the summary
-    if ev == "pre-bash" and STATUS_CALL.match(ti.get("command", "").strip()):
+    if tool == "Bash" and STATUS_CALL.match(ti.get("command", "").strip()):
         return
-    if ev != "pre-bash" and Path(ti.get("file_path", "")).resolve() == stop_file(cwd, n).resolve():
+    if tool in ("Read", "Write", "Edit", "MultiEdit") and Path(ti.get("file_path", "")).resolve() == stop_file(cwd, n).resolve():
         return
     hit = L.limit_hit(cwd, n, d.get("transcript_path"))
     if hit:
@@ -78,8 +78,10 @@ def main():
     ti = d.get("tool_input") or {}
     t = L.ticket_of(cwd)
 
-    if t and ev in ("pre-bash", "pre-edit", "read-guard"):  # first: no early return below may skip it
-        limit_gate(ev, d, cwd, t[0])
+    if ev == "limit":  # its own PreToolUse hook, for every tool: the hooks of the other events cannot skip or repeat it
+        if t:
+            limit_gate(d, cwd, t[0])
+        return
 
     if ev == "read-guard":  # applies in every repo
         p = ti.get("file_path", "")

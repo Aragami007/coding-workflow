@@ -91,12 +91,17 @@ def update(cwd, n, **kw):
     d = state_dir(cwd)
     if not d:
         return
-    s = load(cwd, n)
-    s.update(kw)
-    s["ticket"] = n
-    tmp = d / f".{n}.tmp"
-    tmp.write_text(json.dumps(s, indent=1))
-    os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+    with open(d / f"{n}.state.lock", "w") as lock:  # not ticket_lock: cw pr and cw review call this while holding it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        s = load(cwd, n)
+        # only cw start (which passes blocked_from) and a merge lift a limit block; any other phase is just where it resumes
+        if s.get("phase") in LIMIT_PHASES and kw.get("phase", "merged") != "merged" and "blocked_from" not in kw:
+            kw["blocked_from"] = kw.pop("phase")
+        s.update(kw)
+        s["ticket"] = n
+        tmp = d / f".{n}.tmp"
+        tmp.write_text(json.dumps(s, indent=1))
+        os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
 
 
 @contextlib.contextmanager

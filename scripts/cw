@@ -630,9 +630,11 @@ def sync_merge(root, n, wt, phase, say, out):
         rollback()
         L.update(root, n, phase="blocked-sync", last_activity=L.now())
         now = L._rev(wt, "HEAD")
+        limited = L.load(root, n).get("phase") in L.LIMIT_PHASES  # status set cannot change that phase
+        nxt = f"cw start {n} --extend <minutes|tokens>" if limited else f"cw status set {n} phase={phase}"
         out.extend([f"{n}: blocked: {why}", f"{n}: PR: {url}",
-                    f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: cw status set {n} phase={phase}" if now == old
-                    else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog (git reset --hard {old} undoes the sync), then: cw status set {n} phase={phase}"])
+                    f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: {nxt}" if now == old
+                    else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog (git reset --hard {old} undoes the sync), then: {nxt}"])
         return out, False
 
     clash = [f for f in git("diff", "--name-only", "--no-renames", "--diff-filter=A", old, m)[1].splitlines() if (wt / f).exists()]

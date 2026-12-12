@@ -34,6 +34,7 @@ sums a ticket's tokens from its transcripts.
 - scripts/cw
 - scripts/cwlib.py
 - scripts/hook.py
+- hooks/hooks.json (added with the user's approval: the per-call check needs every tool)
 - scripts/lint-tickets.py
 - templates/ticket.md
 - skills/tickets/SKILL.md
