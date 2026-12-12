@@ -128,8 +128,10 @@ def title_of(root, n):
 
 
 def sync_on_move(root):
-    """One poll of cw watch: record the origin/main tip in the state dir; when it differs from the recorded one, run sync.
-    The sync lines, or None when nothing ran. The first poll only records. A sync that cannot run (gh) records nothing, so the next poll retries."""
+    """One poll of cw watch: record the origin/main tip, and the tickets at pr, ci or ci-pass, in the state dir. Run sync when the tip
+    moved, or when a ticket became eligible since the last poll (its PR was opened from a base that main has left). The sync lines,
+    or None when nothing ran. The first poll only records. A sync that cannot run (gh), or that skipped a ticket for now, records
+    nothing, so the next poll retries."""
     try:
         r = subprocess.run(["git", "ls-remote", "origin", "refs/heads/main"], cwd=root, capture_output=True, text=True, timeout=30,
                            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
@@ -140,15 +142,16 @@ def sync_on_move(root):
     if not tip:
         return None
     f = d / "origin-main.tip"
-    last = f.read_text().strip() if f.exists() else ""
+    last, *seen = f.read_text().split() if f.exists() else [""]
+    eligible = [x["ticket"] for x in states(root) if x.get("phase") in SYNC_PHASES]
     lines, deferred = None, False
-    if last and tip != last:
+    if last and (tip != last or set(eligible) - set(seen)):
         try:
             lines, _, deferred = sync_run(root)
         except SystemExit as e:
             return [f"sync: {e.code}"]
-    if not deferred:  # a skipped live or dirty ticket is asked again at the next poll
-        f.write_text(tip)
+    if not deferred:
+        f.write_text(" ".join([tip, *eligible]))
     return lines
 
 
@@ -578,7 +581,7 @@ def sync_merge(root, n, wt, phase, say, out):
                     else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog (git reset --hard {old} undoes the sync), then: cw status set {n} phase={phase}"])
         return out, False
 
-    clash = [f for f in git("diff", "--name-only", "--diff-filter=A", old, m)[1].splitlines() if (wt / f).exists()]
+    clash = [f for f in git("diff", "--name-only", "--no-renames", "--diff-filter=A", old, m)[1].splitlines() if (wt / f).exists()]
     if clash:  # clean tree: a file there is ignored by git, and a merge would overwrite it
         return block("the merge would overwrite local files, ignored by git, that main now tracks:\n" + "\n".join(clash))
     v = L.version_above(wt)  # None when origin/main has no plugin.json: no version step

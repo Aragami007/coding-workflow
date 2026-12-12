@@ -1316,6 +1316,15 @@ OLDH=$(git -C "$W2" rev-parse HEAD); o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD"
 mksy "$T/sy17" 0 clean; echo ig >> "$S/.git/info/exclude"; echo mine > "$W1/ig"; (cd "$S" && echo theirs > ig && git add -f ig && git commit -qm "track ig" && git push -q origin main)
 OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc != 0 ] && [ "$(cat "$W1/ig")" = mine ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && [ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -qx 'ig' && ok "sync blocks instead of overwriting an ignored local file that main tracks" || bad "sync ignored clash: rc=$rc $o"
+# the same, when main brings the tracked path in by renaming a file
+mksy "$T/sy20" 0 clean; echo ig2 >> "$S/.git/info/exclude"; echo mine > "$W1/ig2"; (cd "$S" && git mv f ig2 && git commit -qm "rename f to ig2" && git push -q origin main)
+OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc != 0 ] && [ "$(cat "$W1/ig2")" = mine ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && ok "sync blocks instead of overwriting an ignored file at a path main renamed a file to" || bad "sync rename clash: rc=$rc $o"
+# a ticket that reaches pr after main moved is synced at the next poll, with no new move of main
+mksy "$T/sy21" 0 clean; (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=review >/dev/null); : > "$RSD/pushes"; wo >/dev/null; MODE=clean syfwd main6; o=$(wo)
+[ ! -s "$RSD/pushes" ] && (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null); o=$(wo)
+[ "$(wc -l < "$RSD/pushes")" = 1 ] && echo "$o" | grep -q '001: merged origin/main' && ok "cw watch syncs a ticket that became eligible after main moved" || bad "watch eligible later: $o"
+: > "$RSD/pushes"; o=$(wo); [ ! -s "$RSD/pushes" ] && ok "cw watch does not sync that ticket again" || bad "watch eligible again: $o"
 # two syncs of one ticket never run at once; a lock left by a dead process is taken over
 mksy "$T/sy18" 0 clean; sleep 60 & LIVE=$!; echo $LIVE > "$S/.git/coding-workflow/state/001.sync.lock"; : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q 'another sync of this ticket is running' && [ ! -s "$RSD/pushes" ] && ok "sync skips a ticket another sync holds" || bad "sync lock: rc=$rc $o"
