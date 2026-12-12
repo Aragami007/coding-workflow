@@ -1,5 +1,5 @@
 # 033: Auto-merge workflow, `hold` label, `cw hold` and `cw doctor` checks
-Blocked by: #029, #030, #031, #032
+Blocked by: #029, #030, #031, #032, #040
 Builder: claude
 Effort: high
 Issue: #70
