@@ -1673,6 +1673,14 @@ rr; st 001 phase=blocked-review; printf '@5 001\n' > "$TM/windows"; : > "$TM/ses
 [ "$(nw)" = 0 ] && ! grep -q '^rename-window' "$TM/log" && ! echo "$o" | grep -q '^cw run: 001 blocked' && ok "a window already renamed to 001! gets no second rename and no second line" || bad "run blocked twice: $o"
 rr; st 001 phase=merged; o=$(rn 001 --once); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '001.*merged' && ok "every named ticket merged: exit 0 and a summary line" || bad "run all merged (rc=$rc): $o"
+rr; printf '@5 001\n' > "$TM/windows"; : > "$TM/session"; mkdir -p "$RN/.git/coding-workflow/state"
+echo '{"ticket":"001","phase":"red","last_activity":1}' > "$RN/.git/coding-workflow/state/001.json"; o=$(rn 001 --once)
+grep -q '^rename-window -t @5 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 stalled; tmux attach' && ok "a stalled ticket's window is renamed 001! and one line is printed" || bad "run stalled: $o"
+rr; git -C "$RN" worktree add -q "$RN/.worktrees/ticket-002" ticket/002; o=$(rn 002 --once)
+[ "$(nw)" = 0 ] && ok "a ticket that already has a worktree is not started again" || bad "run worktree: $o"
+git -C "$RN" worktree remove --force "$RN/.worktrees/ticket-002"
+rr; o=$(rn 001 --max ² --once); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
 exit $fails

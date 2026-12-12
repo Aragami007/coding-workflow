@@ -1253,7 +1253,7 @@ def run(args):
         elif a == "--dry-run": dry = True
         elif a == "--max":
             v = next(it, "")
-            maxn = int(v) if v.isdigit() and int(v) > 0 else sys.exit("cw: --max needs a number of 1 or more")
+            maxn = int(v) if v.isascii() and v.isdigit() and int(v) > 0 else sys.exit("cw: --max needs a number of 1 or more")
         elif a.isdigit(): nums.append(pad(a))
         else: sys.exit(use)
     nums = list(dict.fromkeys(nums)) or sys.exit(use)
@@ -1310,7 +1310,7 @@ def run(args):
             if len(running) >= maxn:
                 break
             s, ph = L.load(root, n), L.load(root, n).get("phase", "")
-            if n in wins or n + "!" in wins or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or live(s) or not run_ready(root, n, named)[0]:
+            if n in wins or n + "!" in wins or (Path(root) / ".worktrees" / f"ticket-{n}").exists() or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or live(s) or not run_ready(root, n, named)[0]:
                 continue
             r = tmux("new-window", "-d", "-t", session, "-n", n, "-c", root, shlex.join([sys.executable, str(Path(__file__).resolve()), "start", n]))
             started[n] = L.now()
