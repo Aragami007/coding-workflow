@@ -1353,6 +1353,14 @@ def gh_data(root, args):
         return None
 
 
+def two_keys(text):
+    """The sandbox and permissions keys of a settings JSON; never `env`, which can hold keys."""
+    try:
+        return json.dumps({k: x for k, x in json.loads(text).items() if k in ("sandbox", "permissions")})
+    except (ValueError, AttributeError):
+        return "[unreadable]"
+
+
 def launch_overrides(pid, modes):
     """What can override the settings files: the permission modes the transcripts record, and the permission flags of the
     session's command line while it runs."""
@@ -1367,10 +1375,12 @@ def launch_overrides(pid, modes):
         if a.split("=")[0] in flags:
             v = a.partition("=")[2] or ("" if "skip-permissions" in a else argv[i + 1] if i + 1 < len(argv) else "")
             if v.lstrip().startswith("{"):  # inline settings can hold env values: keep the two keys
+                v = two_keys(v)
+            elif a.split("=")[0] == "--settings":  # a file, relative to the session's folder
                 try:
-                    v = json.dumps({k: x for k, x in json.loads(v).items() if k in ("sandbox", "permissions")})
-                except (ValueError, AttributeError):
-                    v = "[unreadable]"
+                    v += " " + ("[not opened]" if L.SECRET_REF.search(v) else two_keys((Path(f"/proc/{int(pid)}/cwd") / v).read_text()))
+                except (OSError, ValueError):
+                    v += " [unreadable]"
             out.append(f"launch flag: {a.split('=')[0]} {v}".rstrip())
     return out
 
@@ -1409,9 +1419,14 @@ def diagnose(n):
                            f"$ git diff --stat {base}  (review base)\n{stat}"])
     put("git.txt", git, "git status, log and diff stat of the worktree" if git else f"the worktree {wt}")
 
-    ts = transcripts(s, wt)  # oldest first: a restarted ticket has one per session
+    ts, parsed = [], []
+    for x in transcripts(s, wt):  # oldest first: a restarted ticket has one per session
+        try:
+            parsed.append(L.transcript_calls(x))
+            ts.append(x)
+        except OSError:
+            index.append(f"- unreadable: {x}")
     t = ts[-1] if ts else None
-    parsed = [L.transcript_calls(x) for x in ts]
     lines, calls, hooks, _ = parsed[-1] if parsed else ([], [], [], set())
     modes = {m for p in parsed for ln in p[0] for m in re.findall(r'"permissionMode"\s*:\s*"(\w[\w-]*)"', ln)}
     put("transcript.jsonl", "\n".join(lines[-200:]) if t else None, f"the last 200 lines of {t}" if t else "a transcript")

@@ -1775,4 +1775,49 @@ printf '# 004: delta\nBlocked by: #001\n' > "$DG/docs/tickets/004-delta.md"
 python3 -c "import json;p='$DS/001.json';s=json.load(open(p));s['transcripts']=[];json.dump(s,open(p,'w'))"
 slug=$(python3 -c "import re,os;print(re.sub(r'[^A-Za-z0-9]','-',os.path.realpath('$DW')))"); mkdir -p "$DH/.claude/projects/$slug"; mv "$DS/t.jsonl" "$DH/.claude/projects/$slug/s.jsonl"
 o=$(dg 001); B=$(echo "$o" | head -n 1); has commands.txt 'pytest -q tests/dg' "commands from the project folder transcript"
+# protected names with no dot after .env, and the secrets folder named without a slash, in an older session
+python3 - "$DS" <<'EOF'
+import json, os, sys
+ds = sys.argv[1]
+def call(i, cmd, out):
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": cmd}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": out}]}}]
+rows = call("p1", "cat .envrc", "export DB_PASS=dg-envrc-value") + call("p2", "grep -r PASS secrets", "db:PASS=dg-secrets-value")
+open(ds + "/p.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows)); os.utime(ds + "/p.jsonl", (2, 2))
+s = json.load(open(ds + "/001.json")); json.dump({**s, "transcripts": [ds + "/p.jsonl"]}, open(ds + "/001.json", "w"))
+EOF
+echo "export DB_PASS=dg-envrc-value" > "$DS/001.p1.log"; echo "db:PASS=dg-secrets-value" > "$DS/001.p2.log"
+o=$(dg 001); B=$(echo "$o" | head -n 1)
+[ -f "$B/hooks.txt" ] && ! grep -rq 'dg-envrc-value' "$B" && ok "diagnose: the log of a command that names .envrc stays out" || bad "diagnose: .envrc contents reached the bundle"
+[ -f "$B/hooks.txt" ] && ! grep -rq 'dg-secrets-value' "$B" && ok "diagnose: the log of a command that names the secrets folder stays out" || bad "diagnose: secrets/ contents reached the bundle"
+# a successful call that prints a child's exit code, and an older transcript that cannot be read
+python3 - "$DS" <<'EOF'
+import json, os, sys
+ds = sys.argv[1]
+rows = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "x1", "name": "Bash", "input": {"command": "python3 run.py"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x1", "content": "child said:\nExit code 3\ndone"}]}}]
+open(ds + "/x.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+open(ds + "/locked.jsonl", "w").write("{}\n"); os.utime(ds + "/locked.jsonl", (3, 3)); os.chmod(ds + "/locked.jsonl", 0)
+s = json.load(open(ds + "/001.json")); json.dump({**s, "transcripts": [ds + "/locked.jsonl", ds + "/x.jsonl"]}, open(ds + "/001.json", "w"))
+EOF
+rm "$DH/.claude/projects/$slug/s.jsonl"
+o=$(dg 001); rc=$?; B=$(echo "$o" | head -n 1)
+[ $rc = 0 ] && grep -q 'unreadable.*locked.jsonl' "$B/README.md" && ok "diagnose: an unreadable older transcript is named and the bundle is still written" || bad "diagnose unreadable transcript (rc=$rc): $o"
+has commands.txt 'exit 0: python3 run.py' "exit 0 of a successful call that printed another exit code"
+# a live session started with --settings FILE: the file's two keys are in the snapshot, its env values are not
+echo '{"permissions":{"deny":["Read(./dg-over-deny)"]},"env":{"X":"dg-over-env"}}' > "$DW/over.json"
+(cd "$DW" && exec python3 -c 'import time; time.sleep(60)' --settings over.json) & over=$!
+python3 -c "import json;p='$DS/001.json';s=json.load(open(p));s['pid']=$over;json.dump(s,open(p,'w'))"
+sleep 1; o=$(dg 001); B=$(echo "$o" | head -n 1); kill $over
+has env.txt 'dg-over-deny' "the rules of a --settings file"
+[ -f "$B/env.txt" ] && ! grep -rq 'dg-over-env' "$B" && ok "diagnose: env values of a --settings file stay out" || bad "diagnose: a --settings env value reached the bundle"
+# offline review base: a ticket rebased onto main after its blocker was squash-merged, and one still stacked on its blocker
+(cd "$DG" && git worktree add -q -b ticket/005 .worktrees/ticket-005 main && echo blk > .worktrees/ticket-005/blk.txt && git -C .worktrees/ticket-005 add blk.txt \
+  && git -C .worktrees/ticket-005 -c user.email=t@t -c user.name=t commit -qm dg5 && echo blk > blk.txt && git add blk.txt && git -c user.email=t@t -c user.name=t commit -qm "dg squash 5" \
+  && git worktree add -q -b ticket/006 .worktrees/ticket-006 main)
+printf '# 006: zeta\nBlocked by: #005\n' > "$DG/docs/tickets/006-zeta.md"
+o=$(dg 006); B=$(echo "$o" | head -n 1)
+grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q blk.txt && ok "diagnose: after a squash merge the review base is main" || bad "diagnose squash base: $(cat "$B/git.txt")"
+o=$(dg 004); B=$(echo "$o" | head -n 1)
+grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q a.txt && ok "diagnose: a stacked ticket keeps its blocker's branch as review base" || bad "diagnose stacked base: $(cat "$B/git.txt")"
 exit $fails

@@ -402,6 +402,9 @@ def review_base(root, n, offline=False):
     t = ticket_of(root)
     b = base_branch(t[2] if t else root, n, offline=offline)
     rc, out = sh(["git", "merge-base", b, "HEAD"], root)
+    if offline and b != "main" and not rc and any(_rev(root, m) and _is_ancestor(root, out, m) for m in ("origin/main", "main")):
+        b = "main"  # HEAD holds no commit of the blocker's own: the ticket was rebased onto main after a squash merge
+        rc, out = sh(["git", "merge-base", b, "HEAD"], root)
     if rc or not out:
         raise NoBase(f"Scope guard: no review base for ticket {n} (git merge-base {b} HEAD failed).")
     # The ticket may have merged origin/<b> while local <b> is stale: take the newer merge-base,
@@ -598,7 +601,8 @@ def tok(n):
 
 
 TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|sk-[A-Za-z0-9_-]{8,})|\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
-SECRET_REF = re.compile(r"(?<!\w)\.env\b|\bsecrets/")  # not process.env
+SECRET_REF = re.compile(r"(?<!\w)\.env|\bsecrets/")  # any .env* name; not process.env
+SECRET_DIR = re.compile(r"(?<![\w-])secrets(?![\w-])")  # the folder named without a slash: in a command or a search path
 
 
 def mask(text):
@@ -608,7 +612,7 @@ def mask(text):
 
 def transcript_calls(path):
     """(lines, Bash calls, hook messages, secret ids) of one transcript. A call is {id, command, out, exit}; exit is the number
-    of its `[exit N]` or `Exit code N` line; without one (the hook leaves some calls unwrapped), 'error' for a failed call, 0 for another
+    of its `[exit N]` line, or a failed call's `Exit code N` line; without one (the hook leaves some calls unwrapped), 'error' for a failed call, 0 for another
     and '?' with no result. A call that names .env or secrets/
     loses its command, and the lines with its input or result are replaced, so their content never leaves the transcript."""
     lines, calls, hooks, secret = [], {}, [], set()
@@ -621,8 +625,8 @@ def transcript_calls(path):
         blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
         for b in blocks:
             if b.get("type") == "tool_use":
-                inp = json.dumps(b.get("input"))
-                if SECRET_REF.search(inp):
+                inp = b.get("input") or {}
+                if SECRET_REF.search(json.dumps(inp)) or SECRET_DIR.search(f"{inp.get('command', '')} {inp.get('path', '')}"):
                     secret.add(b.get("id"))
                 if b.get("name") == "Bash":
                     command = "[withheld: names .env or secrets/]" if b.get("id") in secret else str((b.get("input") or {}).get("command", ""))
@@ -642,7 +646,9 @@ def transcript_calls(path):
             if "hook error" in out or "hook feedback" in out:
                 hooks.append(out)
             if c := calls.get(b.get("tool_use_id")):
-                m = re.findall(r"^(?:\[exit |Exit code )(\d+)\]?$", out, re.M)
+                m = re.findall(r"^\[exit (\d+)\]$", out, re.M)
+                if not m and b.get("is_error"):  # only a failed call's first such line is the tool's own; a command can print one
+                    m = re.findall(r"^Exit code (\d+)$", out, re.M)[:1]
                 c.update(out=out, exit=m[-1] if m else "error" if b.get("is_error") else "0")
         text = content if isinstance(content, str) else ""
         if "hook feedback" in text or "hook" in str((d.get("attachment") or {}).get("type", "")):
