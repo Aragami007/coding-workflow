@@ -1,6 +1,6 @@
 {
   "name": "code",
-  "version": "0.2.25",
+  "version": "0.2.26",
   "description": "Claude drives, Codex builds or reviews per ticket, you merge: grill, spec, tickets, worktree builds, hooks and a status dashboard.",
   "author": {"name": "Aragami007", "url": "https://github.com/Aragami007"},
   "homepage": "https://github.com/Aragami007/coding-workflow",
@@ -10,7 +10,7 @@
   "skills": [
     "./skills/grill-with-docs", "./skills/grilling", "./skills/domain-modeling", "./skills/to-spec",
     "./skills/tdd", "./skills/pr", "./skills/retro", "./skills/writing-for-agents",
-    "./skills/ponytail", "./skills/tickets", "./skills/build", "./skills/setup-workflow"
+    "./skills/ponytail", "./skills/tickets", "./skills/build", "./skills/setup-workflow", "./skills/troubleshoot"
   ],
   "agents": ["./agents/reviewer.md"]
 }

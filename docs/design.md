@@ -134,16 +134,16 @@ The template does not change the cost of writing, testing or reviewing code; it 
 
 ## Plugin and token budget
 
-The plugin holds 12 skills, and only 6 of them add a line to every session.
+The plugin holds 13 skills, and only 6 of them add a line to every session.
 
 | Source | Skills | Always loaded? |
 | --- | --- | --- |
 | Matt (8) | `grill-with-docs`, `to-spec`, `retro` | No, typed only |
 | Matt | `grilling`, `domain-modeling`, `tdd`, `pr`, `writing-for-agents` | One-line description each |
 | ponytail (1) | `ponytail` (the `SKILL.md` only, not its plugin or hooks) | One-line description |
-| Yours (3) | `tickets`, `build`, `setup-workflow` | No, typed only |
+| Yours (4) | `tickets`, `build`, `setup-workflow`, `troubleshoot` | No, typed only |
 
-On top of the 12:
+On top of the 13:
 
 - **Agents:** `reviewer` (Read, Grep and Glob only). Broad searches use Claude Code's built-in Explore agent.
 - **External:** the Codex plugin (`openai/codex-plugin-cc`).
@@ -216,7 +216,8 @@ coding-workflow/
 │   ├── tdd/ pr/ retro/ writing-for-agents/      copied from Matt, patched
 │   ├── ponytail/                                SKILL.md only
 │   ├── tickets/ build/                          new
-│   └── setup-workflow/                          one-time repo setup
+│   ├── setup-workflow/                          one-time repo setup
+│   └── troubleshoot/                            stuck-ticket diagnosis
 ├── agents/                  reviewer.md
 ├── hooks/hooks.json         Stop, post-edit, output trimming, session start
 ├── scripts/                 run-check.sh, scope-check, cw (start, clean, status, watch), statusline
@@ -231,6 +232,7 @@ coding-workflow/
 
 - **Hooks work in every repo.** They call `run-check.sh`, which runs the repo's `./check` when it exists and exits quietly otherwise.
 - **`/code:setup-workflow`** copies the templates into a repo, writes its deny rules, and checks that `codex` is installed, logged in, and that the Codex plugin is present. Typed once per repo, it never loads otherwise.
+- **`/code:troubleshoot NNN`** is typed only, in a session started from the main checkout outside the sandbox. It reads the `cw diagnose NNN` evidence bundle, reproduces the failure in a scratch fixture one setting at a time, fixes the cause on a `fix/*` branch, records it in `docs/spikes.md`, and stops after 3 hypotheses that did not hold. It runs no command taken from the bundle. It never merges or pushes to main.
 - **The Codex plugin stays separate** and updates on OpenAI's schedule.
 
 Install:

@@ -970,6 +970,10 @@ git -C "$R.o" add -A; git -C "$R.o" commit -qm "late stacked ticket"; git -C "$R
 o=$(sc "$R" 002); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$R" rev-parse ticket/002)" = "$(git -C "$R" rev-parse ticket/001)" ] && ok "cw start stacks a ticket missing from local main on ticket/001" || bad "late stacked base (rc=$rc): $o"
 python3 "$P/scripts/lint-references.py" && ok "reference lint" || bad "reference lint"
+off=$(python3 -c 'import json, pathlib, sys
+p = pathlib.Path(sys.argv[1]); listed = {s.removeprefix("./") for s in json.load(open(p / ".claude-plugin/plugin.json"))["skills"]}
+print(*sorted(listed ^ {f"skills/{f.parent.name}" for f in p.glob("skills/*/SKILL.md")} | ({"skills/troubleshoot"} - listed)))' "$P") || off="manifest check failed"
+[ -z "$off" ] && ok "plugin.json registers every skill, troubleshoot included" || bad "skill registration: $off"
 # skills must call cw pr/review/issues the sandbox-excluded way: python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cw" <sub>
 lint_cw() { # stdin: skill lines; prints offenders
   grep -oE '(python3 "\$\{CLAUDE_PLUGIN_ROOT\}/scripts/cw"|(^|[^A-Za-z_-])cw["'"'"']?)[[:space:]]+(pr|review|issues|restack)\b' | grep -v '^python3' || true
