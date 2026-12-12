@@ -108,11 +108,13 @@ def main():
     if not t:
         return  # everything below is ticket-worktree only
     n, root, main_root = t
+    if ev in ("pre-bash", "post-edit", "stop"):  # hooks run outside the sandbox, so the send can leave it
+        L.notify(cwd, n)
 
     if ev == "session-start":
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
-                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"))
+                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"), tmux_pane=os.environ.get("TMUX_PANE"))
     elif ev == "pre-edit":
         p = Path(ti.get("file_path", "")).resolve()
         root_r = root.resolve()

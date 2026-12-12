@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import contextlib, fcntl, hashlib, json, sys, os, re, subprocess, tempfile, time
+import contextlib, fcntl, hashlib, json, sys, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -102,11 +102,88 @@ def update(cwd, n, **kw):
                     kw["blocked_from"] = phase
         elif phase in LIMIT_PHASES:
             kw["blocked_from"] = s.get("phase")  # read under the lock: a phase written during a Usage recount counts
+        if "phase" in kw and kw["phase"] != s.get("phase"):  # after the limit block: a phase it drops is no change
+            s["notify_pending"] = needs_user(kw["phase"])  # notify() sends it, from outside the sandbox
         s.update(kw)
         s["ticket"] = n
         tmp = d / f".{n}.tmp"
         tmp.write_text(json.dumps(s, indent=1))
         os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+
+
+def needs_user(phase):
+    """A change to this phase is one the user is told about."""
+    return phase == "pr" or str(phase).startswith("blocked-")
+
+
+def topic_file():
+    """The ntfy topic, the user's secret. CW_CONFIG_DIR overrides the folder for tests."""
+    return Path(os.environ.get("CW_CONFIG_DIR") or Path.home() / ".config/coding-workflow") / "ntfy-topic"
+
+
+def ntfy_topic():
+    try:
+        t = topic_file().read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return t if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", t) else None
+
+
+def channels(pane):
+    """{channel: (set up, how to set it up)}. pane: the session's tmux pane, or any true value to ask about tmux itself."""
+    return {"ntfy": (bool(ntfy_topic() and shutil.which("curl")), "run: cw notify setup (needs curl)"),
+            "desktop": (bool(shutil.which("notify-send")), "install notify-send (package libnotify or libnotify-bin)"),
+            "tmux": (bool(pane and shutil.which("tmux")), "install tmux and start sessions inside it (cw run does)")}
+
+
+def _quiet(args):
+    """(ok, stdout) of a notification command. Its output stays off the hook's; a hang or a missing program is a failure."""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False, ""
+    return r.returncode == 0, r.stdout.strip()
+
+
+def send(title, body, pane=None, window=None):
+    """Send to every set-up channel: {channel: sent}. tmux: rename the pane's window to `window` (when given) and ring its bell."""
+    ready, sent = {k for k, (ok, _) in channels(pane).items() if ok}, {}
+    if "ntfy" in ready:  # --data-raw: -d would read a file for a body that starts with @
+        sent["ntfy"] = _quiet(["curl", "-fsS", "-m", "10", "-H", f"Title: {title}", "--data-raw", body,
+                               f"https://ntfy.sh/{ntfy_topic()}"])[0]
+    if "desktop" in ready:
+        sent["desktop"] = _quiet(["notify-send", title])[0]
+    if "tmux" in ready:
+        ok = _quiet(["tmux", "rename-window", "-t", pane, window] if window else ["tmux", "display-message", "-t", pane, title])[0]
+        tty = _quiet(["tmux", "display-message", "-p", "-t", pane, "#{pane_tty}"])[1]
+        try:  # tmux has no command for the alert flag; a bell on the pane's tty sets it
+            fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+            os.write(fd, b"\a")
+            os.close(fd)
+        except OSError:
+            ok = False
+        sent["tmux"] = ok
+    return sent
+
+
+def notify(cwd, n):
+    """Send ticket n's pending notification, once; never raises. Call it only outside the sandbox (hooks, cw sync,
+    cw restack): inside, no channel is reachable and the pending mark would be lost."""
+    try:
+        s = load(cwd, n)
+        if not s.get("notify_pending"):
+            return
+        update(cwd, n, notify_pending=False)  # first, so a failing send is not retried on every command
+        phase = " ".join(str(s.get("phase")).split())[:40]
+        stop, line = state_dir(cwd) / f"{n}.stop.md", ""
+        if stop.is_file() and not stop.is_symlink():
+            with open(stop, errors="replace") as f:
+                line = next((x.strip() for x in f.read(4000).splitlines() if x.strip()), "")
+        url = s.get("pr_url") or ""
+        body = (url or line) if phase == "pr" else (line or url)  # never more than one line: no code, no diff
+        send(f"{n} {phase}", body[:200] or f"{n} {phase}", s.get("tmux_pane"), f"{n}!")
+    except Exception as e:  # a notification never stops a session
+        print(f"cw: notify failed: {e}", file=sys.stderr)
 
 
 @contextlib.contextmanager
