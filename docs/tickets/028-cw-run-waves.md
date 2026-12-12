@@ -18,6 +18,10 @@ runs several tickets at once in tmux; `cw run` does the bookkeeping:
 which tickets are ready, opening their windows, and starting the next wave
 as blockers move.
 
+A ticket with a worktree but no window, a dead session and a phase before `pr`
+(not `blocked-*`) is started again: `cw start` resumes it. A ticket at `pr` or
+later, or `blocked-*`, gets no window. One `cw run` starts a ticket at most once.
+
 ## Delivers
 `cw run NNN [NNN ...] [--max N] [--once] [--dry-run]`, run by the user
 outside the sandbox:

@@ -1619,4 +1619,60 @@ fp=$(cd "$GF" && python3 -c "import sys,subprocess;sys.path.insert(0,'$P/scripts
 o=$(gate "Spec compliance: pass $fp"); rc=$?
 [ $rc = 0 ] && ok "the spec-compliance job passes the matching line, using main's script" || bad "gate pass (rc=$rc): $o"
 o=$(cd "$GF" && BASE_REF=main bash -c "$(run_of "$P/templates/ci/gates.yml" version)" 2>&1); [ $? = 0 ] && ok "the version job passes in a repo with no plugin.json" || bad "version job: $o"
+# 028: cw run. A stub tmux logs its arguments and keeps its windows in $TM; gh always fails, so no ticket is merged by a PR.
+RN=$T/rn; git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t; mkdir -p "$RN/docs/tickets" "$T/tmbin" "$T/nt"
+mk() { printf '# %s: t\nBlocked by: %s\nBuilder: claude\n' "$1" "$2" > "$RN/docs/tickets/$1-t.md"; }
+mk 001 none; mk 002 none; mk 003 '#001'; mk 004 '#001, #002'; mk 005 '#090'; mk 006 '#007'; mk 007 '#006'; mk 090 none
+git -C "$RN" add -A; git -C "$RN" commit -qm tickets
+for b in 001 002 090; do git -C "$RN" switch -qc ticket/$b; echo $b > "$RN/f$b"; git -C "$RN" add "f$b"; git -C "$RN" commit -qm "w$b"; git -C "$RN" switch -q main; done
+cat > "$T/tmbin/tmux" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+D = os.environ["TMD"]; a = sys.argv[1:]
+open(D + "/log", "a").write(" ".join(a) + "\n")
+def wins():
+    try: return [l.split(" ", 1) for l in open(D + "/windows").read().splitlines()]
+    except OSError: return []
+def save(w): open(D + "/windows", "w").write("".join(f"{i} {n}\n" for i, n in w))
+def opt(k): return a[a.index(k) + 1]
+if a[0] == "has-session": sys.exit(0 if os.path.exists(D + "/session") else 1)
+elif a[0] == "new-session": open(D + "/session", "w").close(); save([["@0", "cw"]])
+elif a[0] == "list-windows": print("".join(f"{i} {n}\n" for i, n in wins()), end="")
+elif a[0] == "new-window": save(wins() + [[f"@{len(wins()) + 1}", opt("-n")]])
+elif a[0] == "rename-window": save([[i, a[-1] if i == opt("-t") else n] for i, n in wins()])
+PY
+chmod +x "$T/tmbin/tmux"; ln -sf "$(command -v python3)" "$T/nt/python3"; ln -sf "$(command -v git)" "$T/nt/git"
+TM=$T/tm
+rr() { rm -rf "$TM" "$RN/.git/coding-workflow/state"; mkdir -p "$TM"; : > "$TM/log"; }   # fresh stub tmux and no ticket state
+rn() { (cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" python3 "$P/scripts/cw" run "$@" 2>&1); }
+st() { (cd "$RN" && python3 "$P/scripts/cw" status set "$@" >/dev/null 2>&1); }
+nw() { grep -c '^new-window' "$TM/log"; true; }
+rr; o=$(rn 099 --once); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q '099' && [ ! -s "$TM/log" ] && ok "cw run refuses an unknown ticket and calls no tmux" || bad "run unknown (rc=$rc): $o"
+o=$(rn 006 --once); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q '006' && echo "$o" | grep -q '007' && [ ! -s "$TM/log" ] && ok "cw run refuses a Blocked by cycle and names its tickets" || bad "run cycle (rc=$rc): $o"
+o=$(cd "$RN" && PATH="$T/nt" python3 "$P/scripts/cw" run 001 --once 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'tmux' && ok "cw run without tmux exits non-zero with an install hint" || bad "run no tmux (rc=$rc): $o"
+rr; o=$(rn 001 002 --once); rc=$?
+[ $rc = 0 ] && [ "$(nw)" = 2 ] && grep -q '^new-session -d -s cw-rn' "$TM/log" && grep -q '^new-window -d -t cw-rn -n 001 ' "$TM/log" && grep -q "start 002" "$TM/log" \
+  && ok "two ready tickets: one detached session, one new-window each running cw start" || bad "run two ready (rc=$rc, windows $(nw)): $o"
+grep -q 'send-keys' "$TM/log" && bad "cw run sent keys into a window" || ok "cw run never sends keys"
+rr; o=$(rn 001 002 --once --max 1)
+[ "$(nw)" = 1 ] && ok "--max 1 with two ready tickets starts one" || bad "run --max 1 started $(nw): $o"
+rr; st 001 phase=green; o=$(rn 003 --once)
+[ "$(nw)" = 0 ] && echo "$o" | grep -q '#001' && ok "a ticket whose blocker is unmerged before pr waits and the summary names the blocker" || bad "run blocker before pr: $o"
+rr; st 001 phase=pr; o=$(rn 003 --once)
+[ "$(nw)" = 1 ] && grep -q '^new-window.* -n 003 ' "$TM/log" && ok "a ticket whose one unmerged blocker reached pr is ready" || bad "run blocker at pr: $o"
+rr; st 001 phase=pr; st 002 phase=pr; o=$(rn 004 --once)
+[ "$(nw)" = 0 ] && echo "$o" | grep -q '#001' && echo "$o" | grep -q '#002' && ok "two unmerged blockers: waits, starts nothing, names both" || bad "run two unmerged blockers: $o"
+rr; st 090 phase=green; o=$(rn 005 --once); rc=$?
+[ $rc = 1 ] && [ "$(nw)" = 0 ] && echo "$o" | grep -q '#090' && ok "blocked by an unnamed unmerged ticket: waits, names it, exits 1 when nothing can start" || bad "run unnamed blocker (rc=$rc): $o"
+rr; st 001 phase=blocked-review; printf '@5 001\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 --once)
+[ "$(nw)" = 0 ] && grep -q '^rename-window -t @5 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 blocked-review; tmux attach -t cw-rn' && ok "a blocked-review ticket's window is renamed 001! and one line is printed" || bad "run blocked rename: $o"
+: > "$TM/log"; o=$(rn 001 --once)
+[ "$(nw)" = 0 ] && ! grep -q '^rename-window' "$TM/log" && ! echo "$o" | grep -q '^cw run: 001 blocked' && ok "a window already renamed to 001! gets no second rename and no second line" || bad "run blocked twice: $o"
+rr; st 001 phase=merged; o=$(rn 001 --once); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q '001.*merged' && ok "every named ticket merged: exit 0 and a summary line" || bad "run all merged (rc=$rc): $o"
+rr; o=$(rn 001 003 004 --dry-run); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
 exit $fails

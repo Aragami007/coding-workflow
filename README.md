@@ -13,7 +13,7 @@ Put the `cw` shim on your PATH: `install -m755 <plugin dir>/scripts/cw-shim ~/.l
 
 ## Flow
 `/code:setup-workflow` (once per repo) → `/code:grill-with-docs` → `/code:to-spec` → `/code:tickets` → `cw start NNN` (runs `/code:build NNN` in `.worktrees/ticket-NNN`) → the queue merges the PR (`cw hold NNN` stops it) → `cw clean` → `/code:retro`.
-`cw watch` shows the dashboard.
+`cw watch` shows the dashboard. `cw run NNN [NNN ...] [--max N] [--once] [--dry-run]` starts the named tickets wave by wave in tmux windows (session `cw-<repo folder>`, window `NNN`, renamed `NNN!` when blocked); `--dry-run` prints the waves.
 Repo set up with an older plugin version? Run `python3 <plugin dir>/scripts/setup.py --refresh` to add the template's new settings entries. `cw doctor` tells you when.
 
 ## Develop

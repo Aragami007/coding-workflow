@@ -168,7 +168,7 @@ def advisor_calls(path):
 def pr_of(root, n):
     try:
         rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
-                      "--json", "number,state,reviewDecision,labels", "--limit", "1"], root)
+                      "--json", "number,state,reviewDecision,labels,url", "--limit", "1"], root)
         return json.loads(out)[0] if rc == 0 else None
     except (OSError, ValueError, IndexError):
         return None  # no gh, no remote or no PR: treated as not merged
@@ -250,6 +250,37 @@ def blockers_of(main_root, n, text=None):
         text = tf.read_text() if tf else ""
     m = re.search(r"^Blocked by:(.*)$", text, re.M)
     return re.findall(r"#?(\d+)", m.group(1)) if m else []
+
+
+PR_LATE = ("pr", "ci", "ci-pass", "blocked-ci", "merged")  # phases that mean the ticket's PR exists (cw run: far enough to stack on)
+
+
+def ticket_text(root, n):
+    """The ticket file's text, from the checkout or else from origin/main; None when neither has it."""
+    tf = ticket_file(root, n)
+    if tf:
+        return tf.read_text()
+    p = _ticket_path_at(root, n, "origin/main")
+    rc, out = sh(["git", "show", f"origin/main:{p}"], root) if p else (1, "")
+    return out if rc == 0 else None
+
+
+def find_cycle(root, nums):
+    """A 'Blocked by:' cycle reachable from the tickets nums, as [a, b, a], or None. Unnamed tickets on the way count."""
+    seen = {}  # ticket -> 1 on the current path, 2 finished
+
+    def visit(n, path):
+        if seen.get(n) == 1:
+            return path[path.index(n):] + [n]
+        if seen.get(n) == 2:
+            return None
+        seen[n] = 1
+        for b in blockers_of(root, n, ticket_text(root, n) or ""):
+            if c := visit(b.zfill(3), path + [n]):
+                return c
+        seen[n] = 2
+        return None
+    return next((c for n in nums if (c := visit(n, []))), None)
 
 
 def stack_ref(main_root, b):

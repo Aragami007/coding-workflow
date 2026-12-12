@@ -190,7 +190,7 @@ The workflow runs on Omarchy, with the Claude Code CLI in VS Code's integrated t
 | Surface | Use |
 | --- | --- |
 | CLI in VS Code's terminal | Main surface. Grilling, specs, tickets, builds; specs and diffs open beside it |
-| Extra Hyprland terminal tiles | One `cw start NNN` per tile for parallel builds, plus one tile for `cw watch` |
+| Extra Hyprland terminal tiles | One `cw start NNN` per tile for parallel builds, plus one tile for `cw watch`; or `cw run NNN ...` opens the tmux windows for you |
 | Claude desktop app | Optional. Installable from Omarchy's Install > AI menu; not needed for parallel builds |
 | Web / cloud sessions | Not for Codex steps: they lack the local `codex` login |
 | Phone (Remote Control) | Monitoring long runs only |
@@ -277,6 +277,7 @@ feature: rate-limiting        5/8 tickets merged  ██████████
 - **Status line:** each session's footer reads the same file, as in `006 · red · check fail`.
 - **Notifications:** the Stop hook calls `notify-send` only when you're needed: three check failures in a row, a decision needed, a PR ready.
 - **Stall detection:** no activity for 10 minutes and no live session marks the ticket `stalled`.
+- **Run:** `cw run NNN [NNN ...] [--max N] [--once] [--dry-run]`, run by you outside the sandbox, starts the named tickets wave by wave. A ticket is ready when `cw start` would accept it now (at most one unmerged blocker) and that blocker has reached `pr`. Every pass (~30 s) it opens a window `NNN` running `cw start NNN` in tmux session `cw-<repo folder>`, at most `--max` (default 3) tickets running at once (window exists, phase before `pr`). A `blocked-*` or stalled ticket's window is renamed `NNN!` and one line is printed. It stops when every named ticket is merged (exit 0) or nothing is running and none can become ready (exit 1). It never merges, answers a prompt or sends keys. `--dry-run` prints the waves from the `Blocked by:` lines and phases and calls no tmux.
 - **Sync:** `cw watch` runs `cw sync` when the `origin/main` tip moves, or when a ticket reaches `pr`, `ci` or `ci-pass` after the last poll. Sync handles only those tickets, with a clean worktree and no live session. It merges `origin/main` (never a rebase, never a force push), sets the plugin version one patch above main's and pushes the merge commit. It runs no `./check`: it runs outside the sandbox, and the check is the ticket's own code; the push reruns the required CI checks, and "require branches to be up to date" holds the merge until they pass. A real conflict leaves the branch as it was and sets `blocked-sync`. A stacked ticket whose blocker has merged goes to `cw restack` instead.
 
 ## Implementation plan

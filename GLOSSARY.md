@@ -124,6 +124,10 @@ _Avoid_: re-stack, rebase script
 `cw sync [NNN]`: bring an open ticket PR that is behind `main` up to date. It merges `origin/main` into `ticket/NNN` (no rebase), sets the version and pushes with no force, leaving the checks to CI; on a real conflict it leaves the branch as it was and sets `blocked-sync`. It handles only tickets at `pr`, `ci` or `ci-pass` with a clean worktree and no live session; a stacked ticket whose blocker has merged goes to Restack instead. `cw watch` runs it when the `origin/main` tip moves. Sync merges and never rewrites history; Restack rebases and pushes with `--force-with-lease`.
 _Avoid_: update branch, rebase
 
+**Wave**:
+The named tickets that are ready at one moment in `cw run`. A ticket is ready when `cw start` would accept it (at most one unmerged blocker) and that blocker has reached phase `pr` or later. `cw run --dry-run` prints the waves.
+_Avoid_: batch, round
+
 **Usage**:
 A ticket's token counts (input, output, cache write, cache read) summed from its transcripts and kept in its state file; shown by `cw status` and `cw watch`.
 _Avoid_: cost, spend
