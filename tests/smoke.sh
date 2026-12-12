@@ -1606,4 +1606,8 @@ fp=$(cd "$GF" && python3 -c "import sys,subprocess;sys.path.insert(0,'$P/scripts
 o=$(gate "Spec compliance: pass $fp"); rc=$?
 [ $rc = 0 ] && ok "the spec-compliance job passes the matching line, using main's script" || bad "gate pass (rc=$rc): $o"
 o=$(cd "$GF" && BASE_REF=main bash -c "$(run_of "$P/templates/ci/gates.yml" version)" 2>&1); [ $? = 0 ] && ok "the version job passes in a repo with no plugin.json" || bad "version job: $o"
+gd() { (cd "$GF" && CW_PLUGIN_CACHE="$T/none" HSTUB="$HD" PATH="$T/hbin:$PATH" python3 "$P/scripts/cw" doctor 2>&1); }
+cp "$P/scripts/check-spec-compliance.sh" "$GF/.code/"; echo '# old' > "$GF/.code/cwlib.py"; o=$(gd)
+echo "$o" | grep -q '^FAIL .code gate scripts: cwlib.py differ.*--refresh' && ok "cw doctor fails a repo whose .code gate scripts are older than the plugin's" || bad "doctor stale .code: $o"
+cp "$P/scripts/cwlib.py" "$GF/.code/cwlib.py"; o=$(gd); echo "$o" | grep -q '^ok   .code gate scripts' && ok "cw doctor passes when the .code gate scripts match" || bad "doctor current .code: $o"
 exit $fails

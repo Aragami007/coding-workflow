@@ -34,4 +34,4 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
 
 Reuse this worktree and branch for every later fix.
 
-Next: review and merge the PR, then `cw next`. Reopening the ticket with `cw start NNN` while the phase is `ci` resumes at step 8.
+Next: the queue merges it; `cw hold NNN` stops it. Then `cw next`. Reopening the ticket with `cw start NNN` while the phase is `ci` resumes at step 8.
