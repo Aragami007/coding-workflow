@@ -18,6 +18,32 @@ CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*
 # the one form the sandbox exclusion matches: nothing but the call itself
 CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack|ci|sync|hold)(?: [^;&|<>$`()\n]*)?$')
 PIPE_TRIM = re.compile(r"(?<!\|)\|(?!\|)\s*(?:rtk\s+)?(?:head|tail)\b(?:[^|;&\n]|2>&1)*$")
+# the one command a session past its limit may still run: cw status, with nothing chained or redirected
+STATUS_CALL = re.compile(r"""^(?:rtk )?(?:python3? )?(?:"[^"$`]*/cw"|[^\s"'$`;&|<>()]*\bcw) status(?: [^;&|<>$`()\n]*)?$""")
+
+
+def stop_file(cwd, n):
+    return Path(L.state_dir(cwd)) / f"{n}.stop.md"
+
+
+def limit_msg(cwd, n, phase):
+    what = "time limit" if phase == "blocked-timeout" else "token budget"
+    return (f"Ticket {n} is {phase}: it passed its {what}. Stop the work now. With the Write tool, write one paragraph on "
+            f"where the ticket stands to {stop_file(cwd, n)}, then end your turn. Only `cw status` and that file are "
+            f"allowed. The user resumes with `cw start {n} --extend <minutes|tokens>`.")
+
+
+def limit_gate(ev, d, cwd, n):
+    """Deny a tool call once the ticket is past its time limit or token budget."""
+    ti = d.get("tool_input") or {}
+    hit = L.limit_hit(cwd, n, d.get("transcript_path"))
+    if not hit:
+        return
+    if ev == "pre-bash" and STATUS_CALL.match(ti.get("command", "").strip()):
+        return
+    if ev != "pre-bash" and Path(ti.get("file_path", "")).resolve() == stop_file(cwd, n).resolve():
+        return
+    block(limit_msg(cwd, n, hit))
 
 
 def unquote_seps(cmd):
@@ -51,6 +77,9 @@ def main():
     cwd = d.get("cwd") or os.getcwd()
     ti = d.get("tool_input") or {}
     t = L.ticket_of(cwd)
+
+    if t and ev in ("pre-bash", "pre-edit", "read-guard"):  # first: no early return below may skip it
+        limit_gate(ev, d, cwd, t[0])
 
     if ev == "read-guard":  # applies in every repo
         p = ti.get("file_path", "")
@@ -86,8 +115,8 @@ def main():
         p = Path(ti.get("file_path", "")).resolve()
         root_r = root.resolve()
         sd = L.state_dir(cwd)
-        if sd and p == (sd / f"{n}.pr.md").resolve():
-            return  # the PR body: the one file outside the worktree that Claude writes; cw pr reads it
+        if sd and p in ((sd / f"{n}.pr.md").resolve(), stop_file(cwd, n).resolve()):
+            return  # the PR body (cw pr reads it) and the stop summary: the files outside the worktree that Claude writes
         if not p.is_relative_to(root_r):
             if p.is_relative_to(main_root.resolve()):
                 block(f"Edit refused: {p} is outside worktree {root}. Build only in ticket-{n}'s worktree.")
@@ -99,6 +128,8 @@ def main():
             block(f"Scope guard: {rel} is not in ticket {n}'s 'May edit' list.")
     elif ev == "post-edit":
         p = ti.get("file_path", "")
+        if p and Path(p).resolve() == stop_file(cwd, n).resolve():
+            return  # the stop summary is not work: no check, nothing recorded
         s = L.load(cwd, n)
         files = sorted(set(s.get("files", [])) | {p})
         ts = L.transcripts_of(s)
@@ -106,6 +137,13 @@ def main():
         L.update(cwd, n, last_activity=L.now(), files=files, transcripts=ts + [tp] if tp and tp not in ts else ts)
         run_check(root, "fast", p)
     elif ev == "stop":
+        phase = L.load(cwd, n).get("phase", "")
+        if phase.startswith("blocked-"):
+            return  # the build stopped on purpose; the user decides the next move
+        if phase not in ("ci-pass", "merged"):  # a finished ticket has nothing left to stop
+            hit = L.limit_hit(cwd, n, d.get("transcript_path"))
+            if hit:
+                block(limit_msg(cwd, n, hit))  # once: the next Stop sees blocked-* and goes through
         try:
             out = scope_violations(root, n)
         except L.NoBase as e:

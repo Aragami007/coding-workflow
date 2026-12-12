@@ -61,7 +61,7 @@ Every ticket is built in its own git worktree from the first edit until its PR m
 
 | Stage | What happens |
 | --- | --- |
-| Start | `cw start NNN` (a script, no tokens) creates `.worktrees/ticket-NNN` on branch `ticket/NNN`, copies the `.worktreeinclude` files, and launches `claude` there running `/code:build NNN`. The base is `main`, or the blocker's branch when the ticket is stacked |
+| Start | `cw start NNN` (a script, no tokens) creates `.worktrees/ticket-NNN` on branch `ticket/NNN`, copies the `.worktreeinclude` files, and launches `claude` there running `/code:build NNN`. The base is `main`, or the blocker's branch when the ticket is stacked. It records the ticket's Timeout and Budget and the start time |
 | Build | The builder works only in this worktree. Codex `rescue` is started from the same session, so it edits the same worktree |
 | Fixes | Review fixes, Codex follow-ups and PR comments reuse the same worktree and branch |
 | Stacked tickets | When the blocker merges, the dependent branch rebases onto `main` inside its own worktree |
@@ -98,6 +98,7 @@ Enforced every time:
 - **Post-edit hook:** `./check fast`.
 - **Scope guard (pre-edit hook):** blocks edits outside the ticket's "May edit" with exit code 2, allowing only the ticket's own file and `GLOSSARY.md`.
 - **Pre-command hook:** full output goes to a log; Claude gets the error-matching lines, the tail and the log path.
+- **Time limit and token budget (pre-tool and Stop hooks):** a ticket's `Timeout:` and `Budget:` lines bound its session. Past either, the hook sets `blocked-timeout` or `blocked-budget`, denies every gated call except `cw status` and the summary in `<state_dir>/NNN.stop.md`, and `cw start NNN` refuses until `--extend <minutes|tokens>` raises the limit. Usage is counted at most once a minute. The gated calls are Bash, Edit, Write and Read; other tools are caught at Stop. A ticket with neither line has no limit. The Stop hook lets any `blocked-*` session stop.
 - **Read guard:** lockfiles and dependency folders are always refused; a whole-file read of a file over 50 KB is refused with a message to read with offset and limit.
 - **Deny rules:** `.env*`, secrets, generated folders, lockfiles, dependency folders, `gh pr merge` and `git push` to `main`.
 - **Sandbox:** `/sandbox` on for build sessions, confining shell commands, including Codex launched through the plugin, at the OS level (confirmed in phase 0).
@@ -106,7 +107,7 @@ Enforced every time:
 Set outside the plugin, once:
 
 - **GitHub branch protection on `main`:** branches must be up to date; the `spec-compliance`, `version` and `blockers` checks and the repo's other CI jobs are required; admins included; force-pushes and deletion blocked; the repo allows auto-merge. No required approval, because GitHub doesn't let you approve your own PR. `cw doctor` checks it and `cw doctor --fix`, run by you outside the sandbox, sets it. The `gh pr merge` deny rule stays: a session never merges or arms auto-merge. The `automerge` workflow arms auto-merge on `ticket/*` PRs into `main` with `GITHUB_TOKEN` (the `hold` label keeps it off), and GitHub does the merge. A merge GitHub makes that way does not close the PR's `Closes #N` issue, so `cw issues` and `cw clean` close the open issue of every merged ticket. The three gate jobs run the check scripts from `main`, not from the PR, so a PR cannot loosen the scripts. GitHub still runs a `pull_request` workflow file from the PR itself, so a PR that edits `.github/workflows/` needs a person's eyes: `cw hold NNN` it.
-- **A stop for runaway runs:** interactive sessions can't use `--max-turns` or `--max-budget-usd`, so set a spend limit if usage credits are on; otherwise your plan's limit is the ceiling. Stall detection and notifications cover the rest.
+- **A stop for runaway runs:** interactive sessions can't use `--max-turns` or `--max-budget-usd`, so each ticket carries its own Timeout and Budget. Set a spend limit too if usage credits are on. Stall detection and notifications cover the rest.
 - **Auto mode tuning,** if any, in `~/.claude/settings.json` (project settings are ignored for `autoMode`), keeping `"$defaults"` in every list.
 
 ## Repo template

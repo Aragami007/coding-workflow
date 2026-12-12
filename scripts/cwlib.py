@@ -586,6 +586,49 @@ def usage_total(s):
     return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS} if readable else None
 
 
+LIMITS = {"Timeout": (1, 240), "Budget": (100_000, 20_000_000)}  # minutes, tokens; lint-tickets.py has a standalone copy
+LIMIT_PHASES = ("blocked-timeout", "blocked-budget")
+LIMIT_KEYS = ("timeout", "budget", "limit_start", "usage", "usage_at", "transcripts", "blocked_from")  # no session sets these
+
+
+def limit_value(name, text):
+    """A Timeout (minutes) or a Budget (tokens: 3M, 800k or a plain number) as an int inside LIMITS, or None."""
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([kM]?)", text)
+    if not m or (name == "Timeout" and (m[2] or "." in m[1])):
+        return None
+    v = round(float(m[1]) * {"": 1, "k": 1000, "M": 1_000_000}[m[2]])
+    lo, hi = LIMITS[name]
+    return v if lo <= v <= hi else None
+
+
+def limit_hit(cwd, n, transcript=None):
+    """The blocked-timeout or blocked-budget phase of a ticket past a limit (recording it), else None.
+    A ticket with no limits is never read further or written. Usage is counted at most once a minute."""
+    s = load(cwd, n)
+    if s.get("phase") in LIMIT_PHASES:
+        return s["phase"]
+    if not (s.get("timeout") or s.get("budget")):
+        return None
+    t, kw, hit = now(), {}, None
+    ts = transcripts_of(s)
+    if transcript and transcript not in ts:
+        ts = kw["transcripts"] = ts + [transcript]
+    if s.get("timeout") and t - s.get("limit_start", t) >= s["timeout"] * 60:
+        hit = "blocked-timeout"
+    elif s.get("budget"):
+        usage = s.get("usage")
+        if t - s.get("usage_at", 0) >= 60:
+            usage = usage_total({"transcripts": ts})
+            kw.update(usage=usage, usage_at=t)
+        if usage and sum(usage.values()) >= s["budget"]:
+            hit = "blocked-budget"
+    if hit:
+        kw.update(phase=hit, blocked_from=s.get("phase"), last_activity=t)
+    if kw:
+        update(cwd, n, **kw)
+    return hit
+
+
 def tok(n):
     """Short count: 999, 1.0k, 340k, 1.2M."""
     if n < 1000:

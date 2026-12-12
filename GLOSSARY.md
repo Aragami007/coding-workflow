@@ -98,14 +98,14 @@ The repo's primary working copy; no build edits it, and it holds the state dir.
 _Avoid_: root repo, main worktree
 
 **Phase**:
-The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `merged`.
+The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `blocked-timeout`, `blocked-budget`, `merged`.
 _Avoid_: status, stage
 
 **Stalled**:
 How `cw status` shows a ticket whose session is gone and whose state has not changed for ten minutes before reaching `pr`; not a stored phase.
 
 **Blocked phase**:
-A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`).
+A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`, `blocked-timeout`, `blocked-budget`).
 _Avoid_: failed, error state
 
 **Hold**:
@@ -131,6 +131,14 @@ _Avoid_: batch, round
 **Usage**:
 A ticket's token counts (input, output, cache write, cache read) summed from its transcripts and kept in its state file; shown by `cw status` and `cw watch`.
 _Avoid_: cost, spend
+
+**Timeout**:
+The `Timeout:` line of a ticket: the minutes a build session may run from `cw start`. Past it the hooks set the `blocked-timeout` phase, and `cw start NNN --extend <minutes>` gives that many minutes more.
+_Avoid_: deadline, max runtime
+
+**Budget**:
+The `Budget:` line of a ticket: the tokens of Usage its build may reach. At it the hooks set the `blocked-budget` phase, and `cw start NNN --extend <tokens>` allows that many tokens more than are already used.
+_Avoid_: token limit, quota, spend limit
 
 ### Retro
 
@@ -165,7 +173,7 @@ _Avoid_: mount point, ghost file
 ### Tooling
 
 **State dir**:
-`<main checkout>/.git/coding-workflow/state/`, holding one JSON state file and an optional PR body (`NNN.pr.md`) per ticket.
+`<main checkout>/.git/coding-workflow/state/`, holding one JSON state file and an optional PR body (`NNN.pr.md`) and stop summary (`NNN.stop.md`) per ticket.
 
 **Shim**:
 `scripts/cw-shim`, installed as `~/.local/bin/cw`, which runs the newest installed plugin version's `cw`.

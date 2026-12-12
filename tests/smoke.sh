@@ -1685,4 +1685,81 @@ rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
+# 035: per-ticket time limit and token budget
+mkdir -p "$T/ltr/docs/specs"; : > "$T/ltr/docs/specs/demo.md"
+lt35() { printf '# %s: t\nBlocked by: none\nBuilder: claude\n%b\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" > "$LT/$1-x.md"; }
+rm -f "$LT"/*; lt35 018 "Timeout: 90\nBudget: 3M"
+python3 "$P/scripts/lint-tickets.py" "$LT" && ok "lint accepts Timeout: 90 and Budget: 3M" || bad "lint rejected valid limits"
+for bad_line in 'Timeout: 300' 'Timeout: 0' 'Budget: 300M' 'Budget: 99k' 'Budget: abc'; do
+  rm -f "$LT"/*; lt35 019 "$bad_line"
+  o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '019-x.md' && echo "$o" | grep -q "${bad_line#*: }" && ok "lint rejects $bad_line naming file and value" || bad "lint $bad_line: $o"
+done
+rm -f "$LT"/*
+python3 - "$P" <<'PY' && ok "lint and cwlib read limits the same way" || bad "limit parsers differ"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+src = open(sys.argv[1] + "/scripts/lint-tickets.py").read().split("\nbad = 0\n")[0]
+sys.argv = [sys.argv[0], sys.argv[1] + "/scripts"]
+ns = {}; exec(src, ns)
+assert ns["LIMITS"] == L.LIMITS
+for name in L.LIMITS:
+    for v in ("1", "90", "240", "241", "0", "100k", "800k", "1.5M", "20M", "21M", "100000", "3m", "1.5", "abc", ""):
+        assert ns["limit_value"](name, v) == L.limit_value(name, v), (name, v)
+assert L.limit_value("Budget", "800k") == 800000 and L.limit_value("Budget", "3000000") == 3000000
+PY
+LM="$T/lm"; mkdir -p "$LM/docs/tickets" "$LM/src"; git init -q -b main "$LM"; git -C "$LM" config user.email t@t; git -C "$LM" config user.name t
+lmt() { printf '# %s: t\nBlocked by: none\nBuilder: claude\n%b## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" > "$LM/docs/tickets/$1-t.md"; }
+lmt 001 'Timeout: 90\nBudget: 3M\n'; lmt 002 ''; lmt 003 'Timeout: 300\n'; git -C "$LM" add -A; git -C "$LM" commit -qm tickets
+lms() { (cd "$LM" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start "$@" 2>&1); }
+LS="$LM/.git/coding-workflow/state"; LW="$LM/.worktrees/ticket-001"
+lmg() { python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get(sys.argv[2])))' "$LS/$1.json" "$2"; }
+lmset() { python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); s.update(json.loads(sys.argv[2])); json.dump(s,open(f,"w"))' "$LS/$1.json" "$2"; }
+o=$(lms 001); [ "$(lmg 001 timeout)" = 90 ] && [ "$(lmg 001 budget)" = 3000000 ] && [ "$(lmg 001 limit_start)" -gt 0 ] && ok "cw start records the limits and the start time" || bad "start limits: $o"
+o=$(lms 003); [ $? -ne 0 ] && echo "$o" | grep -q 300 && ok "cw start refuses a Timeout out of range" || bad "start bad timeout: $o"
+lms 002 >/dev/null
+lmh() { printf '{"cwd":"%s","transcript_path":"%s","tool_input":%s}' "$LW" "$LM/tr.jsonl" "$2" | $H "$1"; }
+lmb() { lmh pre-bash "{\"command\":$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")}"; }
+usage() { printf '{"message":{"id":"%s","usage":{"input_tokens":%s}}}\n' "$1" "$2" >> "$LM/tr.jsonl"; }
+: > "$LM/tr.jsonl"; usage m1 1000
+expect "under both limits: no denial" 0 lmb ls
+[ "$(lmg 001 phase)" = '"queued"' ] && ok "under both limits: phase unchanged" || bad "phase: $(lmg 001 phase)"
+usage m2 4000000
+expect "usage is checked at most once a minute" 0 lmb ls
+lmset 001 '{"usage_at":0}'
+o=$(lmb ls 2>&1); rc=$?; [ $rc = 2 ] && echo "$o" | grep -q "001.stop.md" && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "past the budget: blocked-budget, denied, told to write the summary" || bad "budget (rc=$rc): $o"
+o=$(lms 001); [ $? -ne 0 ] && echo "$o" | grep -q -- '--extend' && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "cw start refuses a blocked ticket without --extend and leaves it" || bad "start blocked: $o"
+o=$(lms 001 --extend abc); [ $? -ne 0 ] && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "cw start refuses a bad --extend value" || bad "extend abc: $o"
+o=$(lms 001 --extend 1M | grep ARGS)
+[ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001" ] && [ "$(lmg 001 phase)" = '"queued"' ] && [ "$(lmg 001 budget)" = 5001000 ] && lmg 001 transcripts | grep -q tr.jsonl && ok "--extend raises the budget above the tokens used, keeps the transcripts and resumes" || bad "extend budget: '$o' $(cat "$LS/001.json")"
+expect "resumed ticket runs again" 0 lmb ls
+o=$(lms 001 --extend 1M); [ $? -ne 0 ] && ok "--extend on a ticket that is not blocked is refused" || bad "extend unblocked: $o"
+lms 001 >/dev/null; [ "$(lmg 001 budget)" = 3000000 ] && [ "$(lmg 001 transcripts)" = '[]' ] && ok "a fresh cw start takes the ticket's limits again" || bad "fresh: $(cat "$LS/001.json")"
+: > "$LM/tr.jsonl"; lmset 001 '{"limit_start":1,"phase":"green"}'
+o=$(lmb ls 2>&1); rc=$?; [ $rc = 2 ] && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && ok "a hook call past the timeout sets blocked-timeout and denies" || bad "timeout (rc=$rc): $o"
+expect "the next edit is denied" 2 lmh pre-edit "{\"file_path\":\"$LW/src/a.py\"}"
+expect "the next read is denied" 2 lmh read-guard "{\"file_path\":\"$LW/src/a.py\"}"
+expect "the canonical cw review is denied" 2 lmb "python3 \"$P/scripts/cw\" review 001"
+expect "writing the summary is allowed" 0 lmh pre-edit "{\"file_path\":\"$LS/001.stop.md\"}"
+expect "reading the summary is allowed" 0 lmh read-guard "{\"file_path\":\"$LS/001.stop.md\"}"
+expect "cw status is allowed" 0 lmb "python3 \"$P/scripts/cw\" status 001"
+expect "bare cw status is allowed" 0 lmb "cw status 001"
+expect "a command chained after cw status is denied" 2 lmb "cw status 001 && ls"
+for kv in phase=green timeout=999 budget=999999999 limit_start=9999999999 usage_at=9999999999; do
+  o=$(cd "$LM" && python3 "$P/scripts/cw" status set 001 $kv 2>&1); [ $? -ne 0 ] && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && ok "a blocked session cannot lift its limit with $kv" || bad "status set $kv: $o"
+done
+echo y > "$LW/stray.txt"
+expect "stop lets a blocked session stop" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
+rm "$LW/stray.txt"
+lmset 001 '{"phase":"green"}'
+o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 2 ] && echo "$o" | grep -q '001.stop.md' && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && ok "stop past the timeout asks for the summary" || bad "stop timeout (rc=$rc): $o"
+expect "the second stop goes through" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
+lmset 001 '{"phase":"ci-pass"}'
+expect "a finished ticket stops" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
+[ "$(lmg 001 phase)" = '"ci-pass"' ] && ok "a finished ticket is not turned into blocked-timeout at stop" || bad "ci-pass phase: $(lmg 001 phase)"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci"}'
+o=$(lms 001 --extend 30 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001 --resume-ci" ] && [ "$(lmg 001 timeout)" = 30 ] && [ "$(lmg 001 phase)" = '"ci"' ] && ok "--extend of a ticket blocked at ci resumes step 8 with the new minutes" || bad "extend ci: '$o'"
+LW="$LM/.worktrees/ticket-002"; lmset 002 '{"limit_start":1}'
+expect "a ticket with no limits is never denied" 0 lmb ls
+[ "$(lmg 002 phase)" = '"queued"' ] && ok "no limits: phase unchanged" || bad "no limits phase: $(lmg 002 phase)"
 exit $fails

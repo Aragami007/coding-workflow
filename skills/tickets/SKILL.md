@@ -15,6 +15,8 @@ Write `docs/tickets/NNN-<slug>.md` (NNN continues the highest existing number, t
 Blocked by: #MMM | none
 Builder: claude | codex
 Effort: low | medium | high | xhigh
+Timeout: <minutes>
+Budget: <tokens>
 Spec: docs/specs/<feature>.md
 ## Data shape
 ## Delivers
@@ -29,6 +31,7 @@ Rules:
 - `May edit` is one folder or a few exact paths, one per bullet. `Must not touch` lists neighbours at risk.
 - `Check` is a command or one-line assertion. Builder `codex` only when the check fits in one line and no interface or open spec question is involved; otherwise `claude`.
 - `Effort: high` when the ticket shapes an interface or touches more than one module; otherwise `medium`. `cw start` launches Sonnet at this effort, with an Opus advisor on Claude-built tickets.
+- `Timeout:` (minutes, 1 to 240) and `Budget:` (tokens, 100k to 20M: `800k`, `3M` or a plain number) go in every ticket, sized to that ticket. The session stops at whichever it reaches first. Start from `60` and `6M` for `Effort: low`, `90` and `10M` for `medium`, `180` and `20M` for `high` and `xhigh`. Raise them for many Check cases or a slow test suite; a ticket that needs more than the maximum is too big, so split it. Time runs from `cw start` and includes waits for review and CI. Tokens include cache reads, so a budget below 2M stops almost any build.
 - `Spec:` names the spec file the ticket was cut from (one existing file under `docs/specs/`). The lint requires it on a new ticket, and the review checks the diff against that spec. The issue step below writes `Issue:` after `Effort:`; leave `Spec:` where the template puts it.
 - Each ticket is one reviewable PR. Order by dependency; set `Blocked by` honestly.
 

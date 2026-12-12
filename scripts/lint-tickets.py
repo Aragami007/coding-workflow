@@ -7,6 +7,19 @@ from pathlib import Path
 EFFORTS = ("low", "medium", "high", "xhigh")  # standalone copy; smoke.sh asserts it equals cwlib.EFFORTS
 
 SECTIONS = ["Data shape", "Delivers", "May edit", "Must not touch", "Check"]
+
+LIMITS = {"Timeout": (1, 240), "Budget": (100_000, 20_000_000)}  # standalone copies; smoke.sh asserts they equal cwlib's
+
+
+def limit_value(name, text):
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([kM]?)", text)
+    if not m or (name == "Timeout" and (m[2] or "." in m[1])):
+        return None
+    v = round(float(m[1]) * {"": 1, "k": 1000, "M": 1_000_000}[m[2]])
+    lo, hi = LIMITS[name]
+    return v if lo <= v <= hi else None
+
+
 bad = 0
 files = sorted(f for f in Path(sys.argv[1]).glob("[0-9]*-*.md"))
 for f in files:
@@ -21,6 +34,10 @@ for f in files:
     e = re.search(r"^Effort:\s*(\S*)", t, re.MULTILINE)
     if e and e.group(1) not in EFFORTS:
         errs.append(f"Effort must be one of {'|'.join(EFFORTS)}, got '{e.group(1)}'")
+    for name, (lo, hi) in LIMITS.items():
+        for v in re.findall(rf"^{name}:[ \t]*(.*?)[ \t]*$", t, re.MULTILINE):
+            if limit_value(name, v) is None:
+                errs.append(f"{name} must be {lo} to {hi}{' (800k, 3M or a plain number)' if name == 'Budget' else ' minutes'}, got '{v}'")
     if any(l.startswith("Issue:") for l in t.splitlines()) and len(re.findall(r"^Issue: #\d+$", t, re.MULTILINE)) != 1:
         errs.append("bad 'Issue:' line (want 'Issue: #<n>')")
     spec = re.findall(r"^Spec:.*$", t, re.MULTILINE)

@@ -27,9 +27,23 @@ def repo():
 pr_of = L.pr_of
 
 
-def start(n, flags=()):
+def start(n, flags=(), extend=None):
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    st = L.load(root, n)
+    blocked = st.get("phase") if st.get("phase") in L.LIMIT_PHASES else None
+    more = None
+    if blocked:  # refuse before anything is created or written
+        name = "Timeout" if blocked == "blocked-timeout" else "Budget"
+        if extend is None:
+            sys.exit(f"cw: ticket {n} is {blocked} (summary: {L.state_dir(root) / f'{n}.stop.md'}). "
+                     f"Resume with: cw start {n} --extend <{'minutes' if name == 'Timeout' else 'tokens'}>")
+        more = L.limit_value(name, extend)
+        if more is None:
+            sys.exit(f"cw: --extend for {blocked} takes {L.LIMITS[name][0]} to {L.LIMITS[name][1]} "
+                     f"{'minutes' if name == 'Timeout' else 'tokens (800k, 3M)'}, got '{extend}'")
+    elif extend is not None:
+        sys.exit(f"cw: ticket {n} is not blocked on a limit; --extend has nothing to raise")
     base, builder, effort, txt = None, "claude", "medium", None
     new_branch = not wt.exists() and L.sh(["git", "rev-parse", "--verify", f"ticket/{n}"], root)[0] != 0
     if new_branch:
@@ -47,6 +61,12 @@ def start(n, flags=()):
         effort = e.group(1) if e else effort
     if effort not in EFFORTS:
         sys.exit(f"cw: ticket {n}: Effort must be one of {'|'.join(EFFORTS)}, got '{effort}'")
+    limits = {}
+    for name, (lo, hi) in L.LIMITS.items():
+        m = re.search(rf"^{name}:[ \t]*(.*?)[ \t]*$", txt or "", re.M)
+        limits[name.lower()] = L.limit_value(name, m[1]) if m else None
+        if m and limits[name.lower()] is None:
+            sys.exit(f"cw: ticket {n}: {name} must be {lo} to {hi}, got '{m[1]}'")
     if builder == "claude":
         for var in ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
             if os.environ.get(var):
@@ -66,9 +86,20 @@ def start(n, flags=()):
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     advisor = "opus" if builder == "claude" else None
-    resume = L.load(root, n).get("phase") == "ci"  # PR is open and CI is running: build step 8 only
+    resume = (st.get("blocked_from") if blocked else st.get("phase")) == "ci"  # PR is open and CI is running: build step 8 only
+    keep = resume or blocked  # the same build goes on: its transcripts, and so its usage, stay
+    if keep:  # an earlier --extend stays
+        limits["budget"] = max(limits["budget"] or 0, st.get("budget") or 0) or None
+    if blocked == "blocked-budget":  # this many more tokens than are already used
+        used = sum((L.usage_total(st) or {}).values())
+        limits["budget"] = max(st.get("budget") or 0, used) + more
+    elif blocked:  # this many minutes from now
+        limits["timeout"] = more
+    state = {"phase": "ci" if resume else "queued"}
+    if not keep:
+        state.update(transcripts=[], advisor_calls=0, usage=None)
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", advisor=advisor, effort=effort,
-             **({} if resume else dict(phase="queued", transcripts=[], advisor_calls=0)))
+             limit_start=L.now(), usage_at=0, blocked_from=None, **limits, **state)
     os.chdir(wt)
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}  # it would override --effort
     cmd = ["claude", "--model", "sonnet", "--effort", effort] + (["--advisor", advisor] if advisor else [])
@@ -1176,6 +1207,9 @@ def status(args):
         owned = [k for k in kv if k.strip().lower().startswith("spec_")]
         if owned:  # the spec compliance record is the reviewer's: only cw review writes it, never a session
             sys.exit(f"cw: status set refuses {', '.join(owned)}: the spec_* keys belong to cw review. Nothing was written.")
+        held = [k for k in kv if k in L.LIMIT_KEYS or (k == "phase" and L.load(root, args[1]).get("phase") in L.LIMIT_PHASES)]
+        if held:  # a session cannot lift its own time limit or token budget
+            sys.exit(f"cw: status set refuses {', '.join(held)}: the limits are lifted only by cw start --extend. Nothing was written.")
         L.update(root, args[1], last_activity=L.now(), **kv)
     elif args[0] == "base":  # cw status base NNN: the review base, derived
         try:
@@ -1329,7 +1363,10 @@ def run(args):
 def main():
     a = sys.argv[1:] or ["watch"]
     c = a[0]
-    if c == "start" and len(a) >= 2: start(pad(a[1]), [f for f in a[2:] if f == "--same-vendor-review"])
+    if c == "start" and len(a) >= 2:
+        rest = a[2:]
+        extend = (rest[rest.index("--extend") + 1:] or [""])[0] if "--extend" in rest else None
+        start(pad(a[1]), [f for f in rest if f == "--same-vendor-review"], extend)
     elif c == "clean": clean("--closed" in a)
     elif c == "status" and len(a) > 1: status(a[1:2] + [pad(a[2])] + a[3:] if a[1] in ("set", "base") and len(a) > 2 else [pad(a[1])] + a[2:] if a[1] not in ("set", "base", "line", "show") else a[1:])
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
@@ -1347,7 +1384,7 @@ def main():
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":
