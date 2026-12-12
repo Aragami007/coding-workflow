@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import json, sys, os, re, subprocess, time
+import hashlib, json, sys, os, re, subprocess, tempfile, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -323,6 +323,138 @@ def review_base(root, n):
     if rc2 == 0 and out2 and out2 != out and _is_ancestor(root, out, out2):
         return out2
     return out
+
+
+PLUGIN_JSON = ".claude-plugin/plugin.json"
+CONTEXT = 3  # lines of context in a fingerprint: where a hunk sits is told by its neighbours
+DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff", "--no-textconv", "--text"]  # the same hunks on any machine; --text: never "Binary files differ"
+GIT_PINS = ["-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false",
+            "-c", "core.bigFileThreshold=512m"]  # a user's layout settings, and big files read as binary
+GIT_ENV_DROP = ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+
+
+def git_env():
+    """The environment of the git calls that make a fingerprint (and the diff a reviewer reads): no system or global config,
+    no config from the environment, no GIT_DIFF_OPTS or GIT_EXTERNAL_DIFF, so a machine's git settings cannot change it."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP and not re.fullmatch(r"GIT_CONFIG_(KEY|VALUE)_\d+", k)}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
+STRING = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
+ENTRY = re.compile(rb'\s*:\s*')
+
+
+def version_span(b):
+    """(start, end) of the text between the quotes of the release version in plugin.json bytes: the "version" key of the
+    top-level object, whatever its position. None when there is no such string value."""
+    depth, i = 0, 0
+    while i < len(b):
+        c = b[i:i + 1]
+        if c == b'"':
+            m = STRING.match(b, i)
+            if not m:
+                return None
+            i = m.end()
+            if depth == 1 and m.group()[1:-1] == b"version":
+                e = ENTRY.match(b, i)
+                v = STRING.match(b, e.end()) if e else None
+                if v:
+                    return v.start() + 1, v.end() - 1
+        else:
+            depth += 1 if c in (b"{", b"[") else -1 if c in (b"}", b"]") else 0
+            i += 1
+    return None
+
+
+def set_version(b, value):
+    """plugin.json bytes with the release version replaced by `value` (bytes); unchanged when there is none."""
+    span = version_span(b)
+    return b[:span[0]] + value + b[span[1]:] if span else b
+
+
+def fingerprint_base(root, n):
+    """The commit a ticket's fingerprint and review are taken against: merge-base(origin/<base>, HEAD), as CI computes it
+    (origin/main for a PR into main, origin/ticket/MMM for a stacked PR). Without that remote ref: the review base."""
+    t = ticket_of(root)
+    rc, out = sh(["git", "merge-base", f"origin/{base_branch(t[2] if t else root, n)}", "HEAD"], root)
+    return out if rc == 0 and out else review_base(root, n)
+
+
+def _normal(f):
+    """One file of a diff, without what depends on the surrounding code and not on the change: the blob ids of its index
+    line (binary files keep the new one, as they have no hunks) and the numbers of its hunk headers. What is left is the
+    change with its context lines, so a hunk is anchored by its neighbours and not by a line number."""
+    out, hunks = [], False
+    for line in f:
+        if line.startswith(b"@@"):
+            hunks = True
+            out.append(b"@@\n")
+        elif not hunks and line.startswith(b"index "):
+            ids = line.split()[1].split(b"..")
+            if any(ln.startswith(b"Binary files") or ln.startswith(b"GIT binary patch") for ln in f):
+                out.append(b"index ..%s\n" % ids[-1])
+        else:
+            out.append(line)
+    return out
+
+
+def _manifest_diff(cwd, base, tip):
+    """The plugin.json hunks of the diff from `base` to `tip` with its release version masked in both copies: None when
+    a copy is missing (kept as git shows it), [] when only the version changed. Raises RuntimeError when git fails."""
+    blobs = [subprocess.run(["git", "show", f"{ref}:{PLUGIN_JSON}"], cwd=cwd, capture_output=True) for ref in (base, tip)]
+    if any(b.returncode for b in blobs):
+        return None
+    old, new = (set_version(b.stdout, b"V") for b in blobs)
+    if old == new:
+        return []
+    with tempfile.TemporaryDirectory(prefix="cw-fp-") as tmp:
+        (Path(tmp) / "a").write_bytes(old)
+        (Path(tmp) / "b").write_bytes(new)
+        r = subprocess.run(["git", *GIT_PINS, "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True, env=git_env())
+    if r.returncode not in (0, 1):
+        raise RuntimeError(f"git diff --no-index failed: {r.stderr.decode(errors='replace').strip()}")
+    lines = r.stdout.splitlines(keepends=True)
+    return lines[next((i for i, ln in enumerate(lines) if ln.startswith(b"@@")), len(lines)):]
+
+
+def fingerprint(cwd, base, tip="HEAD"):
+    """The fingerprint of a ticket's own change: a hash of the diff from `base` to `tip` (a commit; every read is of that
+    commit, never of the checkout), with three lines of context and no hunk numbers or blob ids, so a merge of main away
+    from the change keeps it and a whitespace edit or a hunk moved to other lines does not. plugin.json is compared without its release
+    version. '' when there is no diff. Plumbing (diff-tree) with the diff settings pinned, so no user diff config counts; the diff stays bytes.
+    Spec compliance: the verdict is tied to this value."""
+    r = subprocess.run(["git", *GIT_PINS, "diff-tree", "-p", f"-U{CONTEXT}", "--full-index", "--no-renames", *DIFF_FLAGS, base, tip],
+                       cwd=cwd, capture_output=True, env=git_env())
+    if r.returncode or not r.stdout:
+        return ""
+    files, cur = [], None
+    for line in r.stdout.splitlines(keepends=True):
+        if line.startswith(b"diff --git "):
+            cur = [line]
+            files.append(cur)
+        elif cur is not None:
+            cur.append(line)
+    head, out = b"diff --git a/%s b/%s" % (PLUGIN_JSON.encode(), PLUGIN_JSON.encode()), []
+    for f in files:
+        try:
+            hunks = _manifest_diff(cwd, base, tip) if f[0].rstrip(b"\r\n") == head else None
+        except RuntimeError:
+            return ""
+        if hunks is None:
+            out += _normal(f)
+        elif hunks:  # a version-only change leaves none and the file drops out; modes stay in the header
+            out += _normal(f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))] + hunks)
+        elif any(ln.startswith((b"old mode", b"new mode")) for ln in f):
+            out += _normal(f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))])
+    return hashlib.sha256(b"".join(out)).hexdigest()[:40] if out else ""
+
+
+def stray(wt):
+    """Uncommitted or untracked paths in a worktree (porcelain lines), without sandbox placeholders:
+    an empty file in a dot path is not work."""
+    lines = subprocess.run(["git", "status", "--porcelain"], cwd=wt, capture_output=True, text=True).stdout.splitlines()
+    return [f for f in lines
+            if not (f.startswith("?? ") and any(x.startswith(".") for x in Path(f[3:]).parts)
+                    and (Path(wt) / f[3:]).is_file() and (Path(wt) / f[3:]).stat().st_size == 0)]
 
 
 def transcripts_of(s):

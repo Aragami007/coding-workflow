@@ -10,13 +10,15 @@ Spec: docs/specs/merge-queue.md
 its ticket's Delivers, May edit and Check say, and what its Spec says. The
 reviewer ends with one final line, `spec: pass` or `spec: fail: <reasons>`.
 
-**Fingerprint**: `git patch-id --stable` of the ticket's own diff against its
-Review base, leaving out the `version` line of
+**Fingerprint**: a hash of the ticket's own diff against its Review base (three
+lines of context, no hunk line numbers, so whitespace and a moved hunk change
+it; `git patch-id` ignores both), leaving out the top-level `version` of
 `.claude-plugin/plugin.json`. For a PR into `main` the Review base is
 `merge-base(origin/main, HEAD)`; for a stacked PR it is the merge-base with
 the PR's base branch, so a restack keeps the same fingerprint. Merging
-`main` in, or setting the version again, keeps it. Any change to the
-ticket's own code changes it.
+`main` in, or setting the version again, keeps it, unless `main` changed
+lines within three lines of a hunk of the ticket (then the verdict is stale: a
+new review). Any change to the ticket's own code changes it.
 
 A ticket names its spec in a new header line, `Spec: docs/specs/<f>.md`,
 under `Effort:`. A ticket with no `Spec:` line is checked against the
@@ -40,9 +42,15 @@ The PR body carries one line, written by `cw`, never by the session:
   verdict, reasons and fingerprint in the state file. A missing or
   unparsable final line counts as fail.
 - `agents/reviewer.md` (Codex built): the agent does the same check and ends
-  its report with the same final line. The driver passes it to `cw` with
-  `cw review NNN --verdict "<line>"`, which records it like the above.
-  (Known gap, kept: the session could forge this line.)
+  its report with the same final line. `cw review NNN` runs it as a headless
+  Claude, reads that line itself and records it like the above. No option of
+  `cw review` takes a verdict, and `cw status set` refuses every `spec_*`
+  key, so no caller can hand `cw` a verdict. For either vendor, `cw review`
+  records nothing when the branch tip moved during the review.
+- A fail verdict also replaces the `Spec compliance:` line of the ticket's
+  open PR at once. If that update fails (`gh pr list`, reading or writing the
+  body), the fail stays recorded and `cw review` exits non-zero with a retry
+  message.
 - `cw pr NNN` puts the `Spec compliance:` line into the PR body from the
   state file, and replaces an older one. The fingerprint is recomputed at PR
   time; if it differs from the recorded one, `cw pr` refuses and says the
@@ -67,6 +75,15 @@ after the verdict; a merge of `main` after the verdict (still passes); a
 version change after the verdict (still passes); a stacked PR after restack
 (same fingerprint); a non-ticket head (passes); a ticket with no `Spec:`
 line.
+
+## Not in this ticket
+- The gates run main's copy of the checker: ticket 033. Until then the job
+  runs `check-spec-compliance.sh` from the PR head.
+- Retargeting a stacked PR to `main` before its blocker merges: ticket 032
+  (`cw sync` / restack).
+- Known limit: an edit moved between two blocks with identical 3-line context
+  keeps its fingerprint. It is listed in the PR's Merge Danger only:
+  `docs/spikes.md` is outside May edit.
 
 ## May edit
 - scripts/cw

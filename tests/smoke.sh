@@ -23,16 +23,27 @@ out=$(python3 "$P/scripts/setup.py"); echo "$out" | grep -q "nothing" && ok "set
 [ "$before" = "$(find . -path ./.git -prune -o -type f -print | sort | md5sum)" ] || bad "setup rerun touched files"
 git add -A && git commit -qm init
 # ticket + worktree
-mkdir -p docs/tickets
-printf '# 001: demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n- check\n## Must not touch\nx\n## Check\nx\n' > docs/tickets/001-demo.md
+mkdir -p docs/tickets docs/specs; printf '# demo\n' > docs/specs/demo.md
+printf '# 001: demo\nBlocked by: none\nBuilder: claude\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n- check\n## Must not touch\nx\n## Check\nx\n' > docs/tickets/001-demo.md
 git add -A && git commit -qm ticket
 python3 "$P/scripts/lint-tickets.py" docs/tickets && ok "ticket lint" || bad "ticket lint"
-mkdir -p "$T/lt"
-lt() { sed "s/^Builder: claude$/Builder: claude\n$2/" docs/tickets/001-demo.md > "$T/lt/$1-x.md"; }   # $2 = extra header line
-rm -f "$T"/lt/*; lt 011 "Effort: hgih"
-o=$(python3 "$P/scripts/lint-tickets.py" "$T/lt" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q "011-x.md" && echo "$o" | grep -q hgih && ok "lint rejects Effort: hgih naming file and value" || bad "lint bad Effort: $o"
-rm -f "$T"/lt/*; lt 012 "Effort: xhigh"; cp docs/tickets/001-demo.md "$T/lt/013-y.md"; sed -i 's/^# 001/# 013/' "$T/lt/013-y.md"
-python3 "$P/scripts/lint-tickets.py" "$T/lt" && ok "lint accepts xhigh and no Effort line" || bad "lint rejected valid Effort"
+LT="$T/ltr/docs/tickets"; mkdir -p "$LT" "$T/ltr/docs/specs"; cp docs/specs/demo.md "$T/ltr/docs/specs/demo.md"   # a lint fixture is a repo: Spec: paths resolve against it
+lt() { sed "s/^Builder: claude$/Builder: claude\n$2/" docs/tickets/001-demo.md > "$LT/$1-x.md"; }   # $2 = extra header line
+rm -f "$LT"/*; lt 011 "Effort: hgih"
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q "011-x.md" && echo "$o" | grep -q hgih && ok "lint rejects Effort: hgih naming file and value" || bad "lint bad Effort: $o"
+rm -f "$LT"/*; lt 012 "Effort: xhigh"; cp docs/tickets/001-demo.md "$LT/013-y.md"; sed -i 's/^# 001/# 013/' "$LT/013-y.md"
+python3 "$P/scripts/lint-tickets.py" "$LT" && ok "lint accepts xhigh and no Effort line" || bad "lint rejected valid Effort"
+# 030: Spec: is required on a ticket with no Issue: line, and must name an existing file
+rm -f "$LT"/*; grep -v '^Spec:' docs/tickets/001-demo.md > "$LT/014-nospec.md"; sed -i 's/^# 001/# 014/' "$LT/014-nospec.md"
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '014-nospec.md' && echo "$o" | grep -q 'Spec:' && ok "lint requires Spec: on a ticket with no Issue line" || bad "lint missing Spec: $o"
+sed 's/^Builder: claude$/Builder: claude\nIssue: #14/' "$LT/014-nospec.md" > "$LT/015-issue.md"; sed -i 's/^# 014/# 015/' "$LT/015-issue.md"; rm "$LT/014-nospec.md"
+python3 "$P/scripts/lint-tickets.py" "$LT" && ok "lint passes a ticket with an Issue line and no Spec:" || bad "lint rejected an old ticket without Spec:"
+sed 's/^Issue: #14$/Spec: docs\/specs\/nope.md/' "$LT/015-issue.md" > "$LT/016-gone.md"; sed -i 's/^# 015/# 016/' "$LT/016-gone.md"; rm "$LT/015-issue.md"
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '016-gone.md' && echo "$o" | grep -q 'nope.md' && ok "lint rejects a Spec: that names no file" || bad "lint missing spec file: $o"
+rm -f "$LT"/*; cp docs/tickets/001-demo.md "$LT/017-cwd.md"; sed -i 's/^# 001/# 017/' "$LT/017-cwd.md"; mv "$T/ltr/docs/specs/demo.md" "$T/ltr/docs/specs/other.md"   # demo.md exists in the cwd, not in the repo that owns the ticket
+o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q 'demo.md' && ok "lint resolves Spec: in the repo that owns the ticket, not the cwd" || bad "lint cwd spec: $o"
+rm -f "$LT"/*
+python3 "$P/scripts/lint-tickets.py" "$P/docs/tickets" && ok "every ticket in this repo passes the lint" || bad "repo tickets fail the lint"
 git worktree add -q -b ticket/001 .worktrees/ticket-001 main
 W="$T/.worktrees/ticket-001"
 j() { printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$1" "$2"; }
@@ -84,7 +95,7 @@ echo y > "$W/stray.txt"; git -C "$W" add -A; git -C "$W" commit -qm stray
 echo "{\"cwd\":\"$W\"}" | $H session-start   # as after /clear
 expect "stop still blocks a committed stray file after restart" 2 sh -c "echo '{\"cwd\":\"$W\"}' | $H stop"
 git -C "$W" revert --no-edit HEAD >/dev/null
-printf '# 006: stacked\nBlocked by: #001\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/006-stacked.md"
+printf '# 006: stacked\nBlocked by: #001\nBuilder: claude\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/006-stacked.md"
 git -C "$T" worktree add -q -b ticket/006 .worktrees/ticket-006 ticket/001; git -C "$T/.worktrees/ticket-006" commit -q --allow-empty -m s6
 [ "$(cd "$T" && python3 "$P/scripts/cw" status base 006)" = "$(git -C "$T" rev-parse ticket/001)" ] && ok "stacked ticket's base is the blocker branch" || bad "stacked base: $(cd "$T" && python3 "$P/scripts/cw" status base 006)"
 # the ticket merged origin/main while local main is stale (023): merged-in files are not the ticket's
@@ -161,6 +172,92 @@ o=$(cd "$T/cv" && git checkout -q main && git checkout -qb c && echo c >> script
 rm -rf "$T/cv"; mkdir -p "$T/cv/scripts"; git init -q -b main "$T/cv"; echo a > "$T/cv/scripts/a.sh"; git -C "$T/cv" add -A; git -C "$T/cv" -c user.email=t@t -c user.name=t commit -qm base
 git -C "$T/cv" checkout -qb b; echo b >> "$T/cv/scripts/a.sh"; git -C "$T/cv" -c user.email=t@t -c user.name=t commit -qam work
 expect "check-version passes with no plugin.json" 0 sh -c "cd $T/cv && bash $P/scripts/check-version.sh main"
+# 030: check-spec-compliance.sh <head> <base> <body>: the PR body line must carry the fingerprint of the ticket's own diff
+sg() { git -C "$T/sc" -c user.email=t@t -c user.name=t "$@"; }
+scfix() { # main holds plugin.json 0.2.12 and two 30-line files; ticket/050 changes line 10 of a.txt
+  rm -rf "$T/sc"; mkdir -p "$T/sc/.claude-plugin" "$T/sc/src"; git init -q -b main "$T/sc"
+  printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$T/sc/.claude-plugin/plugin.json"; seq 1 30 > "$T/sc/src/a.txt"; seq 1 30 > "$T/sc/src/b.txt"
+  sg add -A; sg commit -qm base; sg checkout -qb ticket/050; sed -i '10s/.*/ten/' "$T/sc/src/a.txt"; sg commit -qam work
+}
+fpl() { (cd "${FPDIR:-$T/sc}" && python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.fingerprint('.', *sys.argv[1:]))" "$@"); }   # cwlib.fingerprint(base [, tip]) in a repo
+scfp() { fpl "$(cd "$T/sc" && git merge-base main HEAD)"; }
+scx() { (cd "$T/sc" && printf '%s\n' "$2" | bash "$P/scripts/check-spec-compliance.sh" "${3:-ticket/050}" "${4:-main}" - 2>&1); }   # name-less: body head base
+scfix; FP=$(scfp); [ -n "$FP" ] && ok "fingerprint fixture has a diff" || bad "no fingerprint"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance passes on a matching line" || bad "spec-compliance match: $o"
+o=$(scx x "Summary only"); [ $? = 1 ] && echo "$o" | grep -qi 'no .Spec compliance' && ok "spec-compliance fails on a missing line" || bad "spec-compliance missing: $o"
+o=$(scx x "Spec compliance: pass 0123456789abcdef0123456789abcdef01234567"); [ $? = 1 ] && echo "$o" | grep -qi 'stale' && ok "spec-compliance fails on a wrong fingerprint" || bad "spec-compliance wrong: $o"
+o=$(scx x "Spec compliance: fail: the ticket asks for tests"); [ $? = 1 ] && ok "spec-compliance fails on a fail line" || bad "spec-compliance fail line: $o"
+o=$(scx x "Spec compliance: pass $FP
+Spec compliance: fail: edited on GitHub"); [ $? = 1 ] && echo "$o" | grep -q 'more than one' && ok "spec-compliance fails on a body with two verdict lines" || bad "spec-compliance two lines: $o"
+o=$(cd "$T/sc" && printf 'Summary\r\nSpec compliance: pass %s\r\n' "$FP" | bash "$P/scripts/check-spec-compliance.sh" ticket/050 main - 2>&1); [ $? = 0 ] && ok "spec-compliance accepts a CRLF body" || bad "spec-compliance crlf: $o"
+printf 'Summary\nSpec compliance: pass %s\n' "$FP" > "$T/sc.body"; o=$(cd "$T/sc" && bash "$P/scripts/check-spec-compliance.sh" ticket/050 main "$T/sc.body" 2>&1); [ $? = 0 ] && ok "spec-compliance reads the body from a file" || bad "spec-compliance file: $o"
+o=$(scx x "" feature/x); [ $? = 0 ] && ok "spec-compliance passes a non-ticket head" || bad "spec-compliance non-ticket: $o"
+# main moves near the ticket's change (a.txt line 14, a version bump) and is merged in; then the version is set again: still the same fingerprint
+sg checkout -q main; sed -i '14s/.*/fourteen/' "$T/sc/src/a.txt"; sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "main moves"
+sg checkout -q ticket/050; sg merge -q --no-edit main; sed -i 's/0.2.13/0.2.14/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.14"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance still passes after a merge of main next to the change and a version change" || bad "spec-compliance after merge: $o"
+sed -i '20s/.*/changed/' "$T/sc/src/b.txt"; sg commit -qam "code change after the verdict"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance fails on a code change after the verdict" || bad "spec-compliance code change: $o"
+# a stacked ticket: its base is the blocker's branch; after the blocker merges and the ticket is rebased onto main the fingerprint is the same
+scfix; sg checkout -q main; sg checkout -qb ticket/049; sed -i '5s/.*/five/' "$T/sc/src/b.txt"; sg commit -qam blocker
+sg checkout -q -b ticket/051; sed -i '20s/.*/twenty/' "$T/sc/src/a.txt"; sg commit -qam stacked
+FP=$(fpl ticket/049)
+o=$(scx x "Spec compliance: pass $FP" ticket/051 ticket/049); [ $? = 0 ] && ok "spec-compliance passes a stacked PR against its blocker's branch" || bad "spec-compliance stacked: $o"
+sg checkout -q main; sed -i '1s/.*/one/' "$T/sc/src/b.txt"; sg commit -qam "main moves"; sg merge -q --no-ff --no-edit ticket/049
+sg checkout -q ticket/051; sg rebase -q --onto main ticket/049 ticket/051
+o=$(scx x "Spec compliance: pass $FP" ticket/051 main); [ $? = 0 ] && ok "spec-compliance: same fingerprint after a restack onto main" || bad "spec-compliance restack: $o"
+# the ticket edits the manifest line next to the version; the version bump joins that hunk and still leaves the fingerprint alone
+scfix; sed -i 's/"name": "x"/"name": "y"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "rename"; FP=$(scfp)
+sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.13"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: a version bump in the hunk of a manifest edit keeps the fingerprint" || bad "spec-compliance manifest hunk: $o"
+# only the release version is masked: a version inside the manifest (a dependency) is part of the fingerprint
+scfix; sg checkout -q main; printf '{\n  "name": "x",\n  "version": "0.2.12",\n  "dependencies": [{"name": "d", "version": "1"}]\n}\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam deps
+sg checkout -q ticket/050; sg merge -q --no-edit main; FP=$(scfp); sed -i 's/"version": "1"/"version": "2"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "dependency 2"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a change to a nested version is a change" || bad "spec-compliance nested version: $o"
+# whitespace and where a hunk sits are part of the fingerprint (git patch-id ignores both)
+scfix; printf 'label = "New York"\n' >> "$T/sc/src/a.txt"; sg commit -qam label; FP=$(scfp); sed -i 's/New York/NewYork/' "$T/sc/src/a.txt"; sg commit -qam "no space"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a space inside a string literal is part of the fingerprint" || bad "spec-compliance literal space: $o"
+scfix; printf 'if x:\n    y = 1\n' >> "$T/sc/src/a.txt"; sg commit -qam block; FP=$(scfp); sed -i 's/^    y = 1/y = 1/' "$T/sc/src/a.txt"; sg commit -qam dedent
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: indentation is part of the fingerprint" || bad "spec-compliance indentation: $o"
+scfix; sed -i '5a dup' "$T/sc/src/b.txt"; sg commit -qam "dup after 5"; FP=$(scfp); sg checkout -q main -- src/b.txt; sed -i '15a dup' "$T/sc/src/b.txt"; sg commit -qam "dup after 15"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: the same line added at another place is a change" || bad "spec-compliance moved hunk: $o"
+# the top-level version is masked whatever the key order; a nested version is not
+scfix; sg checkout -q main; printf '{\n  "dependencies": [{"name": "d", "version": "1"}],\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "manifest"
+sg checkout -q ticket/050; sg merge -q --no-edit main; FP=$(scfp); sed -i 's/"version": "0.2.12"/"version": "0.2.13"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.13"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance: the top-level version after a nested one is masked" || bad "spec-compliance version order: $o"
+sed -i 's/"version": "1"/"version": "2"/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "dependency 2"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a nested version before the top-level one is a change" || bad "spec-compliance nested first: $o"
+# the fingerprint is of the commit that was reviewed, whatever HEAD is now
+scfix; X=$(git -C "$T/sc" rev-parse HEAD); B=$(git -C "$T/sc" merge-base main HEAD); FP=$(fpl "$B"); sed -i '20s/.*/later/' "$T/sc/src/b.txt"; sg commit -qam later
+[ -n "$FP" ] && [ "$(fpl "$B" "$X")" = "$FP" ] && [ "$(fpl "$B" HEAD)" != "$FP" ] && ok "fingerprint of a given commit ignores the current HEAD" || bad "fingerprint of tip: want=$FP got=$(fpl "$B" "$X") head=$(fpl "$B" HEAD)"
+# an edit moved to another block with similar neighbours is told apart by its wider context
+scfix; sg checkout -q main; printf 'x\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n' > "$T/sc/src/c.txt"; sg add src/c.txt; sg commit -qm c; sg checkout -q ticket/050; sg merge -q --no-edit main
+sed -i '3s/.*/y/' "$T/sc/src/c.txt"; sg commit -qam "edit 3"; FP=$(scfp)
+sed -i '3s/.*/x/;9s/.*/y/' "$T/sc/src/c.txt"; sg commit -qam "edit 9"; FP2=$(scfp)
+[ -n "$FP" ] && [ "$FP" != "$FP2" ] && ok "fingerprint: the same edit in another block of repeated lines differs" || bad "block move: $FP $FP2"
+# git settings do not change the fingerprint: this manifest edit has other hunks under diff.algorithm=patience
+scfix; sg checkout -q main; printf '}\nz\nz\n}\nx\nz\ny\nw\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam m1
+sg checkout -q ticket/050; sg merge -q --no-edit main; B=$(git -C "$T/sc" merge-base main HEAD); printf 'w\nz\ny\nz\n}\n}\nx\nz\n' > "$T/sc/.claude-plugin/plugin.json"; sg commit -qam m2
+F1=$(fpl "$B"); F2=$(cd "$T/sc" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.algorithm GIT_CONFIG_VALUE_0=patience python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.fingerprint('.', sys.argv[1]))" "$B")
+[ -n "$F1" ] && [ "$F1" = "$F2" ] && ok "fingerprint: a manifest edit hashes the same under another diff.algorithm" || bad "diff config: $F1 $F2"
+# a user's diff layout settings (blank-line suppression, prefixes, relative paths) do not change the fingerprint: the tree diff and the manifest diff pin them
+scfix; sg checkout -q main; printf '{\n  "name": "x",\n\n  "keywords": ["a"],\n  "version": "0.2.12",\n\n  "author": "t"\n}\n' > "$T/sc/.claude-plugin/plugin.json"; printf 'one\n\nthree\nfour\n\nsix\n' > "$T/sc/src/d.txt"; sg add -A; sg commit -qm "base with blank lines"
+sg checkout -q ticket/050; sg merge -q --no-edit main; B=$(git -C "$T/sc" merge-base main HEAD)
+sed -i 's/\["a"\]/["a", "b"]/' "$T/sc/.claude-plugin/plugin.json"; printf 'one\n\nthree\nFOUR\n\nsix\n' > "$T/sc/src/d.txt"; sg commit -qam "edit next to blank lines"
+printf '[diff]\n\tsuppressBlankEmpty = true\n\tnoprefix = true\n\tmnemonicPrefix = true\n\trelative = true\n' > "$T/difflayout.cfg"
+F1=$(fpl "$B"); F2=$(GIT_CONFIG_GLOBAL="$T/difflayout.cfg" fpl "$B"); F3=$(GIT_CONFIG_GLOBAL="$T/difflayout.cfg" FPDIR="$T/sc/src" fpl "$B")
+[ -n "$F1" ] && [ "$F1" = "$F2" ] && [ "$F1" = "$F3" ] && ok "fingerprint: diff layout settings in the user's git config (also from a subfolder) do not change it" || bad "diff layout config: $F1 $F2 $F3"
+# the git calls of the fingerprint run in an isolated config: a low core.bigFileThreshold (files read as binary), GIT_DIFF_OPTS, and a global or system config do not change it
+printf '[core]\n\tbigFileThreshold = 10\n' > "$T/bigfile.cfg"
+F4=$(GIT_CONFIG_GLOBAL="$T/bigfile.cfg" fpl "$B"); F5=$(GIT_DIFF_OPTS=--unified=0 fpl "$B"); F6=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.bigFileThreshold GIT_CONFIG_VALUE_0=10 fpl "$B"); F7=$(GIT_EXTERNAL_DIFF=/bin/false fpl "$B")
+[ -n "$F1" ] && [ "$F1" = "$F4" ] && [ "$F1" = "$F5" ] && [ "$F1" = "$F6" ] && [ "$F1" = "$F7" ] && ok "fingerprint: a low core.bigFileThreshold, GIT_DIFF_OPTS and GIT_EXTERNAL_DIFF do not change it" || bad "isolated git config: $F1 big=$F4 opts=$F5 env-config=$F6 ext=$F7"
+# a mode change of plugin.json is part of the fingerprint
+scfix; FP=$(scfp); chmod +x "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "mode"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a mode change of plugin.json is a change" || bad "manifest mode: $o"
+# only the root manifest is exempt: a manifest of the same name in another folder is code
+scfix; FP=$(scfp); mkdir -p "$T/sc/fixtures/.claude-plugin"; printf '{"version": "1"}\n' > "$T/sc/fixtures/.claude-plugin/plugin.json"; sg add -A; sg commit -qm "a fixture manifest"
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a plugin.json in another folder is part of the fingerprint" || bad "spec-compliance other manifest: $o"
+rm -rf "$T/sc" "$T/sc.body"
 # scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
 pv() { sh -c "cd $T/vr && PATH=$T/vb:\$PATH bash $P/scripts/validate.sh"; }
@@ -248,13 +345,15 @@ cat > "$T/bin/gh" <<GH
 echo "gh \$*" >> "$T/gh.log"
 case "\$1 \$2" in
   "auth status") [ "\${GHAUTH:-ok}" = ok ] && echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" || { echo "You are not logged into any GitHub hosts" >&2; exit 1; } ;;
-  "pr list") if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
+  "pr list") [ -f "$T/gh.listfail" ] && { echo "HTTP 502" >&2; exit 1; }; if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
+  "pr edit") [ -f "$T/gh.editfail" ] && { echo "HTTP 500" >&2; exit 1; }; exit 0 ;;
   "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
+  "pr view") [ -f "$T/gh.viewfail" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$T/gh.live" 2>/dev/null; exit 0 ;;
 esac
 GH
 chmod +x "$T/bin/git" "$T/bin/gh"
 printf '# 012: pr demo\nBlocked by: none\nBuilder: claude\nIssue: #12\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/012-pr.md"
-python3 "$P/scripts/lint-tickets.py" docs/tickets && ok "ticket lint accepts Issue line" || bad "ticket lint rejects Issue line"
+o=$(python3 "$P/scripts/lint-tickets.py" docs/tickets 2>&1) && ok "ticket lint accepts Issue line" || bad "ticket lint rejects Issue line: $o"
 cwx() { (cd "$T" && PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" "$@" 2>&1); }
 expect "cw pr without a body file fails clearly" 1 cwx pr 012
 cwx pr 012 2>&1 | grep -q "012.pr.md" && ok "cw pr names the missing body file" || bad "cw pr missing-body message"
@@ -279,10 +378,11 @@ pvfix() { # dir plugin(yes|no): a repo with a bare origin, main at 0.2.14, ticke
   d=$1; rm -rf "$d" "$d.git"; git init -q --bare -b main "$d.git"; git init -q -b main "$d"; git -C "$d" config user.email t@t; git -C "$d" config user.name t
   git -C "$d" remote add origin "$d.git"; mkdir -p "$d/docs/tickets" "$d/scripts"; echo a > "$d/scripts/a.sh"
   [ "$2" = yes ] && { mkdir -p "$d/.claude-plugin"; printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$d/.claude-plugin/plugin.json"; }
+  [ "$2" = nested ] && { mkdir -p "$d/.claude-plugin"; printf '{\n  "dependencies": [{"name": "d", "version": "1"}],\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$d/.claude-plugin/plugin.json"; }
   printf '# 040: ver demo\nBlocked by: none\nBuilder: claude\n## Data shape\nx\n## Delivers\nx\n## May edit\n- scripts/\n## Must not touch\nx\n## Check\nx\n' > "$d/docs/tickets/040-v.md"
   git -C "$d" add -A; git -C "$d" commit -qm base; git -C "$d" push -q origin main
   git -C "$d" worktree add -q -b ticket/040 "$d/.worktrees/ticket-040" main; echo b >> "$d/.worktrees/ticket-040/scripts/a.sh"; git -C "$d/.worktrees/ticket-040" commit -qam work
-  [ "$2" = yes ] && { sed -i 's/0.2.12/0.2.14/' "$d/.claude-plugin/plugin.json"; git -C "$d" commit -qam "main moves"; git -C "$d" push -q origin main; }
+  [ "$2" != no ] && { sed -i 's/0.2.12/0.2.14/' "$d/.claude-plugin/plugin.json"; git -C "$d" commit -qam "main moves"; git -C "$d" push -q origin main; }
   mkdir -p "$d/.git/coding-workflow/state"; printf '## Summary\nx\n' > "$d/.git/coding-workflow/state/040.pr.md"
 }
 pvcw() { (cd "$1" && PATH="$T/vbin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" pr 040 2>&1); }
@@ -299,9 +399,60 @@ o=$(pvcw "$T/pv"); rc=$?
 git -C "$T/pv/.worktrees/ticket-040" checkout -q ticket/040
 pvfix "$T/pn" no; o=$(pvcw "$T/pn"); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$T/pn.git" log -1 --format=%s ticket/040)" = work ] && ok "cw pr with no plugin.json pushes with no version commit" || bad "no plugin.json: rc=$rc $o"
+# 030: cw pr writes the Spec compliance line from the state file, replaces an older one and refuses a stale fingerprint
+# test-only: seed the state file through cwlib; cw status set refuses the reviewer-owned spec_* keys
+seed() { (cd "$1" && python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;L.update('.', sys.argv[1], **dict(a.split('=', 1) for a in sys.argv[2:]))" "${@:2}"); }
+pvstate() { seed "$1" 040 "${@:2}"; }
+pvfp() { FPDIR="$1/.worktrees/ticket-040" fpl "$(git -C "$1/.worktrees/ticket-040" merge-base main HEAD)"; }
+pvfix "$T/ps" yes; rm -f "$T/gh.created"; PB="$T/ps/.git/coding-workflow/state/040.pr.md"; FP=$(pvfp "$T/ps")
+pvcw "$T/ps" >/dev/null; [ "$(grep -c '^Spec compliance' "$PB")" = 0 ] && ok "cw pr with no recorded verdict leaves the body alone" || bad "line without verdict: $(cat "$PB")"
+rm -f "$T/gh.created"; pvfix "$T/ps" yes; printf '## Summary\nx\n\nSpec compliance: pass %s\n' "$FP" > "$PB"; pvcw "$T/ps" >/dev/null
+[ "$(grep -c '^Spec compliance' "$PB")" = 0 ] && ! grep -q 'Spec compliance' "$T/gh.log" && ok "cw pr drops a Spec compliance line the session wrote when no verdict is recorded" || bad "forged line kept: $(cat "$PB")"
+rm -f "$T/gh.created"; pvfix "$T/ps" yes; pvstate "$T/ps" spec_verdict=pass spec_fingerprint="$FP"; o=$(pvcw "$T/ps"); rc=$?
+[ $rc = 0 ] && [ "$(grep -c '^Spec compliance' "$PB")" = 1 ] && grep -qx "Spec compliance: pass $FP" "$PB" && ok "cw pr writes 'Spec compliance: pass <fingerprint>' into the body" || bad "pr pass line: rc=$rc $o $(cat "$PB")"
+pvstate "$T/ps" spec_verdict=fail spec_fingerprint="$FP" spec_reasons="no test for the edge case"; pvcw "$T/ps" >/dev/null
+[ "$(grep -c '^Spec compliance' "$PB")" = 1 ] && grep -qx 'Spec compliance: fail: no test for the edge case' "$PB" && ok "cw pr replaces an older Spec compliance line" || bad "pr replace line: $(cat "$PB")"
+grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr updates the PR body when the line changes" || bad "no pr edit after a changed line: $(tail -3 "$T/gh.log")"
+: > "$T/gh.log"; printf 'Summary\nA remote edit\n' > "$T/gh.live"; pvcw "$T/ps" >/dev/null
+grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && grep -qx 'Spec compliance: fail: no test for the edge case' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && ok "cw pr puts a lost verdict line back into the live PR body and keeps the remote edit" || bad "live body repair: $(cat "$T/gh.log") $(cat "$T/ps/.git/coding-workflow/state/040.pr.live.md" 2>&1)"
+: > "$T/gh.log"; printf 'Summary\nSpec compliance: fail: no test for the edge case\n' > "$T/gh.live"; pvcw "$T/ps" >/dev/null
+! grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr leaves a live body that has the right line alone" || bad "live body edited: $(cat "$T/gh.log")"
+: > "$T/gh.log"; printf 'Summary\nA remote edit\nSpec compliance: fail: no test for the edge case\n' > "$T/gh.live"; pvstate "$T/ps" spec_verdict=pass spec_fingerprint="$FP"; pvcw "$T/ps" >/dev/null
+grep -q "^gh pr edit 7 --body-file $T/ps/.git/coding-workflow/state/040.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$T/ps/.git/coding-workflow/state/040.pr.live.md" && grep -qx "Spec compliance: pass $FP" "$T/ps/.git/coding-workflow/state/040.pr.live.md" && ok "a changed verdict replaces only that line in the live body and keeps the remote edit" || bad "line-only edit: $(cat "$T/gh.log")"
+: > "$T/gh.log"; touch "$T/gh.viewfail"; pvstate "$T/ps" spec_verdict=fail spec_fingerprint="$FP" spec_reasons="again"; o=$(pvcw "$T/ps"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'not touched' && ! grep -q '^gh pr edit' "$T/gh.log" && ok "cw pr leaves the PR body alone when the live body cannot be read" || bad "view failure: rc=$rc $o $(cat "$T/gh.log")"
+rm -f "$T/gh.live" "$T/gh.viewfail"
+pvfix "$T/pt" yes; rm -f "$T/gh.created"; pvstate "$T/pt" spec_verdict=pass spec_fingerprint=0123456789abcdef0123456789abcdef01234567; o=$(pvcw "$T/pt"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pt.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a stale fingerprint and pushes nothing" || bad "stale fingerprint: rc=$rc $o"
+# an empty recorded fingerprint is a recorded one: cw pr still checks the branch against it
+pvfix "$T/pe" yes; rm -f "$T/gh.created"; pvstate "$T/pe" spec_verdict=pass spec_fingerprint=; o=$(pvcw "$T/pe"); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'stale' && ! git --git-dir="$T/pe.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses a branch with a diff after an empty recorded fingerprint" || bad "empty fingerprint: rc=$rc $o"
+# the version cw pr sets is the top-level one, whatever the key order
+pvfix "$T/pvn" nested; rm -f "$T/gh.created"; o=$(pvcw "$T/pvn"); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$T/pvn.git" show ticket/040:.claude-plugin/plugin.json | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["version"],d["dependencies"][0]["version"])')" = "0.2.15 1" ] && ok "cw pr sets the top-level version and leaves a nested version before it alone" || bad "nested version: rc=$rc $o"
+pvfix "$T/pvc" yes; rm -f "$T/gh.created"
+printf '{\r\n  "name": "x",\r\n  "version": "0.2.12"\r\n}\r\n' > "$T/pvc/.worktrees/ticket-040/.claude-plugin/plugin.json"; git -C "$T/pvc/.worktrees/ticket-040" commit -qam "crlf manifest"
+o=$(pvcw "$T/pvc"); rc=$?; git --git-dir="$T/pvc.git" show ticket/040:.claude-plugin/plugin.json > "$T/pvc.json"
+[ $rc = 0 ] && grep -q '"version": "0.2.15"' "$T/pvc.json" && [ "$(grep -c $'\r' "$T/pvc.json")" = 4 ] && ok "cw pr keeps CRLF line endings when it sets the version" || bad "crlf version: rc=$rc $o $(od -c "$T/pvc.json")"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
-printf '#!/bin/sh\necho "node $*" >> "%s/node.log"; echo "REVIEW OUT in $(pwd)"; exit ${NODE_RC:-0}\n' "$T" > "$T/bin/node"; chmod +x "$T/bin/node"
+cat > "$T/nodejson.py" <<'PYJ'
+import json, os
+so = os.environ.get("SPEC_OUT")  # the entries of next_steps, one per line, a "- " bullet optional; unset: a pass
+steps = ["spec: pass"] if so is None else [s[2:] if s.startswith("- ") else s for s in so.split("\n") if s]
+if os.environ.get("NODE_RAW"):
+    print(json.dumps({"review": "Adversarial Review", "result": None, "parseError": "bad json", "rawOutput": "- spec: pass"}))
+else:
+    print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [], "next_steps": steps}}))
+PYJ
+cat > "$T/bin/node" <<NODE
+#!/bin/sh
+echo "node \$*" >> "$T/node.log"
+case "\$*" in *adversarial-review*) [ -z "\${NODE_COMMIT:-}" ] || { echo moved > "\$NODE_COMMIT/src/moved2.py"; git -C "\$NODE_COMMIT" add src; git -C "\$NODE_COMMIT" commit -q -m moved2; }; python3 "$T/nodejson.py"; exit \${NODE_RC:-0};; esac
+echo "REVIEW OUT in \$(pwd)"
+exit \${NODE_RC:-0}
+NODE
+chmod +x "$T/bin/node"
 : > "$T/node.log"; want=$(git -C "$W" merge-base main HEAD); comp="$T/home/.claude/plugins/cache/openai-codex/codex/1.0.10/scripts/codex-companion.mjs"
 o=$(cwx review 001); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q "^REVIEW OUT in $W$" && ok "cw review prints stdout verbatim, runs in the worktree" || bad "cw review: rc=$rc $o"
@@ -311,8 +462,40 @@ grep -qx "node $comp adversarial-review --wait --base $want auth flow" "$T/node.
 (cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
 o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
+# 030: after the plain review, cw review runs a spec-compliance pass and records verdict, reasons and fingerprint
+r1() { python3 -c "import json;print(json.load(open('$SD/001.json')).get('$1',''))"; }
+wfp() { FPDIR="$W" fpl "$(git -C "$W" merge-base main HEAD)"; }
+wcommit() { echo "$1" > "$W/src/spec$1.py"; git -C "$W" add src; git -C "$W" commit -qm "spec$1"; }
+H0=$(git -C "$W" rev-parse HEAD); : > "$T/node.log"; o=$(cwx review 001); rc=$?
+[ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && [ -n "$(wfp)" ] && ok "cw review records a pass with the fingerprint of the diff" || bad "spec pass: rc=$rc verdict=$(r1 spec_verdict) fp=$(r1 spec_fingerprint) want=$(wfp) $o"
+[ "$(wc -l < "$T/node.log")" = 2 ] && sed -n 1p "$T/node.log" | grep -qx "node $comp review --wait --base $want" && sed -n 2p "$T/node.log" | grep -q "^node $comp adversarial-review --json --wait --base $want .*docs/tickets/001-demo.md.*docs/specs/demo.md.*spec: fail: <reasons" && ok "cw review runs the plain review, then the focus pass naming the ticket, the spec and the final line" || bad "spec pass args: $(cat "$T/node.log")"
+echo "$o" | grep -q 'REVIEW OUT' && echo "$o" | grep -q 'spec compliance: pass' && ok "cw review prints the review and the verdict" || bad "spec pass output: $o"
+SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; rc=$?
+[ $rc = 0 ] && [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "no test for the empty case" ] && [ "$(r1 phase)" = fixing ] && ok "a fail verdict records the reasons, sets phase=fixing and exits 0" || bad "spec fail: rc=$rc $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
+SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "the same diff failing again is not a second fix attempt" || bad "same fp twice: $(r1 phase)"
+wcommit 1; SPEC_OUT='- spec: fail: still no test' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "fix attempt 1 fails: still fixing" || bad "fix 1: $(r1 phase)"
+wcommit 2; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && ok "2 failed fix attempts: phase=blocked-review, and cw review says so" || bad "fix 2: $(r1 phase) $o"
+HC=$(git -C "$W" rev-parse HEAD); BR=$(git -C "$W" branch --show-current); seed "$T" 001 phase=review spec_verdict=none spec_failed=; o=$(NODE_COMMIT=$W cwx review 001); rc=$?; git -C "$W" checkout -q -B "$BR" "$HC"
+[ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Codex spec pass runs records nothing" || bad "codex branch moved: rc=$rc $(r1 spec_verdict) $o"
+seed "$T" 001 phase=review spec_failed=
+SPEC_OUT= cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ -n "$(r1 spec_reasons)" ] && [ "$(r1 phase)" = fixing ] && ok "no final spec line counts as a fail with a reason" || bad "no spec line: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
+seed "$T" 001 phase=review spec_failed=; SPEC_OUT='- `spec: pass`' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "a pass line in backticks parses" || bad "backtick pass: $(r1 spec_verdict)"
+SPEC_OUT=$'- spec: fail: gaps\n- spec: pass' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = pass ] && ok "the last entry of Next steps is the verdict" || bad "last entry: $(r1 spec_verdict)"
+seed "$T" 001 phase=review spec_failed=; NODE_RAW=1 cwx review 001 >/dev/null
+[ "$(r1 spec_verdict)" = fail ] && ok "a pass line in Codex's raw fallback (no structured Verdict header) is not a verdict" || bad "pass quoted in raw output: $(r1 spec_verdict)"
+seed "$T" 001 phase=review spec_failed=; export SPEC_OUT='- spec: fail: x'; HA=$(git -C "$W" rev-parse HEAD); cwx review 001 >/dev/null
+wcommit 7; cwx review 001 >/dev/null; git -C "$W" reset -q --hard "$HA"; cwx review 001 >/dev/null; unset SPEC_OUT
+[ "$(r1 phase)" = blocked-review ] && ok "going back to an older failing diff still counts as a fix attempt" || bad "revisited diff: $(r1 phase)"
+seed "$T" 001 phase=review spec_failed=
+seed "$T" 001 phase=review spec_failed=; SPEC_OUT=$'- spec: pass\n- spec: maybe' cwx review 001 >/dev/null
+[ "$(r1 spec_verdict)" = fail ] && ok "a malformed last spec line is a fail, whatever pass line came before it" || bad "malformed last line: $(r1 spec_verdict)"
+SPEC_OUT='- spec: pass: with extra words' cwx review 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && ok "'spec: pass' with extra words is not a pass" || bad "pass with extras: $(r1 spec_verdict)"
+seed "$T" 001 phase=review spec_failed=
+: > "$T/node.log"; echo x > "$W/src/dirty.py"; o=$(cwx review 001); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree with uncommitted files and calls nobody" || bad "dirty review: rc=$rc $o $(cat "$T/node.log")"
+rm "$W/src/dirty.py"; git -C "$W" reset -q --hard "$H0"; git -C "$W" clean -qfd src
 # cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
-mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
+mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; [ -z "${CLAUDE_SPEC:-}" ] || echo "$CLAUDE_SPEC"; [ -z "${CLAUDE_COMMIT:-}" ] || { echo moved > "$CLAUDE_COMMIT/src/moved.py"; git -C "$CLAUDE_COMMIT" add src; git -C "$CLAUDE_COMMIT" commit -q -m moved; }; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
 cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
@@ -323,12 +506,65 @@ grep -q -- '--tools Read,Grep,Glob' "$T/claude.log" && grep -q -- "--add-dir $W"
 grep -q '^diff --git' "$T/claude.log" && grep -q 'docs/tickets/001-demo.md' "$T/claude.log" && grep -q 'You never edit' "$T/claude.log" && ok "Claude review gets the diff, the ticket path and the reviewer rules" || bad "claude prompt: $(cat "$T/claude.log" | head -20)"
 : > "$T/claude.log"; cwr 001 --adversarial "auth flow" >/dev/null
 grep -q 'Adversarial focus: auth flow' "$T/claude.log" && ok "Claude review --adversarial passes the focus" || bad "claude adversarial: $(cat "$T/claude.log" | head -5)"
+# 030: the headless Claude is told the spec and the final line; the driver records its verdict with --verdict
+: > "$T/claude.log"; cwr 001 >/dev/null; grep -q 'docs/specs/demo.md' "$T/claude.log" && grep -q 'spec: fail: <reasons>' "$T/claude.log" && ok "Claude review prompt names the spec and the final line" || bad "claude spec prompt: $(head -12 "$T/claude.log")"
+st1() { seed "$T" 001 "$@"; }
+st1 phase=review spec_failed= spec_verdict= spec_reasons=; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null
+[ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "cw reads the headless Claude's final spec line itself and records it" || bad "claude auto pass: $(r1 spec_verdict) $(r1 spec_fingerprint)"
+CLAUDE_SPEC='spec: fail: edge case missing' cwr 001 >/dev/null; [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "edge case missing" ] && [ "$(r1 phase)" = fixing ] && ok "a Claude spec: fail line records the reasons and sets phase=fixing" || bad "claude auto fail: $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
+st1 phase=review spec_verdict=none; o=$(CLAUDE_COMMIT=$W CLAUDE_SPEC='spec: pass' cwr 001); rc=$?; git -C "$W" reset -q --hard "$H0"
+[ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Claude review runs records nothing" || bad "claude branch moved: rc=$rc $(r1 spec_verdict) $o"
+# 030: the headless Claude is shown the diff of the tip cw captured, not the live HEAD
+CT=$(git -C "$W" rev-parse HEAD); CB=$(git -C "$W" merge-base main HEAD); BR=$(git -C "$W" branch --show-current); wcommit 8; : > "$T/claude.log"
+(cd "$T" && PATH="$T/clbin:$PATH" python3 - "$P/scripts/cw" "$W" "$CB" "$CT" <<'PY' >/dev/null 2>&1
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+cw = SourceFileLoader("cwmod", sys.argv[1]).load_module()
+cw.claude_review(Path(sys.argv[2]), "001", sys.argv[3], None, sys.argv[4])
+PY
+)
+git -C "$W" checkout -q -B "$BR" "$CT"
+grep -q '^diff --git' "$T/claude.log" && ! grep -q 'spec8.py' "$T/claude.log" && grep -q "git diff ${CB:0:9} ${CT:0:9}" "$T/claude.log" && ok "the Claude review reads the diff up to the captured tip, not HEAD" || bad "claude diff endpoint: $(grep -n 'spec8\|git diff' "$T/claude.log")"
+# 030: a fail verdict replaces the Spec compliance line of the open PR's body, so an old pass cannot stay live
+SDR="$T/.git/coding-workflow/state"; cwr 001 >/dev/null; : > "$T/gh.log"; touch "$T/gh.created"
+printf 'Summary\nA remote edit\n\nSpec compliance: pass %s\n' "$(wfp)" > "$T/gh.live"
+o=$(CLAUDE_SPEC='spec: fail: edge case missing' cwr 001); rc=$?
+[ $rc = 0 ] && grep -q "^gh pr edit 7 --body-file $SDR/001.pr.live.md$" "$T/gh.log" && grep -qx 'A remote edit' "$SDR/001.pr.live.md" && grep -qx 'Spec compliance: fail: edge case missing' "$SDR/001.pr.live.md" && ! grep -q 'Spec compliance: pass' "$SDR/001.pr.live.md" && ok "a fail verdict puts the fail line into the open PR's body and keeps the rest" || bad "fail line in PR: rc=$rc $o $(cat "$T/gh.log") $(cat "$SDR/001.pr.live.md" 2>&1)"
+: > "$T/gh.log"; CLAUDE_SPEC='spec: pass' cwr 001 >/dev/null; ! grep -q '^gh pr edit' "$T/gh.log" && ok "a pass verdict leaves the PR body to cw pr" || bad "pass edited the PR: $(cat "$T/gh.log")"
+rm -f "$T/gh.created"; : > "$T/gh.log"; o=$(CLAUDE_SPEC='spec: fail: again' cwr 001); rc=$?
+[ $rc = 0 ] && ! grep -q '^gh pr edit' "$T/gh.log" && ok "a fail verdict with no open PR edits nothing" || bad "fail without PR: rc=$rc $o $(cat "$T/gh.log")"
+touch "$T/gh.created" "$T/gh.viewfail"; : > "$T/gh.log"; o=$(CLAUDE_SPEC='spec: fail: again' cwr 001); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'cw pr 001' && ! grep -q '^gh pr edit' "$T/gh.log" && [ "$(r1 spec_verdict)" = fail ] && ok "a PR body that cannot be read stops cw review with the way to fix it, the verdict stays recorded" || bad "fail with unreadable PR: rc=$rc $o"
+# 030: when the open PR's line cannot be updated after a fail (gh pr list, body read, body write), the fail stays recorded and cw review exits non-zero with the way to retry
+for f in listfail viewfail editfail; do
+  seed "$T" 001 phase=review spec_failed= spec_verdict=; touch "$T/gh.created" "$T/gh.$f"; : > "$T/gh.log"; o=$(CLAUDE_SPEC='spec: fail: again' cwr 001); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q 'cw pr 001' && echo "$o" | grep -q 'recorded' && [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 phase)" = fixing ] && ok "gh $f after a fail: verdict kept, exit non-zero, retry message" || bad "gh $f: rc=$rc $(r1 spec_verdict) $(r1 phase) $o"
+  rm -f "$T/gh.$f"
+done
+rm -f "$T/gh.created" "$T/gh.live"; : > "$T/gh.log"
+# 030: there is no way to hand cw a verdict: --verdict is not an option, for either builder; nothing is recorded and nobody is called
+for b in codex claude; do
+  seed "$T" 001 builder=$b phase=review spec_verdict=none; : > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --verdict 'spec: pass'); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q 'usage' && [ "$(r1 spec_verdict)" = none ] && [ ! -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review --verdict is refused for a $b-built ticket: nothing recorded, nobody called" || bad "--verdict ($b): rc=$rc $(r1 spec_verdict) $o"
+done
+o=$(cwr 001 --bogus); [ $? != 0 ] && echo "$o" | grep -q 'usage' && ok "cw review refuses an unknown option" || bad "unknown option: $o"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null)
 CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claude's code" || bad "claude review exit code"
 : > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --same-vendor-review); rc=$?
 [ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && echo "$o" | grep -q 'same-vendor override' && ok "--same-vendor-review on a Codex-built ticket runs Codex and says so" || bad "same-vendor: rc=$rc $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
 [ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review of a Claude-built ticket runs Codex, not Claude" || bad "claude-built review: rc=$rc $o $(cat "$T/claude.log")"
+# 030: cw status set never writes a reviewer-owned key (spec_*): only cw review does; the tests seed the state file through cwlib
+seed "$T" 001 phase=review spec_verdict=none spec_fingerprint=keep
+for k in spec_verdict=pass spec_fingerprint=x spec_reviewed_tip=x spec_reviewed_base=x spec_failed= spec_reasons=x spec_anything=1; do
+  o=$(cd "$T" && python3 "$P/scripts/cw" status set 001 "$k" 2>&1); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q "${k%%=*}" && ok "cw status set refuses ${k%%=*}" || bad "status set ${k%%=*}: rc=$rc $o"
+done
+o=$(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=red spec_verdict=pass 2>&1); rc=$?
+[ $rc != 0 ] && [ "$(r1 phase)" = review ] && [ "$(r1 spec_verdict)" = none ] && [ "$(r1 spec_fingerprint)" = keep ] && ok "cw status set refuses the whole call when one key is reviewer-owned" || bad "status set mixed: rc=$rc $(r1 phase) $(r1 spec_verdict) $o"
+(cd "$T" && python3 "$P/scripts/cw" status set 001 phase=green >/dev/null); [ "$(r1 phase)" = green ] && ok "cw status set still writes other keys" || bad "status set phase: $(r1 phase)"
 # exclusions match the exact commands the build skill runs, quotes and rtk prefix included
 cp "$P/templates/settings.json" "$W/.claude/settings.json"
 for c in 'python3 "/p/code/0.2.0-rc1/scripts/cw" review 001' 'python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk python3 "/p/code/0.2.0-rc1/scripts/cw" pr 001' 'rtk git push -u origin ticket/001' 'rtk gh pr create --base main'; do

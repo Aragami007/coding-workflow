@@ -75,6 +75,14 @@ _Avoid_: start point, branch point
 The commit a ticket's diff is reviewed and scope-checked against: the merge-base of the ticket branch with `main` or the blocker's branch, so it survives a restart.
 _Avoid_: start commit, diff base
 
+**Fingerprint**:
+A hash of a ticket's own diff against its Review base (three lines of context, no hunk numbers), without the top-level `version` of `.claude-plugin/plugin.json`. It stays the same through a merge of `main` away from the change, a version change and a restack, and changes with any change to the ticket's code, whitespace included, so it ties a Spec compliance verdict to one diff.
+_Avoid_: hash, checksum, patch id
+
+**Spec compliance**:
+The cross-vendor reviewer's verdict that a ticket's diff does what its Delivers, May edit and Check, and its spec, say. It ends the review as one line, `spec: pass` or `spec: fail: <reasons>`; `cw review` records it with the fingerprint, and `cw pr` puts `Spec compliance: pass <fingerprint>` or `Spec compliance: fail: <reasons>` in the PR body. A fail goes to `fixing` and, after 2 fix attempts, to `blocked-review`.
+_Avoid_: approval, sign-off
+
 ### Build
 
 **Worktree**:
