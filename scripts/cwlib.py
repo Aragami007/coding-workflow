@@ -601,9 +601,15 @@ def limit_value(name, text):
     return v if lo <= v <= hi else None
 
 
-def limit_hit(cwd, n, transcript=None):
+def build_phase(s):
+    """The phase the build had reached: of a ticket blocked on a limit, the one before the block. cw sync and cw run
+    go by it, so a PR stays in the queue."""
+    return s.get("blocked_from") if s.get("phase") in LIMIT_PHASES else s.get("phase")
+
+
+def limit_hit(cwd, n, transcript=None, recount=False):
     """The blocked-timeout or blocked-budget phase of a ticket past a limit (recording it), else None.
-    A ticket with no limits is never read further or written. Usage is counted at most once a minute."""
+    A ticket with no limits is never read further or written. Usage is counted at most once a minute, unless `recount`."""
     s = load(cwd, n)
     if s.get("phase") in LIMIT_PHASES:
         return s["phase"]
@@ -617,7 +623,7 @@ def limit_hit(cwd, n, transcript=None):
         hit = "blocked-timeout"
     elif s.get("budget"):
         usage = s.get("usage")
-        if t - s.get("usage_at", 0) >= 60:
+        if recount or t - s.get("usage_at", 0) >= 60:
             usage = usage_total({"transcripts": ts})
             kw.update(usage=usage, usage_at=t)
         if usage and sum(usage.values()) >= s["budget"]:

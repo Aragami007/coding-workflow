@@ -86,7 +86,8 @@ def start(n, flags=(), extend=None):
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     advisor = "opus" if builder == "claude" else None
-    resume = (st.get("blocked_from") if blocked else st.get("phase")) == "ci"  # PR is open and CI is running: build step 8 only
+    # PR is open and CI is running (or passed, when a limit blocked it after that): build step 8 only
+    resume = st.get("blocked_from") in ("ci", "ci-pass") if blocked else st.get("phase") == "ci"
     keep = resume or blocked  # the same build goes on: its transcripts, and so its usage, stay
     if keep:  # an earlier --extend stays
         limits["budget"] = max(limits["budget"] or 0, st.get("budget") or 0) or None
@@ -179,7 +180,7 @@ def sync_on_move(root):
         return None
     f = d / "origin-main.tip"
     last, *seen = f.read_text().split() if f.exists() else [""]
-    eligible = [x["ticket"] for x in states(root) if x.get("phase") in SYNC_PHASES]
+    eligible = [x["ticket"] for x in states(root) if L.build_phase(x) in SYNC_PHASES]
     lines, deferred = None, False
     if last and (tip != last or set(eligible) - set(seen)):
         try:
@@ -203,7 +204,7 @@ def watch(n=None, once=False, auto_sync=True):
                 pr = pr_of(root, s["ticket"])
                 if pr:
                     L.update(root, s["ticket"], pr=pr["number"], review=pr.get("reviewDecision") or "",
-                             merged=pr["state"] == "MERGED", phase="merged" if pr["state"] == "MERGED" else s.get("phase"),
+                             merged=pr["state"] == "MERGED", **({"phase": "merged"} if pr["state"] == "MERGED" else {}),  # never write back a phase read before the gh call
                              held=pr["state"] == "OPEN" and any(x.get("name") == L.HOLD for x in pr.get("labels") or []))
             ss = states(root)
         for s in ss:  # count from the transcript each refresh; cheap, and keeps the state file honest
@@ -544,7 +545,7 @@ def sync_ticket(root, n):
     out, branch, s = [], f"ticket/{n}", L.load(root, n)
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     say = lambda m: out.append(f"{n}: {m}")
-    phase = s.get("phase") or "none"
+    phase = L.build_phase(s) or "none"
     if phase not in SYNC_PHASES:
         say(f"skipped: phase is {phase}; sync handles {', '.join(SYNC_PHASES)}")
         return out, True
@@ -1244,7 +1245,8 @@ def run_ready(root, n, named, over=None):
              if over.get(b) != "merged" and run_unmerged(root, b, b in named)]
     if len(open_) > 1:
         return False, "waits for " + ", ".join(f"#{b}" for b in open_) + " (not merged)", open_
-    ph = over.get(open_[0]) or L.load(root, open_[0]).get("phase") or "not started" if open_ else None
+    st = L.load(root, open_[0]) if open_ else {}
+    ph = over.get(open_[0]) or L.build_phase(st) or st.get("phase") or "not started" if open_ else None
     if open_ and ph not in L.PR_LATE:
         return False, f"waits for #{open_[0]} (phase {ph}, no PR yet)", open_
     return True, "", open_
@@ -1254,7 +1256,7 @@ def run_waves(root, nums):
     """([wave, ...], left over): the waves cw run would start, each wave being the tickets ready once the wave before has
     reached pr and the one before that has merged. A pure read of the Blocked by: lines and phases."""
     named, over, waves, prev = set(nums), {}, [], []
-    todo = [n for n in nums if run_unmerged(root, n, True) and L.load(root, n).get("phase") not in L.PR_LATE]
+    todo = [n for n in nums if run_unmerged(root, n, True) and L.build_phase(L.load(root, n)) not in L.PR_LATE]
     while todo:
         wave = [n for n in todo if run_ready(root, n, named, over)[0]]
         if not wave and not prev:
@@ -1310,7 +1312,7 @@ def run(args):
 
     def moves(n):  # will n reach merged without cw run starting anything new?
         s = L.load(root, n); ph = s.get("phase", "")
-        if n in running or ph in ("pr", "ci", "ci-pass") or live(s):
+        if n in running or L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):
             return True
         if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or (Path(root) / ".worktrees" / f"ticket-{n}").exists():
             return False
@@ -1328,7 +1330,7 @@ def run(args):
             wid = wins.get(n) or wins.get(n + "!")
             if not wid:
                 continue
-            if ph not in L.PR_LATE:
+            if L.build_phase(s) not in L.PR_LATE:
                 running.append(n)
             fresh = n in started and L.now() - started[n] < 600
             key = ph if ph.startswith("blocked-") else "stalled" if ph and stalled(s) and not fresh else None

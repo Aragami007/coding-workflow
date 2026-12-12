@@ -1759,8 +1759,36 @@ expect "a finished ticket stops" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
 [ "$(lmg 001 phase)" = '"ci-pass"' ] && ok "a finished ticket is not turned into blocked-timeout at stop" || bad "ci-pass phase: $(lmg 001 phase)"
 for ph in pr ci; do
   lmset 001 "{\"phase\":\"$ph\"}"
-  o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 0 ] && [ "$(lmg 001 phase)" = "\"$ph\"" ] && ok "a session past its limit hands off at $ph: cw sync still handles the ticket" || bad "stop at $ph (rc=$rc phase=$(lmg 001 phase)): $o"
+  o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 2 ] && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && [ "$(lmg 001 blocked_from)" = "\"$ph\"" ] && ok "stop past the limit at $ph blocks too, and remembers $ph" || bad "stop at $ph (rc=$rc phase=$(lmg 001 phase)): $o"
 done
+lmset 001 '{"phase":"green"}'
+expect "cw status as the first call past the limit is allowed" 0 lmb "cw status 001"
+[ "$(lmg 001 phase)" = '"green"' ] && ok "an allowed call records no block, so the summary is still asked for" || bad "status recorded: $(lmg 001 phase)"
+o=$(lmb ls 2>&1); [ $? = 2 ] && echo "$o" | grep -q '001.stop.md' && ok "the first denied call asks for the summary" || bad "first deny: $o"
+: > "$LM/tr.jsonl"; usage m9 4000000
+lmset 001 "{\"phase\":\"green\",\"limit_start\":$(date +%s),\"usage\":{\"input\":1},\"usage_at\":$(date +%s),\"transcripts\":[\"$LM/tr.jsonl\"]}"
+o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 2 ] && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "stop counts usage again, so an overrun in the last minute is caught" || bad "stop stale usage (rc=$rc phase=$(lmg 001 phase)): $o"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci-pass"}'
+o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q -- '--resume-ci' && ok "a ticket blocked after ci-pass resumes at step 8" || bad "extend ci-pass: '$o'"
+# cw watch: the gh poll must not write back the phase it read before a hook blocked the ticket
+mkdir -p "$T/racebin"; cat > "$T/racebin/gh" <<SH
+#!/bin/sh
+case "\$*" in *'--head ticket/001 '*)
+  python3 -c 'import json; f="$LS/001.json"; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))'
+  echo '[{"number":9,"state":"OPEN","labels":[]}]' ;;
+*) echo '[]' ;;
+esac
+SH
+chmod +x "$T/racebin/gh"; lmset 001 '{"phase":"ci"}'
+(cd "$LM" && PATH="$T/racebin:$PATH" python3 "$P/scripts/cw" watch --once >/dev/null 2>&1)
+[ "$(lmg 001 phase)" = '"blocked-timeout"' ] && [ "$(lmg 001 pr)" = 9 ] && ok "cw watch keeps a block set while it polled gh" || bad "watch race: $(lmg 001 phase)"
+# cw sync and cw run treat a ticket blocked on a limit after its PR as a PR ticket
+mksy "$T/sy35" 0 clean; : > "$RSD/pushes"
+python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))' "$S/.git/coding-workflow/state/001.json"
+o=$(sy); rc=$?
+[ $rc = 0 ] && pushed001 && [ "$(syst phase)" = blocked-timeout ] && ok "sync still handles a ticket blocked on a limit after its PR, and keeps the block" || bad "sync blocked: rc=$rc $o"
+rr; mkdir -p "$RN/.git/coding-workflow/state"; echo '{"ticket":"001","phase":"blocked-budget","blocked_from":"pr"}' > "$RN/.git/coding-workflow/state/001.json"; o=$(rn 003 --once)
+[ "$(nw)" = 1 ] && ok "a blocker blocked on a limit after its PR still unblocks the next wave" || bad "run blocked blocker: $o"
 lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci"}'
 o=$(lms 001 --extend 30 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001 --resume-ci" ] && [ "$(lmg 001 timeout)" = 30 ] && [ "$(lmg 001 phase)" = '"ci"' ] && ok "--extend of a ticket blocked at ci resumes step 8 with the new minutes" || bad "extend ci: '$o'"
 LW="$LM/.worktrees/ticket-002"; lmset 002 '{"limit_start":1}'

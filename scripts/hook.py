@@ -36,14 +36,14 @@ def limit_msg(cwd, n, phase):
 def limit_gate(ev, d, cwd, n):
     """Deny a tool call once the ticket is past its time limit or token budget."""
     ti = d.get("tool_input") or {}
-    hit = L.limit_hit(cwd, n, d.get("transcript_path"))
-    if not hit:
-        return
+    # an allowed call records nothing: the first denied call, or Stop, records the block and asks for the summary
     if ev == "pre-bash" and STATUS_CALL.match(ti.get("command", "").strip()):
         return
     if ev != "pre-bash" and Path(ti.get("file_path", "")).resolve() == stop_file(cwd, n).resolve():
         return
-    block(limit_msg(cwd, n, hit))
+    hit = L.limit_hit(cwd, n, d.get("transcript_path"))
+    if hit:
+        block(limit_msg(cwd, n, hit))
 
 
 def unquote_seps(cmd):
@@ -140,8 +140,8 @@ def main():
         phase = L.load(cwd, n).get("phase", "")
         if phase.startswith("blocked-"):
             return  # the build stopped on purpose; the user decides the next move
-        if phase not in L.PR_LATE:  # once the PR exists, ending is the handoff: a blocked phase would stop cw sync
-            hit = L.limit_hit(cwd, n, d.get("transcript_path"))
+        if phase not in ("ci-pass", "merged"):  # a finished ticket has nothing left to stop
+            hit = L.limit_hit(cwd, n, d.get("transcript_path"), recount=True)
             if hit:
                 block(limit_msg(cwd, n, hit))  # once: the next Stop sees blocked-* and goes through
         try:
