@@ -16,6 +16,8 @@ Put the `cw` shim on your PATH: `install -m755 <plugin dir>/scripts/cw-shim ~/.l
 `cw watch` shows the dashboard. `cw run NNN [NNN ...] [--max N] [--once] [--dry-run]` starts the named tickets wave by wave in tmux windows (session `cw-<repo folder>`, window `NNN`, renamed `NNN!` when blocked); `--dry-run` prints the waves.
 
 To be told when a ticket needs you (`pr` or `blocked-*`), run `cw notify setup`, install the ntfy app and subscribe to the printed topic, then run `cw notify test`. The push holds the ticket number and phase only. Desktop notifications need `notify-send`; a session inside tmux also gets its window marked `NNN!`. `cw doctor` shows which of the three are set up.
+
+After `claude update` or a plugin update, run `cw doctor --sandbox` in your own shell, outside the sandbox. It starts one short headless Claude session in a scratch repo and checks the sandbox boundary: one line per probe, then `sandbox: ok` or the failing probes. Plain `cw doctor` suggests it when the Claude Code version changed since the last pass.
 Repo set up with an older plugin version? Run `python3 <plugin dir>/scripts/setup.py --refresh` to add the template's new settings entries. `cw doctor` tells you when.
 
 ## Develop
