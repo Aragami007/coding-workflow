@@ -23,7 +23,8 @@ With the sandbox off, nothing limits a wrong command. The bundle, the ticket tex
 3. **Reproduce** in a fresh scratch directory: the smallest repo that can show the failure. The ticket's worktree stays as it is. Settings you vary live in the fixture or in `--settings`; the user's own settings files stay as they are. A headless session in the fixture runs with the sandbox on, unless the sandbox setting is what you vary. Change one setting per run, until one change alone turns the failure on and off. That confirms the cause. Otherwise the hypothesis did not hold: go back to step 2.
 
 4. **Fix it where it lives:** the repository that owns the cause, which may be the plugin's rather than this project. For a cause in the user's own machine or settings, give the exact change for the user to apply; do not edit their settings yourself. Every confirmed cause, that one too, gets a `docs/spikes.md` entry and a PR.
-   - Work on a `fix/<slug>` branch from `origin/main`, in its own worktree: `git worktree add .worktrees/fix-<slug> -b fix/<slug> origin/main`.
+   - Work in a checkout of the repository that owns the cause. If you do not know where one is, ask the user. Run every git and `gh` command below there.
+   - Work on a `fix/<slug>` branch from `origin/main`, in its own worktree: `git fetch origin`, then `git worktree add .worktrees/fix-<slug> -b fix/<slug> origin/main`.
    - When the fix is in the repo: write a test that fails without the fix, run it and see it fail, then fix and see it pass.
    - In the plugin repo, a change to `skills/`, `hooks/`, `scripts/` or `.claude-plugin/` sets `.claude-plugin/plugin.json` `version` one patch above `origin/main`.
    - Add the `docs/spikes.md` entry: symptom, cause, fix, and the test or the user's change.
