@@ -13,10 +13,10 @@ LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.
 DEPDIRS = ("node_modules", ".venv", "venv", "site-packages", "dist", "__pycache__")
 # merge and push-to-main, at any command start, with or without the rtk prefix (rtk proxy runs the raw command)
 DENY = re.compile(r"(^|[;&|(\n])\s*(rtk\s+(proxy\s+)?)?(gh pr merge|git push\b[^;&|\n]*\bmain\b)")
-# a cw pr|review|issues|restack|ci|sync|hold call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
-CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues|restack|ci|sync|hold)\b([^;&|<>\n]*)""", re.I)
+# a cw pr|review|issues|restack|ci|sync|hold|codex call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
+CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues|restack|ci|sync|hold|codex)\b([^;&|<>\n]*)""", re.I)
 # the one form the sandbox exclusion matches: nothing but the call itself
-CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack|ci|sync|hold)(?: [^;&|<>$`()\n]*)?$')
+CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack|ci|sync|hold|codex)(?: [^;&|<>$`()\n]*)?$')
 PIPE_TRIM = re.compile(r"(?<!\|)\|(?!\|)\s*(?:rtk\s+)?(?:head|tail)\b(?:[^|;&\n]|2>&1)*$")
 
 
@@ -106,6 +106,8 @@ def main():
         L.update(cwd, n, last_activity=L.now(), files=files, transcripts=ts + [tp] if tp and tp not in ts else ts)
         run_check(root, "fast", p)
     elif ev == "stop":
+        if L.load(cwd, n).get("phase") == "blocked-build":
+            return  # a failed Codex build leaves half-done edits; the session must be able to stop and tell the user
         try:
             out = scope_violations(root, n)
         except L.NoBase as e:

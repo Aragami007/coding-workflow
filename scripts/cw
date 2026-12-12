@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|hold|doctor|run|status|watch|diagnose. Standard library only; safe to rerun."""
-import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+"""cw start|clean|issues|pr|pr --docs|restack|sync|next|codex|review|ci|hold|doctor|run|status|watch|diagnose. Standard library only; safe to rerun."""
+import fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
@@ -1015,6 +1015,95 @@ def claude_review(wt, n, base, focus, tip, prev=None):
             return 1, ""
 
 
+def companion(comp, wt, timeout, *args):
+    """(the companion's JSON answer, None), or (None, what went wrong)."""
+    try:
+        r = subprocess.run(["node", str(comp), *args], cwd=wt, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, f"{args[0]} timed out after {timeout:g} s"
+    except OSError as e:
+        return None, str(e)
+    try:
+        if r.returncode == 0:
+            return json.loads(r.stdout), None
+    except ValueError:
+        pass
+    return None, f"{args[0]} exit {r.returncode}: {r.stderr.strip() or r.stdout.strip()}"
+
+
+def codex(n):
+    """Build ticket NNN with Codex: the companion's background task in the ticket's worktree. Runs outside the sandbox.
+    One call: launch, wait, print Codex's final report verbatim. A job still running after CW_CODEX_WAIT seconds (default
+    480: the whole call stays under Bash's 600) is cancelled. A failed job is a non-zero exit and phase blocked-build."""
+    root = repo()
+    wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    if not wt.is_dir():
+        sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
+    tf = L.ticket_file(wt, n)
+    if not tf:
+        sys.exit(f"cw: no ticket file docs/tickets/{n}-*.md in {wt}; nothing changed")
+    line = re.search(r"^Builder:\s*(\w+)", tf.read_text(), re.M)
+    wanted, recorded = line.group(1) if line else "claude", L.load(root, n).get("builder") or "claude"
+    if (wanted, recorded) != ("codex", "codex"):  # cw review picks the reviewer from the state: both must say codex
+        sys.exit(f"cw: ticket {n}: the ticket says builder {wanted}, the state says {recorded}; cw codex needs codex in both "
+                 f"(cw start {n} refreshes the state). Nothing changed")
+    comp = L.codex_companion()
+    if not comp:
+        sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
+    with open(L.state_dir(root) / f"{n}.codex.lock", "w") as lock:  # one writer per worktree
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"cw: another cw codex {n} is running; nothing changed")
+        codex_build(root, wt, n, tf, comp)
+
+
+def codex_build(root, wt, n, tf, comp):
+    """The launch, wait and report of cw codex, under its lock."""
+    wait = float(os.environ.get("CW_CODEX_WAIT", 480))
+    s = L.load(root, n)
+
+    def status_of(answer):
+        return ((answer or {}).get("job") or {}).get("status")
+
+    def fail(why, detail=""):
+        L.update(root, n, phase="blocked-build", last_activity=L.now())
+        sys.exit(f"cw: {why}\n{(detail or '').strip()[-2000:]}\ncw: ticket {n} is blocked-build. Stop and tell the user.")
+
+    def cancel_and_fail(job, why, detail):
+        gone = companion(comp, wt, 15, "cancel", job, "--json")[1] is None
+        fail(f"Codex job {job} {why}" + (" and was cancelled" if gone else "; the cancel failed, so it may still be running"), detail)
+
+    finished = ("completed", "failed", "cancelled")
+    old = s.get("codex_job")
+    if old:  # a killed cw leaves its job with nobody to enforce the limit
+        answer, err = companion(comp, wt, 15, "status", old, "--json")
+        status = status_of(answer)
+        if status not in finished and "No job found" not in (err or ""):  # the companion prunes old jobs
+            cancel_and_fail(old, "of an earlier run " + ("was still running" if status else "could not be read"), err)
+    brief = f"{tf.read_text()}\nread {Path(__file__).resolve().parent.parent / 'skills' / 'ponytail' / 'SKILL.md'} first"
+    if s.get("spec_verdict"):  # a fix round: Codex has not seen the review
+        brief += (f"\n\nThe last review of this branch: spec {s['spec_verdict']} {s.get('spec_reasons') or ''}\n"
+                  f"Fix its correctness, naming and spec compliance findings:\n{s.get('spec_findings') or '(none)'}")
+    answer, err = companion(comp, wt, 30, "task", "--background", "--write", "--json", brief)
+    job = (answer or {}).get("jobId")
+    if not job:
+        fail("Codex did not start:", err or "the companion returned no job id")
+    L.update(root, n, codex_job=job, last_activity=L.now(), **({"phase": "shape"} if s.get("phase") == "blocked-build" else {}))
+    answer, err = companion(comp, wt, wait + 20, "status", job, "--wait", "--timeout-ms", str(max(1, int(wait * 1000))), "--json")  # 0 would mean the companion's default
+    status = status_of(answer)
+    if status not in finished:
+        cancel_and_fail(job, f"was still running after {wait:g} s" if status else "could not be read", err)
+    answer, err = companion(comp, wt, 15, "result", job, "--json")
+    res = (answer or {}).get("storedJob") or {}
+    report = (res.get("result") or {}).get("rawOutput") or res.get("rendered") or ""
+    if status != "completed":
+        fail(f"Codex job {job} {status}:", res.get("errorMessage") or report or err)
+    if not report:
+        fail(f"Codex job {job} completed, but its report could not be read:", err)
+    sys.stdout.write(report)
+
+
 def settings_missing(root):
     """Count template entries the repo's .claude/settings.json lacks (lists: items; scalars: absent keys)."""
     try:
@@ -1176,6 +1265,8 @@ def status(args):
         owned = [k for k in kv if k.strip().lower().startswith("spec_")]
         if owned:  # the spec compliance record is the reviewer's: only cw review writes it, never a session
             sys.exit(f"cw: status set refuses {', '.join(owned)}: the spec_* keys belong to cw review. Nothing was written.")
+        if kv.get("phase") == "blocked-build":  # it lets the Stop hook pass with a failing check
+            sys.exit("cw: status set refuses phase=blocked-build: only cw codex writes it. Nothing was written.")
         L.update(root, args[1], last_activity=L.now(), **kv)
     elif args[0] == "base":  # cw status base NNN: the review base, derived
         try:
@@ -1503,12 +1594,13 @@ def main():
     elif c == "doctor" and a[1:] in ([], ["--fix"]): doctor(fix=len(a) == 2)
     elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
         review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
+    elif c == "codex" and len(a) == 2: codex(pad(a[1]))
     elif c == "run": run(a[1:])
     elif c == "diagnose" and len(a) == 2: diagnose(pad(a[1]))
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":

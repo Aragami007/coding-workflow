@@ -117,6 +117,11 @@ PYJ
 #!/bin/sh
 echo "node cwd=\$PWD args=\$*" >> "$CALLS"
 case "\$*" in *adversarial-review*) python3 "$T/nodejson.py"; exit 0;; esac
+case "\$2" in
+  task) mkdir -p tests/textstats; echo '# by the codex stub' > tests/textstats/test_words.py; echo '{"jobId":"task-e2e","status":"queued"}'; exit 0;;
+  status) echo '{"job":{"id":"task-e2e","status":"completed"}}'; exit 0;;
+  result) echo '{"storedJob":{"result":{"rawOutput":"CODEX REPORT"}}}'; exit 0;;
+esac
 echo "REVIEW OUT"
 NODE
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/uv"   # no network: setup.py and cw start only run uv lock/sync
@@ -272,7 +277,10 @@ git -C "$R" merge -q --no-ff ticket/001 -m "Merge ticket/001"; sed -i 's/"OPEN"/
 out=$(cw clean)
 [ ! -d "$W1" ] && echo "$out" | grep -q 'removed ticket-001' && ! git -C "$R" rev-parse -q --verify ticket/001 >/dev/null && ok "clean removes the merged worktree and branch" || bad "clean: $out"
 [ -d "$W2" ] && echo "$out" | grep -q 'keep ticket-002' && ok "clean keeps the unmerged ticket" || bad "clean 002: $out"
-git -C "$W2" commit -q --allow-empty -m "002: work"
+eq "codex 002: cw codex builds the Codex ticket and prints the report" "$(cw codex 002)" "CODEX REPORT"
+grep -q "^node cwd=$W2 args=$comp task --background --write --json # 002: lines" "$CALLS" && [ -f "$W2/tests/textstats/test_words.py" ] && ok "codex 002: the task ran in its worktree with the ticket as the brief" || bad "codex 002 call: $(grep '^node' "$CALLS")"
+eq "codex 002: the job id is recorded" "$(st 002 codex_job)" task-e2e
+git -C "$W2" add tests; git -C "$W2" commit -qm "002: work"
 eq "status base 002: merge-base with main" "$(cw status base 002)" "$C1"
 
 # 7a. restack: 001 merged (its local branch is gone), so stacked 002 is rebased onto origin/main and pushed (lease) before its PR
