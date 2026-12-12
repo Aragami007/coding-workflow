@@ -1,4 +1,4 @@
-# 040: Spec-compliance hardening and a single review call
+# 040: Spec-compliance hardening and a lighter review on Codex quota
 Blocked by: #032
 Builder: claude
 Effort: high
@@ -22,6 +22,28 @@ Each with a test that fails first:
   The user's `--adversarial FOCUS` is added to that one focus. The Claude
   path (Codex build) is already one call and stays so. Same safety, half the
   Codex time and quota per review.
+- **Targeted re-reviews.** The first review of a ticket stays a full review.
+  Every later review of the same ticket (a fix round after a fail, or a CI
+  fix) gets the previous review's findings and the diff since the last
+  reviewed commit, and its focus is: are those findings fixed, and is anything
+  new broken in the lines that changed. It still ends with the spec verdict,
+  and the fingerprint still covers the whole ticket diff. The previous
+  findings are kept in the state (`spec_findings`, reviewer-owned, refused by
+  `cw status set`). Both vendors' paths do this.
+- **One automatic fix round.** After the second failing verdict (one fix
+  attempt), the phase is `blocked-review` and the session stops for the user,
+  instead of after the third. Build step 6, `docs/specs/merge-queue.md` and
+  GLOSSARY say "1 fix attempt".
+- **Lighter Codex reasoning for reviews.** Read the Codex companion's source
+  for an option that sets the model's reasoning effort (or model) per task.
+  If it exists: `cw review` passes `medium` by default, set by
+  `CW_CODEX_REVIEW_EFFORT` (`low|medium|high`), and `cw doctor` shows the
+  value. If the companion has no such option: say so in the PR, change
+  nothing, and leave a one-line note in `docs/design.md`.
+- **Quota guard.** When Codex reports a usage limit, `cw review` records no
+  verdict, leaves the fix counter as it was, prints
+  `cw: Codex usage limit; retry after <time>` with the time Codex gave, and
+  exits non-zero. It never falls back to a same-vendor review by itself.
 - `cw pr` pushes exactly the commit it validated
   (`git push origin <validated sha>:refs/heads/ticket/NNN`), never the moving
   branch ref; a commit that lands meanwhile makes it refuse.
@@ -70,4 +92,10 @@ Each with a test that fails first:
   For the single review: the stub companion is called once per `cw review`
   of a Claude build (never `review` then `adversarial-review`), its findings
   are printed, and its verdict is recorded.
+  A second review of the same ticket passes the previous findings and the
+  diff since the last reviewed commit to the companion, and the first review
+  does not; a second failing verdict sets `blocked-review`; the effort value
+  reaches the companion (or the PR says the companion has no option); a
+  stub companion that prints a usage-limit error records nothing and leaves
+  `spec_failed` unchanged.
 - `bash tests/e2e.sh stub` passes.
