@@ -2,6 +2,7 @@
 Blocked by: #032
 Builder: claude
 Effort: high
+Issue: #86
 Spec: docs/specs/merge-queue.md
 
 ## Data shape
