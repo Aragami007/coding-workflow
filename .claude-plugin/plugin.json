@@ -1,6 +1,6 @@
 {
   "name": "code",
-  "version": "0.2.22",
+  "version": "0.2.24",
   "description": "Claude drives, Codex builds or reviews per ticket, you merge: grill, spec, tickets, worktree builds, hooks and a status dashboard.",
   "author": {"name": "Aragami007", "url": "https://github.com/Aragami007"},
   "homepage": "https://github.com/Aragami007/coding-workflow",
