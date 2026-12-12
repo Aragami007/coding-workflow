@@ -1452,4 +1452,158 @@ expect "stop rejects another key changed on the version line" 2 sh -c "echo '{\"
 git -C "$W4" checkout -q -- .claude-plugin/plugin.json
 sed -i 's/"name": "x"/"name": "y"/' "$W4/.claude-plugin/plugin.json"
 expect "stop rejects a plugin.json edit that changes more than the version" 2 sh -c "echo '{\"cwd\":\"$W4\"}' | $H stop"
+# 033: cw hold, the doctor checks for auto-merge and branch protection, cw doctor --fix. The stub gh keeps its state in $HD.
+HD=$T/hd; mkdir -p "$HD" "$T/hbin"
+cat > "$T/hbin/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+D = os.environ["HSTUB"]; a = sys.argv[1:]
+open(D + "/log", "a").write(" ".join(a) + "\n")
+def rd(n, d):
+    try: return json.load(open(f"{D}/{n}"))
+    except OSError: return d
+def wr(n, v): json.dump(v, open(f"{D}/{n}", "w"))
+def opt(k): return a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None
+if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
+elif a[:2] == ["label", "list"]: print(json.dumps([{"name": n} for n in rd("labels", [])]))
+elif a[:2] == ["label", "create"]: wr("labels", rd("labels", []) + [a[2]])
+elif a[:2] == ["pr", "list"]:
+    print(json.dumps([p for p in rd("prs", []) if p["headRefName"] == opt("--head") and p["state"] == (opt("--state") or "open").upper()]))
+elif a[:2] == ["pr", "edit"]:
+    prs = rd("prs", [])
+    for p in prs:
+        if str(p["number"]) == a[2]:
+            names = [x["name"] for x in p["labels"]] + ([opt("--add-label")] if opt("--add-label") else [])
+            p["labels"] = [{"name": x} for x in names if x != opt("--remove-label")]
+    wr("prs", prs)
+elif a[0] == "api":
+    path, m = next(x for x in a[1:] if x.startswith("repos/")), opt("-X") or "GET"
+    if m == "GET" and path.endswith("/protection"):
+        p = rd("prot", None)
+        if p is None: print('{"message":"Branch not protected"}'); sys.exit(1)
+        print(json.dumps(p))
+    elif m == "GET": print(json.dumps(rd("repo", {})))
+    elif m == "PUT": wr("put", json.load(sys.stdin))
+    elif m == "PATCH": open(D + "/patch", "a").write(" ".join(a) + "\n")
+else: sys.exit(1)
+PY
+chmod +x "$T/hbin/gh"
+DH=$T/dh; mkdir -p "$DH/.github/workflows" "$DH/.claude-plugin"; git init -q -b main "$DH"
+cp "$P"/.github/workflows/ci.yml "$P"/.github/workflows/check.yml "$P"/.github/workflows/automerge.yml "$DH/.github/workflows/"
+echo '{"name":"x","version":"0.1.0"}' > "$DH/.claude-plugin/plugin.json"
+hg() { (cd "$DH" && HSTUB="$HD" PATH="$T/hbin:$PATH" python3 "$P/scripts/cw" "$@" 2>&1); }
+hdoc() { (cd "$DH" && GIT_CONFIG_GLOBAL="$T/gglobal" CW_PLUGIN_CACHE="$T/none" HSTUB="$HD" PATH="$T/hbin:$PATH" python3 "$P/scripts/cw" doctor "$@" 2>&1); }
+hcnt() { grep -c "^$1" "$HD/log" 2>/dev/null; true; }
+hlabels() { python3 -c "import json;print(','.join(l['name'] for l in json.load(open('$HD/prs'))[0]['labels']))"; }
+pr7() { echo "[{\"number\":7,\"state\":\"OPEN\",\"headRefName\":\"ticket/001\",\"url\":\"https://example.test/pull/7\",\"labels\":[$1]}]" > "$HD/prs"; : > "$HD/log"; }
+# cw hold
+echo '[]' > "$HD/labels"; pr7 ""; o=$(hg hold 001); rc=$?
+[ $rc = 0 ] && [ "$(hlabels)" = hold ] && [ "$(hcnt 'label create hold')" = 1 ] && ok "cw hold adds the hold label and creates it when the repo lacks it" || bad "hold add (rc=$rc): $o $(cat "$HD/log")"
+[ -z "$(grep -vE '^(auth status|pr list|label list|label create|pr edit)' "$HD/log")" ] && ok "cw hold changes only the label" || bad "hold calls: $(cat "$HD/log")"
+pr7 ""; o=$(hg hold 001); rc=$?
+[ $rc = 0 ] && [ "$(hlabels)" = hold ] && [ "$(hcnt 'label create')" = 0 ] && ok "cw hold creates no second label" || bad "hold existing label (rc=$rc): $o"
+pr7 '{"name":"hold"}'; o=$(hg hold 001 --off); rc=$?
+[ $rc = 0 ] && [ -z "$(hlabels)" ] && ok "cw hold --off removes the label" || bad "hold off (rc=$rc): $o"
+pr7 ""; o=$(hg hold 001 --off); rc=$?
+[ $rc = 0 ] && [ "$(hcnt 'pr edit')" = 0 ] && ok "cw hold --off with no label is no error and no edit" || bad "hold off no label (rc=$rc): $o"
+echo '[]' > "$HD/labels"; echo '[]' > "$HD/prs"; : > "$HD/log"; o=$(hg hold 001); rc=$?
+[ $rc != 0 ] && [ "$(hcnt 'label create')" = 0 ] && [ "$(hcnt 'pr edit')" = 0 ] && echo "$o" | grep -q 'no open PR' && ok "cw hold with no open PR exits non-zero and changes nothing" || bad "hold no PR (rc=$rc): $o"
+# the call has one canonical form, a sandbox exclusion in the plain, quoted and rtk forms, and the merge deny rules stay
+expect "hook blocks a bare cw hold" 2 pm 'cw hold 001'
+expect "hook passes the canonical cw hold" 0 pm 'python3 "/x/scripts/cw" hold 001'
+expect "hook passes the canonical cw hold --off" 0 pm 'python3 "/x/scripts/cw" hold 001 --off'
+expect "hook passes the rtk canonical cw hold" 0 pm 'rtk python3 "/x/scripts/cw" hold 001'
+expect "hook still denies a PR merge" 2 pm 'gh pr merge 5 --auto'
+expect "hook still denies an rtk PR merge" 2 pm 'rtk gh pr merge 5'
+python3 - "$P/templates/settings.json" <<'PY' && ok "settings exclude cw hold in the plain, quoted and rtk forms and keep every deny rule" || bad "settings lack a cw hold exclusion or a deny rule"
+import json, sys
+c = json.load(open(sys.argv[1]))
+for r in ('python3 */scripts/cw hold *', 'python3 "*/scripts/cw" hold *', 'rtk python3 */scripts/cw hold *', 'rtk python3 "*/scripts/cw" hold *'):
+    assert r in c["sandbox"]["excludedCommands"], r
+for r in ("Bash(gh pr merge:*)", "Bash(git push origin main:*)", "Bash(git push * main)", "Bash(git push * main *)", "Bash(git push * HEAD:main*)",
+          "Bash(rtk gh pr merge:*)", "Bash(rtk git push origin main:*)", "Bash(rtk git push * main)", "Bash(rtk git push * main *)", "Bash(rtk git push * HEAD:main*)"):
+    assert r in c["permissions"]["deny"], r
+PY
+# cw doctor: auto-merge and branch protection
+ALL='"blockers","checks","fresh-repo","spec-compliance","validate","version"'
+repo_json() { echo "{\"allow_auto_merge\":$1,\"permissions\":{\"admin\":${2:-true}}}" > "$HD/repo"; }
+prot_json() { echo "{\"required_status_checks\":{\"strict\":$1,\"contexts\":[$2]},\"enforce_admins\":{\"enabled\":${3:-true}},\"allow_force_pushes\":{\"enabled\":false},\"allow_deletions\":{\"enabled\":false}${4:-}}" > "$HD/prot"; }
+repo_json false; prot_json true "$ALL"; o=$(hdoc)
+echo "$o" | grep -q '^FAIL auto-merge.*cw doctor --fix' && ok "cw doctor fails when the repo does not allow auto-merge and says how to fix it" || bad "doctor auto-merge off: $o"
+repo_json true; o=$(hdoc)
+echo "$o" | grep -q '^ok   auto-merge' && echo "$o" | grep -q '^ok   branch protection' && ok "cw doctor passes auto-merge and a protection that lists every job and requires up to date" || bad "doctor all ok: $o"
+prot_json true '"version","blockers","checks","fresh-repo","validate"'; o=$(hdoc)
+echo "$o" | grep -q '^FAIL branch protection.*spec-compliance' && ! echo "$o" | grep -q '^FAIL branch protection.*lack.*blockers' && ok "cw doctor names the missing required check" || bad "doctor missing check: $o"
+prot_json false "$ALL"; o=$(hdoc)
+echo "$o" | grep -q '^FAIL branch protection.*up to date' && ok "cw doctor fails a protection that does not require up-to-date branches" || bad "doctor strict off: $o"
+prot_json true '"spec-compliance","blockers","checks","fresh-repo","validate"'; mv "$DH/.claude-plugin/plugin.json" "$T/pj.bak"; o=$(hdoc)
+echo "$o" | grep -q '^ok   branch protection' && ok "cw doctor does not require version in a repo with no plugin.json" || bad "doctor no plugin.json: $o"
+mv "$T/pj.bak" "$DH/.claude-plugin/plugin.json"
+# cw doctor --fix
+jobs_ok() { python3 - "$HD/put" "$1" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1])); want = set(sys.argv[2].split(","))
+assert set(p["required_status_checks"]["contexts"]) == want, p["required_status_checks"]
+assert p["required_status_checks"]["strict"] is True and p["enforce_admins"] is True
+assert p["allow_force_pushes"] is False and p["allow_deletions"] is False
+PY
+}
+rm -f "$HD/put" "$HD/patch"; : > "$HD/log"; repo_json false; prot_json false '"extra"' false; o=$(hdoc --fix)
+[ "$(hcnt 'api -X PUT')" = 1 ] && jobs_ok "extra,blockers,checks,fresh-repo,spec-compliance,validate,version" && ok "cw doctor --fix sends one protection update: the workflow jobs plus the existing checks, strict, admins included" || bad "fix put: $o $(cat "$HD/log")"
+[ "$(hcnt 'api -X PATCH')" = 1 ] && grep -q 'allow_auto_merge=true' "$HD/patch" && ok "cw doctor --fix turns on auto-merge" || bad "fix patch: $o"
+[ "$(echo "$o" | grep -c '^fixed:')" = 2 ] && echo "$o" | grep -q '^FAIL\|^ok ' && ok "cw doctor --fix prints each change, then the doctor report" || bad "fix output: $o"
+rm -f "$HD/put" "$HD/patch"; : > "$HD/log"; repo_json true; prot_json true "$ALL"; o=$(hdoc --fix)
+[ ! -e "$HD/put" ] && [ ! -e "$HD/patch" ] && ! echo "$o" | grep -q '^fixed:' && ok "cw doctor --fix changes nothing when everything matches" || bad "fix no-op: $o"
+rm -f "$HD/put" "$HD/patch"; repo_json false false; prot_json false '"extra"' false; o=$(hdoc --fix)
+[ ! -e "$HD/put" ] && [ ! -e "$HD/patch" ] && echo "$o" | grep -qi 'admin' && ok "cw doctor --fix without admin rights says so and changes nothing" || bad "fix no admin: $o"
+rm -f "$HD/put" "$HD/patch"; repo_json true; prot_json true '"extra"' true ',"required_pull_request_reviews":{"required_approving_review_count":1,"dismiss_stale_reviews":true,"require_code_owner_reviews":false,"require_last_push_approval":false},"restrictions":{"users":[{"login":"me"}],"teams":[],"apps":[]}'; o=$(hdoc --fix)
+python3 - "$HD/put" <<'PY' && ok "cw doctor --fix keeps the review and push restrictions the branch already has" || bad "fix keeps reviews: $o"
+import json, sys
+p = json.load(open(sys.argv[1]))
+assert p["required_pull_request_reviews"]["required_approving_review_count"] == 1 and p["required_pull_request_reviews"]["dismiss_stale_reviews"] is True
+assert p["restrictions"] == {"users": ["me"], "teams": [], "apps": []}, p["restrictions"]
+PY
+rm -f "$HD/put" "$HD/patch" "$HD/prot"; repo_json true; o=$(hdoc --fix)
+jobs_ok "blockers,checks,fresh-repo,spec-compliance,validate,version" && ok "cw doctor --fix protects a branch that had no protection" || bad "fix unprotected: $o"
+# the automerge workflow, and the jobs doctor reads from the workflows
+am=$P/templates/ci/automerge.yml; miss=""
+for want in "types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled" "startsWith(github.head_ref, 'ticket/')" "github.base_ref == 'main'" "contains(github.event.pull_request.labels.*.name, 'hold')" "gh pr merge --auto --merge" "gh pr merge --disable-auto" "contents: write" "pull-requests: write" "secrets.GITHUB_TOKEN"; do
+  grep -qF -- "$want" "$am" || miss="$miss [$want]"
+done
+[ -z "$miss" ] && ok "automerge.yml arms ticket PRs into main with the merge-commit method, and disarms a held one" || bad "automerge.yml lacks:$miss"
+cmp -s "$am" "$P/.github/workflows/automerge.yml" && ok "this repo's automerge.yml is the template's" || bad "automerge.yml differs from the template"
+pj() { python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;print(' '.join(L.pr_jobs(open(sys.argv[1]).read())))" "$1"; }
+printf 'on: pull_request_target\njobs:\n  a:\n    runs-on: x\n' > "$T/w1.yml"; printf 'on:\n  push:\n  pull_request:\njobs:\n  lint:\n    name: Lint it\n    runs-on: x\n    steps:\n      - name: not a job name\n        run: x\n  test:\n    runs-on: x\n' > "$T/w2.yml"
+[ "$(pj "$P/templates/ci/gates.yml")" = "version spec-compliance blockers" ] && [ "$(pj "$P/.github/workflows/ci.yml")" = "version spec-compliance blockers" ] && [ "$(pj "$P/.github/workflows/check.yml")" = "checks fresh-repo validate" ] \
+  && [ "$(pj "$P/templates/ci/check.yml")" = check ] && [ "$(pj "$P/templates/ci/automerge.yml")" = "arm disarm" ] && [ -z "$(pj "$T/w1.yml")" ] && [ "$(pj "$T/w2.yml")" = "Lint it test" ] \
+  && ok "pr_jobs reads the job names of the pull_request workflows only" || bad "pr_jobs: $(pj "$P/templates/ci/gates.yml") / $(pj "$P/.github/workflows/check.yml") / $(pj "$T/w2.yml")"
+# the gates run main's scripts, never the PR's own copy
+! grep -nE '(bash|sh|python3?) +(\./)?(\.code|scripts)/check-' "$P/templates/ci/gates.yml" "$P/.github/workflows/ci.yml" >/dev/null \
+  && [ "$(grep -c 'bash trusted/' "$P/templates/ci/gates.yml")" = 3 ] && [ "$(grep -c 'bash trusted/scripts/check-' "$P/.github/workflows/ci.yml")" = 3 ] \
+  && ok "every gate job runs the check script from the base branch checkout" || bad "a gate job runs the PR's copy of its script"
+run_of() { python3 - "$1" "$2" <<'PY'
+import re, sys
+body = re.search(rf"^  {re.escape(sys.argv[2])}:\n(.*?)(?=^  \S|\Z)", open(sys.argv[1]).read(), re.M | re.S)[1]
+print(re.search(r"^\s*- run: (.+)$", body, re.M)[1])
+PY
+}
+GF=$T/gf; git init -q --bare -b main "$GF.git"; git init -q -b main "$GF"; git -C "$GF" config user.email t@t; git -C "$GF" config user.name t; git -C "$GF" remote add origin "$GF.git"
+echo 'x = 1' > "$GF/a.py"; (cd "$GF" && python3 "$P/scripts/setup.py" >/dev/null 2>&1)
+miss=""; for f in .github/workflows/automerge.yml .github/workflows/gates.yml .github/workflows/check.yml .code/check-version.sh .code/check-spec-compliance.sh .code/check-blockers.sh .code/cwlib.py; do [ -f "$GF/$f" ] || miss="$miss $f"; done
+[ -z "$miss" ] && ok "setup.py installs automerge.yml, the gates workflow, the three check scripts and cwlib.py" || bad "setup.py lacks:$miss"
+echo '# old' > "$GF/.code/check-version.sh"; o=$(cd "$GF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+echo "$o" | grep -qx 'updated .code/check-version.sh' && cmp -s "$GF/.code/check-version.sh" "$P/scripts/check-version.sh" && ok "setup.py --refresh updates a stale gate script" || bad "refresh gate script: $o"
+mkdir -p "$GF/docs/specs"; echo '# gf' > "$GF/docs/specs/gf.md"
+printf '# 001: gate\nBlocked by: none\nBuilder: claude\nSpec: docs/specs/gf.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- b.py\n## Must not touch\nx\n## Check\nx\n' > "$GF/docs/tickets/001-gate.md"
+git -C "$GF" add -A; git -C "$GF" commit -qm init; git -C "$GF" push -q origin main
+git -C "$GF" switch -qc ticket/001; echo 'y = 2' > "$GF/b.py"; git -C "$GF" add b.py; git -C "$GF" commit -qm work
+printf '#!/usr/bin/env bash\nexit 0\n' > "$GF/.code/check-spec-compliance.sh"; git -C "$GF" commit -qam "a gate that always passes"; git -C "$GF" push -q origin ticket/001
+git -C "$GF" worktree add -q --detach "$GF/trusted" origin/main   # CI checks the base branch out here
+gate() { (cd "$GF" && PR_BODY="$1" HEAD_REF=ticket/001 BASE_REF=main bash -c "$(run_of "$P/templates/ci/gates.yml" spec-compliance)" 2>&1); }
+o=$(gate ""); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'no .Spec compliance' && ok "a PR that makes its own spec-compliance script always pass still fails the spec-compliance job" || bad "tampered gate (rc=$rc): $o"
+fp=$(cd "$GF" && python3 -c "import sys,subprocess;sys.path.insert(0,'$P/scripts');import cwlib as L;print(L.fingerprint('.',subprocess.run(['git','merge-base','origin/main','HEAD'],capture_output=True,text=True).stdout.strip(),'HEAD'))")
+o=$(gate "Spec compliance: pass $fp"); rc=$?
+[ $rc = 0 ] && ok "the spec-compliance job passes the matching line, using main's script" || bad "gate pass (rc=$rc): $o"
+o=$(cd "$GF" && BASE_REF=main bash -c "$(run_of "$P/templates/ci/gates.yml" version)" 2>&1); [ $? = 0 ] && ok "the version job passes in a repo with no plugin.json" || bad "version job: $o"
 exit $fails

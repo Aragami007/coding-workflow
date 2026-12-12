@@ -1,0 +1,31 @@
+name: automerge
+# Arms GitHub auto-merge (merge commit) on ticket/* PRs into main. The `hold` label keeps it off (cw hold NNN).
+# A stacked PR (base ticket/MMM) is never armed. `edited` is here because cw restack retargets a PR to main with an edit.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, edited]
+concurrency:
+  group: automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  arm:
+    if: startsWith(github.head_ref, 'ticket/') && github.base_ref == 'main' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'hold')
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr merge --auto --merge "$PR_URL"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+  disarm:
+    if: startsWith(github.head_ref, 'ticket/') && github.base_ref == 'main' && contains(github.event.pull_request.labels.*.name, 'hold')
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          armed=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$armed" = true ]; then gh pr merge --disable-auto "$PR_URL"; fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
