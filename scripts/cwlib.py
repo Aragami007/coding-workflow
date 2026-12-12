@@ -635,6 +635,18 @@ def is_merged(root, n):
         gh_json(["pr", "list", "--head", f"ticket/{n}", "--state", "merged", "--json", "number", "--limit", "1"], root, []))
 
 
+def close_if_merged(root, n, num):
+    """Close ticket n's issue #num when its PR merged but the issue is still open: a PR merged by GitHub's
+    Actions bot (auto-merge with GITHUB_TOKEN) does not close its "Closes #N" issue. Returns a line, or None."""
+    if not num or not is_merged(root, n):
+        return None
+    view = gh_json(["issue", "view", num, "--json", "state"], root, {})
+    if view.get("state") != "OPEN":
+        return None
+    rc = sh(["gh", "issue", "close", num, "--comment", f"Ticket {n}'s PR merged (closed by cw)."], root)[0]
+    return f"{n}: close #{num} failed" if rc else f"{n}: closed #{num} (merged)"
+
+
 def sync_issues(root):
     """Create or update one GitHub issue per ticket file. Returns one line per ticket."""
     have = {x["name"] for x in gh_json(["label", "list", "--json", "name", "--limit", "200"], root, [])}
@@ -676,6 +688,9 @@ def sync_issues(root):
                 lines.append(f"{n}: #{num} edit failed" if rc else f"{n}: {'retitled' if retitle else 'updated'} #{num}")
             else:
                 lines.append(f"{n}: ok #{num}")
+            closed = close_if_merged(root, n, num)
+            if closed:
+                lines.append(closed)
     return lines
 
 

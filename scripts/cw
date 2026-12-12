@@ -89,6 +89,11 @@ def clean(closed):
             subprocess.run(["git", "worktree", "remove", str(wt)], cwd=root)
             subprocess.run(["git", "branch", "-D", f"ticket/{n}"], cwd=root, capture_output=True)
             print(f"removed {wt.name}")
+        if pr and pr["state"] == "MERGED":
+            tf = L.ticket_file(root, n)
+            closed = L.close_if_merged(root, n, L.issue_of(tf.read_text()) if tf else None)
+            if closed:
+                print(closed)
 
 
 def states(root):

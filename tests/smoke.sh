@@ -782,7 +782,9 @@ elif a[:2] == ["issue", "create"]:
     i = rd("issues", {}); n = len(i) + 1
     i[str(n)] = {"title": opt("--title"), "body": sys.stdin.read(), "labels": opt("--label", True)}; wr("issues", i)
     print(f"https://github.com/o/r/issues/{n}")
-elif a[:2] == ["issue", "view"]: print(json.dumps({k: rd("issues", {})[a[2]][k] for k in ("title", "body")}))
+elif a[:2] == ["issue", "view"]: print(json.dumps({k: rd("issues", {})[a[2]].get(k, "OPEN") for k in (opt("--json") or "title,body").split(",")}))
+elif a[:2] == ["issue", "close"]:
+    i = rd("issues", {}); i[a[2]]["state"] = "CLOSED"; wr("issues", i)
 elif a[:2] == ["issue", "edit"] and os.environ.get("GHEDITFAIL"): sys.exit(1)
 elif a[:2] == ["issue", "edit"]:
     i = rd("issues", {})
@@ -843,6 +845,10 @@ mkt 006 zeta; echo '[{"number":70,"state":"MERGED","headRefName":"ticket/006"},{
 o=$(cwx issues); echo "$o" | grep -q '^006: skipped (merged)' && ok "older merged PR still counts when a newer PR is closed" || bad "merged then closed: $o"
 sed -i '1s/alpha2/alpha3/' "$R/docs/tickets/001-alpha.md"; o=$(GHEDITFAIL=1 cwx issues)
 echo "$o" | grep -q '^001: #1 edit failed' && ok "rejected title edit is not reported as retitled" || bad "edit failure: $o"
+# a PR merged by GitHub's bot (auto-merge) does not close its "Closes #N" issue: cw issues closes it, once
+sed -i '1s/alpha3/alpha2/' "$R/docs/tickets/001-alpha.md"; echo '[{"number":62,"state":"MERGED","headRefName":"ticket/001"}]' > "$GH/prs"; : > "$GH/log"
+o=$(cwx issues); echo "$o" | grep -q '^001: closed #1 (merged)' && [ "$(ghj issues "d['1'].get('state')")" = CLOSED ] && [ "$(ghj issues "d['4'].get('state', 'OPEN')")" = OPEN ] && ok "cw issues closes the open issue of a merged ticket, and leaves an unmerged ticket's issue open" || bad "close merged: $o"
+: > "$GH/log"; o=$(cwx issues); [ "$(cnt 'issue close')" = 0 ] && ok "cw issues does not close an issue twice" || bad "closed twice: $(cat "$GH/log")"
 R=$R9; GH=$GH9
 git -C "$R" add -A; git -C "$R" commit -qm issues; git -C "$R" checkout -q -b tickets/x
 cwx pr --docs tickets/x >/dev/null; cwx pr --docs tickets/x >/dev/null

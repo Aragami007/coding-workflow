@@ -155,3 +155,9 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 
 - Found in 032's review: `cw watch` runs `cw sync` outside the sandbox with the user's credentials, and sync ran the ticket's own `./check full` before pushing. `cw restack` (an excluded command, so also outside the sandbox) did the same. A ticket that changed a test or check script would run that code unsandboxed on the user's machine, which matters once auto-merge lets sessions run unattended.
 - Fix: neither runs `./check`. They push the merge or rebase; the push reruns the required CI checks, and branch protection's "require branches to be up to date" holds the merge until they pass. The ticket session's own checks still run inside the sandbox, as before. Smoke: the failing-check and unstartable-check cases now expect a push and no check run; they failed before the fix.
+
+## Auto-merged PRs leave their issue open (033, 0.2.21)
+
+- Symptom: ticket 033's PR (#95) armed itself and was merged by `github-actions[bot]`; its body says `Closes #70`, but #70 stayed open (its timeline shows the cross-reference and no close).
+- Cause: a merge GitHub makes through auto-merge armed with the workflow's `GITHUB_TOKEN` does not run the closing keywords, the same limit that stops it from triggering workflows on `main`.
+- Fix: `cw issues` closes the open issue of every merged ticket (with a comment), once; `cw clean` does the same for the tickets it cleans. Smoke: a merged ticket's issue is closed and an unmerged one's stays open; a rerun closes nothing; the first case failed before the fix.
