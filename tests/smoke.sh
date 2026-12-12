@@ -1702,6 +1702,7 @@ st = os.environ.get("CX", "completed")
 if cmd == "task":
     if os.environ.get("CX_FAIL"): sys.exit("stub: codex is not signed in")
     print(json.dumps({"jobId": "task-abc", "status": "queued"}))
+elif cmd == "status" and a[0] == "task-old" and os.environ.get("CX_OLD"): sys.exit(os.environ["CX_OLD"])
 elif cmd == "status": print(json.dumps({"job": {"id": a[0], "status": st}, "waitTimedOut": st == "running"}))
 elif cmd == "result": print(json.dumps({"job": {"id": a[0], "status": st}, "storedJob": {"result": {"rawOutput": "REPORT line 1\n  REPORT line 2\n"} if st == "completed" else None,
                                         "errorMessage": "stub: boom" if st == "failed" else None}}))
@@ -1736,8 +1737,12 @@ cxr; o=$(CX=running CW_CODEX_WAIT=1 cx 001); rc=$?
 [ $rc != 0 ] && [ -z "$o" ] && [ "$(cxv 001 phase)" = blocked-build ] && [ "$(cxn cancel)" = 1 ] && grep -q 'was cancelled' "$T/cx.err" && ok "a job still running at the limit is cancelled: blocked-build, never a zero exit without a report" || bad "codex timeout: rc=$rc $o $(cat "$T/cx.err")"
 cxr; o=$(CX=running CX_CANCEL_FAIL=1 cx 001); rc=$?
 [ $rc != 0 ] && grep -q 'task-abc.*may still be running' "$T/cx.err" && ! grep -q 'was cancelled' "$T/cx.err" && ok "a failed cancel is reported: the job may still be running" || bad "codex cancel fail: rc=$rc $(cat "$T/cx.err")"
-cxr; cxs 001 codex_job=task-old; before=$(cat "$CXS/001.json"); o=$(CX=running cx 001); rc=$?
-[ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cat "$CXS/001.json")" = "$before" ] && grep -q 'task-old' "$T/cx.err" && ok "cw codex starts no second writer while the recorded job runs" || bad "codex running job: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 codex_job=task-old; o=$(CX=running cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cxn cancel)" = 1 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'task-old.*was cancelled' "$T/cx.err" && ok "a job left running by a killed cw codex is cancelled: blocked-build, no second writer" || bad "codex leftover job: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 codex_job=task-old; o=$(CX_OLD="stub: broker down" cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'broker down' "$T/cx.err" && ok "an earlier job that cannot be read starts no second writer: blocked-build" || bad "codex unreadable job: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 codex_job=task-old; o=$(CX_OLD='No job found for "task-old". Run /codex:status to inspect known jobs.' cx 001); rc=$?
+[ $rc = 0 ] && [ "$(cxn task)" = 1 ] && [ "$(cxv 001 codex_job)" = task-abc ] && ok "an earlier job the companion no longer knows does not block a new build" || bad "codex pruned job: rc=$rc $(cat "$T/cx.err")"
 cxr; exec 9>"$CXS/001.codex.lock"; flock 9; o=$(cx 001); rc=$?; exec 9>&-
 [ $rc != 0 ] && [ ! -s "$T/cx.log" ] && grep -q 'another cw codex' "$T/cx.err" && ok "overlapping cw codex calls launch one writer" || bad "codex lock: rc=$rc $(cat "$T/cx.err")"
 cxstop() { echo "{\"cwd\":\"$CW1\"}" | $H stop; }

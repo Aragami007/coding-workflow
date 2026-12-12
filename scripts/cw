@@ -1070,9 +1070,17 @@ def codex_build(root, wt, n, tf, comp):
         L.update(root, n, phase="blocked-build", last_activity=L.now())
         sys.exit(f"cw: {why}\n{(detail or '').strip()[-2000:]}\ncw: ticket {n} is blocked-build. Stop and tell the user.")
 
+    def cancel_and_fail(job, why, detail):
+        gone = companion(comp, wt, 15, "cancel", job, "--json")[1] is None
+        fail(f"Codex job {job} {why}" + (" and was cancelled" if gone else "; the cancel failed, so it may still be running"), detail)
+
+    finished = ("completed", "failed", "cancelled")
     old = s.get("codex_job")
-    if old and status_of(companion(comp, wt, 15, "status", old, "--json")[0]) in ("queued", "running"):  # a killed cw left it
-        sys.exit(f"cw: Codex job {old} of ticket {n} is still running; nothing changed. Wait for it, or cancel it: /codex:cancel {old}")
+    if old:  # a killed cw leaves its job with nobody to enforce the limit
+        answer, err = companion(comp, wt, 15, "status", old, "--json")
+        status = status_of(answer)
+        if status not in finished and "No job found" not in (err or ""):  # the companion prunes old jobs
+            cancel_and_fail(old, "of an earlier run " + ("was still running" if status else "could not be read"), err)
     brief = f"{tf.read_text()}\nread {Path(__file__).resolve().parent.parent / 'skills' / 'ponytail' / 'SKILL.md'} first"
     if s.get("spec_verdict"):  # a fix round: Codex has not seen the review
         brief += (f"\n\nThe last review of this branch: spec {s['spec_verdict']} {s.get('spec_reasons') or ''}\n"
@@ -1084,10 +1092,8 @@ def codex_build(root, wt, n, tf, comp):
     L.update(root, n, codex_job=job, last_activity=L.now(), **({"phase": "shape"} if s.get("phase") == "blocked-build" else {}))
     answer, err = companion(comp, wt, wait + 20, "status", job, "--wait", "--timeout-ms", str(max(1, int(wait * 1000))), "--json")  # 0 would mean the companion's default
     status = status_of(answer)
-    if status not in ("completed", "failed", "cancelled"):
-        gone = companion(comp, wt, 15, "cancel", job, "--json")[1] is None
-        fail(f"Codex job {job} " + (f"was still running after {wait:g} s" if status else "could not be read")
-             + (" and was cancelled" if gone else "; the cancel failed, so it may still be running"), err)
+    if status not in finished:
+        cancel_and_fail(job, f"was still running after {wait:g} s" if status else "could not be read", err)
     answer, err = companion(comp, wt, 15, "result", job, "--json")
     res = (answer or {}).get("storedJob") or {}
     report = (res.get("result") or {}).get("rawOutput") or res.get("rendered") or ""
