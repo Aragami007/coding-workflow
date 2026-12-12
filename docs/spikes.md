@@ -161,3 +161,9 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 - Symptom: ticket 033's PR (#95) armed itself and was merged by `github-actions[bot]`; its body says `Closes #70`, but #70 stayed open (its timeline shows the cross-reference and no close).
 - Cause: a merge GitHub makes through auto-merge armed with the workflow's `GITHUB_TOKEN` does not run the closing keywords, the same limit that stops it from triggering workflows on `main`.
 - Fix: `cw issues` closes the open issue of every merged ticket (with a comment), once; `cw clean` does the same for the tickets it cleans. Smoke: a merged ticket's issue is closed and an unmerged one's stays open; a rerun closes nothing; the first case failed before the fix.
+
+## setup.py --refresh duplicated the gates in the plugin's own repo (0.2.23)
+
+- Symptom: the settings refresh after 033 (PR #98) also added `.github/workflows/gates.yml` and four `.code/` gate scripts to this repo. Its `gates` jobs ran the scripts from `main`'s `.code/`, which did not exist yet, so the required `version` and `blockers` checks failed, and with admins included nobody could merge.
+- Cause: the plugin repo already runs the same three gates from `main`'s `scripts/` in `ci.yml`; setup treated it like a project repo. A `.code/` copy here would also go stale whenever `scripts/` changes, and a stale `.code/cwlib.py` would compute different fingerprints from `cw`.
+- Fix: in the plugin's own repo (`.claude-plugin/plugin.json` and `scripts/check-version.sh` present), setup installs no `gates.yml` and copies only `lint-tickets.py` to `.code/`. Smoke: refresh in an archive of this repo adds neither; it failed before the fix.

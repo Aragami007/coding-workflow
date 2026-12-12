@@ -1046,6 +1046,10 @@ PY
 o=$(cd "$RF" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$P/scripts/cw" doctor 2>&1); echo "$o" | grep -q '^ok   settings' && ok "cw doctor passes the settings line after refresh" || bad "doctor settings after: $o"
 b=$(md5sum "$RF/.claude/settings.json"); o=$(cd "$RF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
 [ -z "$o" ] && [ "$b" = "$(md5sum "$RF/.claude/settings.json")" ] && ok "second refresh prints nothing and changes nothing" || bad "second refresh: $o"
+# the plugin's own repo runs its gates from scripts/ (ci.yml): refresh there adds no gates.yml and no .code/ gate scripts
+SELF=$T/selfrepo; mkdir -p "$SELF"; git -C "$P" archive HEAD | tar -x -C "$SELF"; rm -f "$SELF/.github/workflows/gates.yml" "$SELF"/.code/check-*.sh "$SELF/.code/cwlib.py"
+o=$(cd "$SELF" && python3 "$P/scripts/setup.py" --refresh 2>&1)
+[ ! -e "$SELF/.github/workflows/gates.yml" ] && [ ! -e "$SELF/.code/check-version.sh" ] && [ ! -e "$SELF/.code/cwlib.py" ] && ok "refresh in the plugin's own repo adds no gates.yml or .code gate scripts" || bad "self refresh: $o $(ls "$SELF/.code" "$SELF/.github/workflows")"
 # 020: --refresh updates the plugin's own .code/ files, never repo-owned ones
 RC="$T/rc020"; mkdir -p "$RC" && echo "x = 1" > "$RC/a.py"
 (cd "$RC" && python3 "$P/scripts/setup.py" >/dev/null 2>&1)
