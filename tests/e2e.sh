@@ -278,7 +278,7 @@ eq "sync 005: exits 0" "$rc" 0
 eq "sync 005: the pushed tip is the local merge commit" "$(git --git-dir="$REMOTE" rev-parse ticket/005)" "$(git -C "$W5" rev-parse HEAD)"
 eq "sync 005: main is merged in (two parents)" "$(git -C "$W5" rev-list --parents -n1 HEAD | wc -w)" 3
 eq "sync 005: the version is main's plus one patch" "$(git --git-dir="$REMOTE" show ticket/005:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" 0.2.21
-eq "sync 005: one push, to ticket/005, no force" "$(grep '^git push' "$CALLS")" "git push --no-follow-tags origin ticket/005:ticket/005"
+eq "sync 005: one push, of the merge commit to ticket/005, no force" "$(grep '^git push' "$CALLS")" "git push --no-follow-tags origin $(git -C "$W5" rev-parse HEAD):refs/heads/ticket/005"
 : > "$CALLS"; tip=$(git -C "$W5" rev-parse HEAD); out=$(cw sync)
 eq "sync: a second run changes no tip and pushes nothing" "$(git -C "$W5" rev-parse HEAD) $(grep -c '^git push' "$CALLS")" "$tip 0"
 echo "$out" | grep -q '004: skipped: phase is blocked-review' && echo "$out" | grep -q '005: up to date' && ok "sync: skips a blocked ticket with its reason, finds 005 up to date" || bad "sync all: $out"

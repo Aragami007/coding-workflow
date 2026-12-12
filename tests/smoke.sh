@@ -1094,6 +1094,7 @@ open(D + "/log", "a").write(" ".join(a) + "\n")
 def opt(k): return a[a.index(k) + 1] if k in a else None
 if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
 elif a[:2] == ["pr", "list"]:
+    if opt("--state") == "merged" and os.path.exists(D + "/mergedfail"): sys.exit(1)
     if opt("--state") == "merged":
         print("[]" if os.path.exists(D + "/nomerge") or opt("--head") != "ticket/001" else json.dumps([{"number": 5, "headRefOid": open(D + "/b_oid").read().strip(), "baseRefName": os.environ.get("RSBASE", "main")}]))
     else: print(open(D + "/open").read() if os.path.exists(D + "/open") else "[]")
@@ -1108,12 +1109,15 @@ mkrs() { # dir checkrc [conflict]: sets S RSD W2; $RSD/b_oid is the merged block
   S=$1; RSD=$1.d; W2=$S/.worktrees/ticket-002; rm -rf "$RSD"; mkdir -p "$RSD"; mkr "$S"
   printf '#!/bin/sh\nexit %s\n' "$2" > "$S/check"; chmod +x "$S/check"
   git -C "$S" add -A; git -C "$S" commit -qm check; git -C "$S" push -q origin main
+  [ "${4:-}" = pj ] && { mkdir -p "$S/.claude-plugin"; printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$S/.claude-plugin/plugin.json"; git -C "$S" add -A; git -C "$S" commit -qm pj; git -C "$S" push -q origin main; }
   git -C "$S" switch -qc ticket/001; echo a > "$S/a"; git -C "$S" add a; git -C "$S" commit -qm a; git -C "$S" push -q origin ticket/001
   git -C "$S" rev-parse HEAD > "$RSD/b_oid"; git -C "$S" switch -q main
   git -C "$S" worktree add -q -b ticket/002 "$W2" ticket/001
   if [ "${3:-}" = conflict ]; then echo a2 > "$W2/a"; git -C "$W2" commit -qam a2; else echo b > "$W2/b"; git -C "$W2" add b; git -C "$W2" commit -qm b; fi
+  [ "${4:-}" = pj ] && { sed -i 's/0.2.12/0.2.13/' "$W2/.claude-plugin/plugin.json"; git -C "$W2" commit -qam "Version 0.2.13"; }
   git -C "$W2" push -q origin ticket/002
   git -C "$S" merge -q --squash ticket/001; git -C "$S" commit -qm "squash 001"
+  [ "${4:-}" = pj ] && { sed -i 's/0.2.12/0.2.20/' "$S/.claude-plugin/plugin.json"; git -C "$S" commit -qam "main version"; }
   [ "${3:-}" = conflict ] && { echo amain > "$S/a"; git -C "$S" commit -qam "main edits a"; }
   git -C "$S" push -q origin main
   git -C "$S" update-ref -d refs/heads/ticket/001; git --git-dir="$S.git" update-ref -d refs/heads/ticket/001   # merged and both branches deleted
@@ -1205,6 +1209,7 @@ for r in ('python3 */scripts/cw restack *', 'python3 "*/scripts/cw" restack *', 
 PY
 # 032: cw sync. Fixture: ticket/001 at phase pr with an open PR, one commit above main; main then moves (stub gh and git wrapper of the restack tests)
 sy() { (cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync "$@" 2>&1); }
+pushed001() { [ "$(cat "$RSD/pushes")" = "git push --no-follow-tags origin $(git -C "$W1" rev-parse HEAD):refs/heads/ticket/001" ]; }
 syst() { python3 -c "import json;print(json.load(open('$S/.git/coding-workflow/state/001.json')).get('$1',''))"; }
 pjv() { git --git-dir="$S.git" show "$1:.claude-plugin/plugin.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])'; }
 mksy() { # dir checkrc mode(clean|vconf|real) [nopj]: main moves after the ticket; vconf: both bump the version; real: both edit f
@@ -1229,13 +1234,13 @@ OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"
 o=$(sy); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync merges origin/main into the ticket and pushes the merge commit" || bad "sync clean: rc=$rc $o"
 [ "$(pjv ticket/001)" = 0.2.15 ] && ok "sync sets the version to main's plus one patch" || bad "sync version: $(pjv ticket/001)"
-[ "$(cat "$RSD/pushes")" = "git push --no-follow-tags origin ticket/001:ticket/001" ] && ok "sync pushes ticket/001 only, without force" || bad "sync push: $(cat "$RSD/pushes")"
+pushed001 && ok "sync pushes the merge commit to ticket/001 only, by commit id, without force" || bad "sync push: $(cat "$RSD/pushes")"
 [ "$(syst phase)" = pr ] && ok "sync leaves the phase unchanged" || bad "sync phase: $(syst phase)"
 NEWY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy 001); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$NEWY" ] && [ ! -s "$RSD/pushes" ] && echo "$o" | grep -q 'up to date' && ok "a second sync is a no-op: no new tip, no push" || bad "sync rerun: rc=$rc $o"
 # both sides bumped the version: the conflict is the version line only
 mksy "$T/sy2" 0 vconf; : > "$RSD/pushes"; o=$(sy); rc=$?
-[ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ! git -C "$W1" grep -q '<<<<<<<' HEAD -- .claude-plugin && [ "$(cat "$RSD/pushes")" = "git push --no-follow-tags origin ticket/001:ticket/001" ] && ok "sync resolves a version-only conflict: main's version plus one patch, merge commit pushed" || bad "sync vconf: rc=$rc v=$(pjv ticket/001) $o"
+[ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ! git -C "$W1" grep -q '<<<<<<<' HEAD -- .claude-plugin && pushed001 && ok "sync resolves a version-only conflict: main's version plus one patch, merge commit pushed" || bad "sync vconf: rc=$rc v=$(pjv ticket/001) $o"
 # a real conflict: the branch stays exactly as it was
 mksy "$T/sy3" 0 real; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ -z "$(git -C "$W1" status --porcelain --untracked-files=no)" ] && ! git -C "$W1" rev-parse -q --verify MERGE_HEAD >/dev/null && ok "sync with a real conflict aborts and leaves the branch as it was" || bad "sync real conflict state: rc=$rc $o"
@@ -1303,6 +1308,22 @@ mkrs "$T/sy15" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRe
 o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; : > "$RSD/log"
 o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); rc=$?
 [ $rc = 0 ] && grep -qx 'pr edit 9 --base main' "$RSD/log" && ok "sync sends a restacked ticket whose PR still targets the merged blocker to restack again" || bad "sync retarget retry: rc=$rc $o $(cat "$RSD/log")"
+# a failed lookup of the blocker's merged PR defers the ticket: no merge that would make a restack impossible
+mkrs "$T/sy16" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null); touch "$RSD/mergedfail"
+OLDH=$(git -C "$W2" rev-parse HEAD); o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q 'lookup of blocker #001 failed' && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "sync defers a stacked ticket when the blocker's PR lookup fails" || bad "sync lookup fail: rc=$rc $o"
+# a file git ignores that main now tracks: the merge would overwrite it, so sync blocks
+mksy "$T/sy17" 0 clean; echo ig >> "$S/.git/info/exclude"; echo mine > "$W1/ig"; (cd "$S" && echo theirs > ig && git add -f ig && git commit -qm "track ig" && git push -q origin main)
+OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc != 0 ] && [ "$(cat "$W1/ig")" = mine ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && [ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -qx 'ig' && ok "sync blocks instead of overwriting an ignored local file that main tracks" || bad "sync ignored clash: rc=$rc $o"
+# two syncs of one ticket never run at once; a lock left by a dead process is taken over
+mksy "$T/sy18" 0 clean; sleep 60 & LIVE=$!; echo $LIVE > "$S/.git/coding-workflow/state/001.sync.lock"; : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q 'another sync of this ticket is running' && [ ! -s "$RSD/pushes" ] && ok "sync skips a ticket another sync holds" || bad "sync lock: rc=$rc $o"
+kill $LIVE; wait $LIVE 2>/dev/null; o=$(sy); rc=$?
+[ $rc = 0 ] && pushed001 && [ ! -e "$S/.git/coding-workflow/state/001.sync.lock" ] && ok "sync takes over a stale lock and removes its own" || bad "sync stale lock: rc=$rc $o"
+# restack replays a generated version commit that conflicts with main's newer version
+mkrs "$T/sy19" 0 "" pj; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; : > "$RSD/pushes"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(pjv ticket/002)" = 0.2.21 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD | tr '\n' '|')" = "Version 0.2.21|b|" ] && ok "restack resolves a conflicting generated version commit and sets main's version plus one patch" || bad "restack version conflict: rc=$rc v=$(pjv ticket/002) $o"
 # the call has one canonical form, and a sandbox exclusion in the plain, quoted and rtk forms
 expect "hook blocks a bare cw sync" 2 pm 'cw sync'
 expect "hook blocks a bare cw sync NNN" 2 pm 'cw sync 001'
