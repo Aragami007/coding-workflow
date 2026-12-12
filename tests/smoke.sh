@@ -1685,7 +1685,7 @@ rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
-# 034: cw codex. A stub node answers the companion's task, status, result and cancel. CX is the job's status, CX_FAIL fails the launch.
+# 034: cw codex. A stub node answers the companion's task, status, result and cancel. CX is the job's status, CX_FAIL fails the launch, CX_CANCEL_FAIL the cancel.
 CR="$T/cx"; CW1="$CR/.worktrees/ticket-001"; CXS="$CR/.git/coding-workflow/state"
 git init -qb main "$CR"; git -C "$CR" config user.email t@t; git -C "$CR" config user.name t; mkdir -p "$CR/docs/tickets"
 printf '# 001: cx\nBuilder: codex\n## Delivers\n- the CX-TICKET-BODY\n' > "$CR/docs/tickets/001-cx.md"
@@ -1705,7 +1705,9 @@ if cmd == "task":
 elif cmd == "status": print(json.dumps({"job": {"id": a[0], "status": st}, "waitTimedOut": st == "running"}))
 elif cmd == "result": print(json.dumps({"job": {"id": a[0], "status": st}, "storedJob": {"result": {"rawOutput": "REPORT line 1\n  REPORT line 2\n"} if st == "completed" else None,
                                         "errorMessage": "stub: boom" if st == "failed" else None}}))
-elif cmd == "cancel": print("{}")
+elif cmd == "cancel":
+    if os.environ.get("CX_CANCEL_FAIL"): sys.exit("stub: cancel failed")
+    print("{}")
 PY
 chmod +x "$T/cxbin/node"
 cxs() { (cd "$CR" && python3 "$P/scripts/cw" status set "$@" >/dev/null); }
@@ -1730,15 +1732,29 @@ echo "$o" | grep -q 'BLOCKED-BUILD.*NEEDS YOU' && ok "cw watch shows blocked-bui
 : > "$T/cx.log"; cx 001 >/dev/null; [ $? = 0 ] && [ "$(cxv 001 phase)" = shape ] && [ "$(cxn task)" = 1 ] && ok "a rerun after blocked-build starts a new job and clears the blocked phase" || bad "codex rerun: $(cat "$CXS/001.json")"
 cxr; o=$(CX_FAIL=1 cx 001); rc=$?
 [ $rc != 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'not signed in' "$T/cx.err" && ok "a non-zero companion sets blocked-build and prints its error tail" || bad "codex launch fail: rc=$rc $(cat "$T/cx.err")"
-cxr; o=$(CX=running cx 001); rc=$?
-[ $rc = 0 ] && [ "$o" = pending ] && [ "$(cxv 001 phase)" = shape ] && [ "$(cxn cancel)" = 0 ] && ok "a job still running at the call limit prints pending" || bad "codex pending: rc=$rc $o $(cat "$T/cx.err")"
-o=$(cx 001); [ "$(cxn task)" = 1 ] && echo "$o" | grep -q 'REPORT line 1' && ok "the rerun waits on the same job and starts no second one" || bad "codex resume: $o $(cat "$T/cx.log")"
-cxr; o=$(CX=running CW_CODEX_TOTAL=0 cx 001); rc=$?
-[ $rc != 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && [ "$(cxn cancel)" = 1 ] && ok "a job past the total limit is cancelled: blocked-build" || bad "codex timeout: rc=$rc $o $(cat "$T/cx.err")"
+cxr; o=$(CX=running CW_CODEX_WAIT=1 cx 001); rc=$?
+[ $rc != 0 ] && [ -z "$o" ] && [ "$(cxv 001 phase)" = blocked-build ] && [ "$(cxn cancel)" = 1 ] && grep -q 'was cancelled' "$T/cx.err" && ok "a job still running at the limit is cancelled: blocked-build, never a zero exit without a report" || bad "codex timeout: rc=$rc $o $(cat "$T/cx.err")"
+cxr; o=$(CX=running CX_CANCEL_FAIL=1 cx 001); rc=$?
+[ $rc != 0 ] && grep -q 'task-abc.*may still be running' "$T/cx.err" && ! grep -q 'was cancelled' "$T/cx.err" && ok "a failed cancel is reported: the job may still be running" || bad "codex cancel fail: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 codex_job=task-old; before=$(cat "$CXS/001.json"); o=$(CX=running cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cat "$CXS/001.json")" = "$before" ] && grep -q 'task-old' "$T/cx.err" && ok "cw codex starts no second writer while the recorded job runs" || bad "codex running job: rc=$rc $(cat "$T/cx.err")"
+cxr; exec 9>"$CXS/001.codex.lock"; flock 9; o=$(cx 001); rc=$?; exec 9>&-
+[ $rc != 0 ] && [ ! -s "$T/cx.log" ] && grep -q 'another cw codex' "$T/cx.err" && ok "overlapping cw codex calls launch one writer" || bad "codex lock: rc=$rc $(cat "$T/cx.err")"
+cxstop() { echo "{\"cwd\":\"$CW1\"}" | $H stop; }
+printf '#!/bin/sh\necho boom >&2\nexit 1\n' > "$CW1/check"; chmod +x "$CW1/check"
+cxr; expect "stop hook blocks a failing check in a Codex ticket" 2 cxstop
+CX=failed cx 001 >/dev/null; expect "stop hook lets a blocked-build session stop on half-done edits" 0 cxstop
+rm "$CW1/check"
+cxr; o=$(cd "$CR" && python3 "$P/scripts/cw" status set 001 phase=blocked-build 2>&1); rc=$?
+[ $rc != 0 ] && [ "$(cxv 001 phase)" = shape ] && ok "status set refuses blocked-build: only cw codex writes it" || bad "status set blocked-build: rc=$rc $o"
 cxr; python3 -c "import json;f='$CXS/001.json';d=json.load(open(f));d.update(spec_verdict='fail',spec_reasons='no CX-REASON test',spec_findings='CX-FINDING');json.dump(d,open(f,'w'))" 2>/dev/null; cx 001 >/dev/null
 grep -q 'CX-REASON' "$T/cx.log" && grep -q 'CX-FINDING' "$T/cx.log" && ok "after a review, the brief carries its verdict and findings to Codex" || bad "codex fix round: $(cat "$T/cx.log")"
 cxr; cxs 002 builder=claude phase=shape; before=$(cat "$CXS/002.json"); o=$(cx 002); rc=$?
 [ $rc != 0 ] && [ "$(cat "$CXS/002.json")" = "$before" ] && [ ! -s "$T/cx.log" ] && grep -q 'codex' "$T/cx.err" && ok "cw codex refuses a claude ticket and changes nothing" || bad "codex claude ticket: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 002 builder=codex; before=$(cat "$CXS/002.json"); o=$(cx 002); rc=$?
+[ $rc != 0 ] && [ "$(cat "$CXS/002.json")" = "$before" ] && [ ! -s "$T/cx.log" ] && grep -q 'cw start 002' "$T/cx.err" && ok "a ticket whose Builder line says claude is refused, whatever the state says" || bad "codex stale state: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 builder=claude; o=$(cx 001); rc=$?
+[ $rc != 0 ] && [ ! -s "$T/cx.log" ] && grep -q 'cw start 001' "$T/cx.err" && ok "a state that says claude is refused too: cw review routes on it" || bad "codex state claude: rc=$rc $(cat "$T/cx.err")"
 cxr; o=$(cx 003); rc=$?
 [ $rc != 0 ] && [ ! -e "$CXS/003.json" ] && grep -q 'cw start 003' "$T/cx.err" && ok "cw codex refuses a ticket with no worktree" || bad "codex no worktree: rc=$rc $(cat "$T/cx.err")"
 mv "$CXC" "$CXC.off"; cxr; before=$(cat "$CXS/001.json"); o=$(cx 001); rc=$?; mv "$CXC.off" "$CXC"

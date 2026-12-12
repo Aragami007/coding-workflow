@@ -106,6 +106,8 @@ def main():
         L.update(cwd, n, last_activity=L.now(), files=files, transcripts=ts + [tp] if tp and tp not in ts else ts)
         run_check(root, "fast", p)
     elif ev == "stop":
+        if L.load(cwd, n).get("phase") == "blocked-build":
+            return  # a failed Codex build leaves half-done edits; the session must be able to stop and tell the user
         try:
             out = scope_violations(root, n)
         except L.NoBase as e:

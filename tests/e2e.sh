@@ -120,7 +120,7 @@ case "\$*" in *adversarial-review*) python3 "$T/nodejson.py"; exit 0;; esac
 case "\$2" in
   task) mkdir -p tests/textstats; echo '# by the codex stub' > tests/textstats/test_words.py; echo '{"jobId":"task-e2e","status":"queued"}'; exit 0;;
   status) echo '{"job":{"id":"task-e2e","status":"completed"}}'; exit 0;;
-  result) echo '{"storedJob":{"result":{"rawOutput":"CODEX REPORT\\n"}}}'; exit 0;;
+  result) echo '{"storedJob":{"result":{"rawOutput":"CODEX REPORT"}}}'; exit 0;;
 esac
 echo "REVIEW OUT"
 NODE
