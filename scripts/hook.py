@@ -114,7 +114,7 @@ def main():
     if ev == "session-start":
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
-                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"), tmux_pane=os.environ.get("TMUX_PANE"))
+                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"), tmux=os.environ.get("TMUX"), tmux_pane=os.environ.get("TMUX_PANE"))
     elif ev == "pre-edit":
         p = Path(ti.get("file_path", "")).resolve()
         root_r = root.resolve()

@@ -91,8 +91,7 @@ def update(cwd, n, **kw):
     d = state_dir(cwd)
     if not d:
         return
-    with open(d / f"{n}.state.lock", "w") as lock:  # not ticket_lock: cw pr and cw review call this while holding it
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _state_lock(d, n):
         s = load(cwd, n)
         phase = kw.get("phase")
         if s.get("phase") in LIMIT_PHASES:  # only cw start (which passes blocked_from) and a merge lift a limit block
@@ -102,13 +101,26 @@ def update(cwd, n, **kw):
                     kw["blocked_from"] = phase
         elif phase in LIMIT_PHASES:
             kw["blocked_from"] = s.get("phase")  # read under the lock: a phase written during a Usage recount counts
-        if "phase" in kw and kw["phase"] != s.get("phase"):  # after the limit block: a phase it drops is no change
-            s["notify_pending"] = needs_user(kw["phase"])  # notify() sends it, from outside the sandbox
+        # after the limit block: a phase it drops is no change
+        if "phase" in kw and kw["phase"] != s.get("phase") and needs_user(kw["phase"]):
+            s["notify_pending"] = s.get("notify_pending", []) + [kw["phase"]]  # notify() sends these, from outside the sandbox
         s.update(kw)
         s["ticket"] = n
-        tmp = d / f".{n}.tmp"
-        tmp.write_text(json.dumps(s, indent=1))
-        os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+        _write(d, n, s)
+
+
+def _write(d, n, s):
+    tmp = d / f".{n}.tmp"
+    tmp.write_text(json.dumps(s, indent=1))
+    os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+
+
+@contextlib.contextmanager
+def _state_lock(d, n):
+    """Held for one read and write of the state file. Not ticket_lock: cw pr and cw review write while holding that."""
+    with open(d / f"{n}.state.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def needs_user(phase):
@@ -145,43 +157,54 @@ def _quiet(args):
     return r.returncode == 0, r.stdout.strip()
 
 
-def send(title, body, pane=None, window=None):
-    """Send to every set-up channel: {channel: sent}. tmux: rename the pane's window to `window` (when given) and ring its bell."""
-    ready, sent = {k for k, (ok, _) in channels(pane).items() if ok}, {}
-    if "ntfy" in ready:  # --data-raw: -d would read a file for a body that starts with @
-        sent["ntfy"] = _quiet(["curl", "-fsS", "-m", "10", "-H", f"Title: {title}", "--data-raw", body,
+def send(message, tmux=None, pane=None, window=None):
+    """Send `message` to every set-up channel: {channel: sent}. tmux: the session's $TMUX and pane, so the call reaches its
+    server and no other; rename the pane's window to `window` (when given) and ring its bell."""
+    ready, sent = {k for k, (ok, _) in channels(tmux and pane).items() if ok}, {}
+    if "ntfy" in ready:  # a public server: the caller passes the ticket and phase only
+        sent["ntfy"] = _quiet(["curl", "-fsS", "-m", "10", "-H", f"Title: {message}", "--data-raw", message,
                                f"https://ntfy.sh/{ntfy_topic()}"])[0]
     if "desktop" in ready:
-        sent["desktop"] = _quiet(["notify-send", title])[0]
+        sent["desktop"] = _quiet(["notify-send", message])[0]
     if "tmux" in ready:
-        ok = _quiet(["tmux", "rename-window", "-t", pane, window] if window else ["tmux", "display-message", "-t", pane, title])[0]
-        tty = _quiet(["tmux", "display-message", "-p", "-t", pane, "#{pane_tty}"])[1]
-        try:  # tmux has no command for the alert flag; a bell on the pane's tty sets it
-            fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-            os.write(fd, b"\a")
-            os.close(fd)
-        except OSError:
-            ok = False
-        sent["tmux"] = ok
+        sent["tmux"] = _mark_window(message, tmux, pane, window)
     return sent
 
 
+def _mark_window(message, tmux, pane, window):
+    socket, pid = (tmux.split(",") + [""])[:2]  # $TMUX is socket,server pid,session
+    base = ["tmux", "-S", socket]
+    if _quiet([*base, "display-message", "-p", "#{pid}"])[1] != pid:
+        return False  # the session's server is gone; a new one on the socket reuses pane ids
+    ok = _quiet([*base, "rename-window", "-t", pane, window] if window else [*base, "display-message", "-t", pane, message])[0]
+    if window:
+        _quiet([*base, "set-option", "-w", "-t", pane, "monitor-bell", "on"])  # off would drop the bell
+    tty = _quiet([*base, "display-message", "-p", "-t", pane, "#{pane_tty}"])[1]
+    try:  # tmux has no command for the alert flag; a bell on the pane's tty sets it
+        fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        os.write(fd, b"\a")
+        os.close(fd)
+    except OSError:
+        return False
+    return ok
+
+
 def notify(cwd, n):
-    """Send ticket n's pending notification, once; never raises. Call it only outside the sandbox (hooks, cw sync,
-    cw restack): inside, no channel is reachable and the pending mark would be lost."""
+    """Send ticket n's pending notifications, once each; never raises. Call it only outside the sandbox (hooks, cw ci,
+    review, sync, restack): inside, no channel is reachable and the pending mark would be lost."""
     try:
-        s = load(cwd, n)
-        if not s.get("notify_pending"):
+        if not load(cwd, n).get("notify_pending"):
             return
-        update(cwd, n, notify_pending=False)  # first, so a failing send is not retried on every command
-        phase = " ".join(str(s.get("phase")).split())[:40]
-        stop, line = state_dir(cwd) / f"{n}.stop.md", ""
-        if stop.is_file() and not stop.is_symlink():
-            with open(stop, errors="replace") as f:
-                line = next((x.strip() for x in f.read(4000).splitlines() if x.strip()), "")
-        url = s.get("pr_url") or ""
-        body = (url or line) if phase == "pr" else (line or url)  # never more than one line: no code, no diff
-        send(f"{n} {phase}", body[:200] or f"{n} {phase}", s.get("tmux_pane"), f"{n}!")
+        d = state_dir(cwd)
+        with open(d / f"{n}.notify.lock", "w") as lock:  # one sender at a time; update() does not wait for it
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            while pending := (s := load(cwd, n)).get("notify_pending"):
+                try:
+                    send(f"{n} " + " ".join(str(pending[0]).split())[:40], s.get("tmux"), s.get("tmux_pane"), f"{n}!")
+                finally:  # dropped after its one try; the rest stay queued until theirs
+                    with _state_lock(d, n):
+                        s = load(cwd, n)
+                        _write(d, n, {**s, "notify_pending": s.get("notify_pending", [])[1:]})
     except Exception as e:  # a notification never stops a session
         print(f"cw: notify failed: {e}", file=sys.stderr)
 

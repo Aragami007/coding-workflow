@@ -12,11 +12,12 @@ finds out only by looking at `cw watch`.
 
 ## Delivers
 - When a ticket's phase changes to `pr` or `blocked-*`, once per change:
-  - ntfy: POST to `https://ntfy.sh/<topic>` with title `<NNN> <phase>` and
-    the PR link or the first line of `NNN.stop.md`. Never code or diffs.
+  - ntfy: POST to `https://ntfy.sh/<topic>`; the title and the body are
+    `<NNN> <phase>` and nothing else (the spec: ntfy.sh is public).
   - desktop: `notify-send "<NNN> <phase>"`.
   - tmux: when the session runs inside tmux, rename its window to `NNN!`
-    and set the window's alert flag.
+    and set the window's alert flag (tmux sets none on the window you are
+    looking at; the `!` still marks it).
   Each channel is skipped silently when not set up; a failed send never
   blocks the session.
 - `cw notify setup` writes a long random topic to

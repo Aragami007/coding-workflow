@@ -773,7 +773,9 @@ def ci(n, log=False):
                 break
             verdict, checks, note = look(min(60.0, max(5.0, left - gone)))
             if first:  # look() exits when there is no open PR, so a missing PR never leaves phase=ci behind
-                L.update(root, n, phase="ci", last_activity=L.now())
+                tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
+                same = s.get("phase") == "blocked-ci" and tip in (s.get("ci_failed") or [])  # a re-poll is no new stop
+                L.update(root, n, last_activity=L.now(), **({} if same else {"phase": "ci"}))
                 first = False
             errors = errors + 1 if verdict is None else 0
             if errors >= 3:
@@ -799,6 +801,7 @@ def ci(n, log=False):
         L.update(root, n, ci_failed=failed)
         if len(failed) >= 3:  # the first failure plus 2 fix attempts
             L.update(root, n, phase="blocked-ci")
+            L.notify(root, n)
             print(f"cw: blocked: CI failed on {len(failed)} commits (2 fix attempts). Stop and tell the user.", file=sys.stderr)
     print(verdict)
 
@@ -871,6 +874,7 @@ def record_verdict(root, wt, n, text, tip, source, base, findings=""):
     L.update(root, n, **kw, spec_findings=cap(findings, CAP_FINDINGS, "findings"), spec_tip=tip)
     print(f"cw: spec compliance: {'pass ' + fp if verdict == 'pass' else 'fail: ' + reasons}", file=sys.stderr)
     if kw.get("phase") == "blocked-review":
+        L.notify(root, n)
         print(f"cw: blocked: the spec compliance review failed on {len(failed)} diffs ({REVIEW_FIXES} fix attempt{'s' * (REVIEW_FIXES != 1)}). Stop and tell the user.", file=sys.stderr)
     if verdict == "fail":
         fail_line_to_pr(root, n)
@@ -1287,7 +1291,7 @@ def notify_cmd(what):
               "1. Install the ntfy app on your phone.\n2. In the app, subscribe to that topic on ntfy.sh.\n3. Run: cw notify test")
         return
     pane = os.environ.get("TMUX_PANE")
-    sent = L.send("cw notify test", "cw notify test", pane)
+    sent = L.send("cw notify test", os.environ.get("TMUX"), pane)
     for name, (ready, how) in L.channels(pane).items():
         print(f"{name}: " + ("sent" if sent.get(name) else "send failed" if ready else f"not set up; {how}"))
     sys.exit(0 if all(sent.values()) else 1)
