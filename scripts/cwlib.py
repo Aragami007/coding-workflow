@@ -291,7 +291,7 @@ def stack_ref(main_root, b):
     return None
 
 
-def _unmerged_ref(main_root, b):
+def _unmerged_ref(main_root, b, offline=False):
     """The branch of blocker b while its PR is not merged, else None.
     Merged is read from git first (blocker tip is in main or origin/main), so the
     answer holds inside the sandbox, where gh may have no token; gh covers squash merges."""
@@ -301,14 +301,16 @@ def _unmerged_ref(main_root, b):
     tip = _rev(main_root, ref)
     if tip and any(_rev(main_root, m) and _is_ancestor(main_root, tip, m) for m in ("origin/main", "main")):
         return None
+    if offline:  # no gh: a squash merge is known only from the state file
+        return None if load(main_root, b).get("merged") or load(main_root, b).get("phase") == "merged" else ref
     pr = pr_of(main_root, b)
     return ref if not pr or pr.get("state") != "MERGED" else None
 
 
-def base_branch(main_root, n, text=None):
+def base_branch(main_root, n, text=None, offline=False):
     """main, or the branch of the one blocker whose PR is not merged. Every blocker in
     'Blocked by:' counts. Raises NoBase when more than one is unmerged: a ticket stacks on one branch only."""
-    open_ = [(b, r) for b in blockers_of(main_root, n, text) if (r := _unmerged_ref(main_root, b))]
+    open_ = [(b, r) for b in blockers_of(main_root, n, text) if (r := _unmerged_ref(main_root, b, offline))]
     if len(open_) > 1:
         raise NoBase(f"ticket {n} has {len(open_)} unmerged blockers ({', '.join('#' + b for b, _ in open_)}); "
                      "it can stack on one only. Merge all but one of them, then rerun.")
@@ -394,12 +396,15 @@ class NoBase(Exception):
     """The review base could not be derived. str(e) is the user-facing message."""
 
 
-def review_base(root, n):
+def review_base(root, n, offline=False):
     """Derived, never stored: the review base cannot move when a session restarts.
     Raises NoBase instead of returning an empty string."""
     t = ticket_of(root)
-    b = base_branch(t[2] if t else root, n)
+    b = base_branch(t[2] if t else root, n, offline=offline)
     rc, out = sh(["git", "merge-base", b, "HEAD"], root)
+    if offline and b != "main" and not rc and any(_rev(root, m) and _is_ancestor(root, out, m) for m in ("origin/main", "main")):
+        b = "main"  # HEAD holds no commit of the blocker's own: the ticket was rebased onto main after a squash merge
+        rc, out = sh(["git", "merge-base", b, "HEAD"], root)
     if rc or not out:
         raise NoBase(f"Scope guard: no review base for ticket {n} (git merge-base {b} HEAD failed).")
     # The ticket may have merged origin/<b> while local <b> is stale: take the newer merge-base,
@@ -593,6 +598,62 @@ def tok(n):
     if n < 1_000_000:
         return f"{n / 1000:.1f}k" if n < 10_000 else f"{n // 1000}k"
     return f"{n / 1_000_000:.1f}M"
+
+
+TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|sk-[A-Za-z0-9_-]{8,})|\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+SECRET_REF = re.compile(r"(?<!\w)\.env|\bsecrets/")  # any .env* name; not process.env
+SECRET_DIR = re.compile(r"(?<![\w-])secrets(?![\w-])")  # the folder named without a slash: in a command or a search path
+
+
+def mask(text):
+    """text with token-like strings replaced. Everything cw diagnose writes or prints goes through it."""
+    return TOKEN.sub(lambda m: (m.group(1) or "") + "[masked]", text)
+
+
+def transcript_calls(path):
+    """(lines, Bash calls, hook messages, secret ids) of one transcript. A call is {id, command, out, exit}; exit is the number
+    of its `[exit N]` line, or a failed call's `Exit code N` line; without one (the hook leaves some calls unwrapped), 'error' for a failed call, 0 for another
+    and '?' with no result. A call that names .env or secrets/
+    loses its command, and the lines with its input or result are replaced, so their content never leaves the transcript."""
+    lines, calls, hooks, secret = [], {}, [], set()
+    for raw in open(path, errors="replace").read().splitlines():
+        try:
+            d = json.loads(raw)
+            content = (d.get("message") or {}).get("content")
+        except (ValueError, AttributeError):
+            d, content = {}, None
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        for b in blocks:
+            if b.get("type") == "tool_use":
+                inp = b.get("input") or {}
+                if SECRET_REF.search(json.dumps(inp)) or SECRET_DIR.search(f"{inp.get('command', '')} {inp.get('path', '')}"):
+                    secret.add(b.get("id"))
+                if b.get("name") == "Bash":
+                    command = "[withheld: names .env or secrets/]" if b.get("id") in secret else str((b.get("input") or {}).get("command", ""))
+                    calls[b.get("id")] = {"id": b.get("id"), "command": command, "out": "", "exit": "?"}
+        if any(b.get("id" if b.get("type") == "tool_use" else "tool_use_id") in secret for b in blocks):
+            lines.append('{"withheld": "a call that names .env or secrets/, or its result"}')
+            for b in blocks:
+                if c := calls.get(b.get("tool_use_id")):
+                    c["exit"] = "?"
+            continue
+        lines.append(raw)
+        for b in blocks:
+            if b.get("type") != "tool_result":
+                continue
+            out = b.get("content")
+            out = "\n".join(str(x.get("text", "")) for x in out if isinstance(x, dict)) if isinstance(out, list) else str(out or "")
+            if "hook error" in out or "hook feedback" in out:
+                hooks.append(out)
+            if c := calls.get(b.get("tool_use_id")):
+                m = re.findall(r"^\[exit (\d+)\]$", out, re.M)
+                if not m and b.get("is_error"):  # only a failed call's first such line is the tool's own; a command can print one
+                    m = re.findall(r"^Exit code (\d+)$", out, re.M)[:1]
+                c.update(out=out, exit=m[-1] if m else "error" if b.get("is_error") else "0")
+        text = content if isinstance(content, str) else ""
+        if "hook feedback" in text or "hook" in str((d.get("attachment") or {}).get("type", "")):
+            hooks.append(text or json.dumps(d["attachment"]))
+    return lines, list(calls.values()), hooks, secret
 
 
 def tickets(root):
