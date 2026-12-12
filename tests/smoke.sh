@@ -1203,6 +1203,99 @@ ex = json.load(open(sys.argv[1]))["sandbox"]["excludedCommands"]
 for r in ('python3 */scripts/cw restack *', 'python3 "*/scripts/cw" restack *', 'rtk python3 */scripts/cw restack *', 'rtk python3 "*/scripts/cw" restack *'):
     assert r in ex, r
 PY
+# 032: cw sync. Fixture: ticket/001 at phase pr with an open PR, one commit above main; main then moves (stub gh and git wrapper of the restack tests)
+sy() { (cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync "$@" 2>&1); }
+syst() { python3 -c "import json;print(json.load(open('$S/.git/coding-workflow/state/001.json')).get('$1',''))"; }
+pjv() { git --git-dir="$S.git" show "$1:.claude-plugin/plugin.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])'; }
+mksy() { # dir checkrc mode(clean|vconf|real) [nopj]: main moves after the ticket; vconf: both bump the version; real: both edit f
+  S=$1; RSD=$1.d; W1=$S/.worktrees/ticket-001; rm -rf "$RSD"; mkdir -p "$RSD"; mkr "$S"
+  echo base > "$S/f"; printf '#!/bin/sh\nexit %s\n' "$2" > "$S/check"; chmod +x "$S/check"
+  [ "${4:-}" = nopj ] || { mkdir -p "$S/.claude-plugin"; printf '{\n  "name": "x",\n  "version": "0.2.12"\n}\n' > "$S/.claude-plugin/plugin.json"; }
+  git -C "$S" add -A; git -C "$S" commit -qm base; git -C "$S" push -q origin main
+  git -C "$S" worktree add -q -b ticket/001 "$W1" main
+  if [ "$3" = real ]; then echo ticket > "$W1/f"; else echo a > "$W1/a"; git -C "$W1" add a; fi
+  git -C "$W1" commit -qam a
+  [ "$3" = vconf ] && { sed -i 's/0.2.12/0.2.13/' "$W1/.claude-plugin/plugin.json"; git -C "$W1" commit -qam "Version 0.2.13"; }
+  git -C "$W1" push -q origin ticket/001
+  MODE=$3 syfwd main2
+  echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"main","state":"OPEN"}]' > "$RSD/open"
+  (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null); }
+syfwd() { # msg: main moves by one commit; $MODE (the fixture's mode) decides what it touches
+  if [ -f "$S/.claude-plugin/plugin.json" ]; then sed -i "s/\"version\": \"[0-9.]*\"/\"version\": \"0.2.14\"/" "$S/.claude-plugin/plugin.json"; fi
+  if [ "${MODE:-}" = real ]; then echo main > "$S/f"; else echo "$1" > "$S/m"; git -C "$S" add m; fi
+  git -C "$S" commit -qam "$1"; git -C "$S" push -q origin main; }
+mksy "$T/sy1" 0 clean
+OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"
+o=$(sy); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync merges origin/main into the ticket and pushes the merge commit" || bad "sync clean: rc=$rc $o"
+[ "$(pjv ticket/001)" = 0.2.15 ] && ok "sync sets the version to main's plus one patch" || bad "sync version: $(pjv ticket/001)"
+[ "$(cat "$RSD/pushes")" = "git push origin ticket/001:ticket/001" ] && ok "sync pushes ticket/001 only, without force" || bad "sync push: $(cat "$RSD/pushes")"
+[ "$(syst phase)" = pr ] && ok "sync leaves the phase unchanged" || bad "sync phase: $(syst phase)"
+NEWY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy 001); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$NEWY" ] && [ ! -s "$RSD/pushes" ] && echo "$o" | grep -q 'up to date' && ok "a second sync is a no-op: no new tip, no push" || bad "sync rerun: rc=$rc $o"
+# both sides bumped the version: the conflict is the version line only
+mksy "$T/sy2" 0 vconf; : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ! git -C "$W1" grep -q '<<<<<<<' HEAD -- .claude-plugin && [ "$(cat "$RSD/pushes")" = "git push origin ticket/001:ticket/001" ] && ok "sync resolves a version-only conflict: main's version plus one patch, merge commit pushed" || bad "sync vconf: rc=$rc v=$(pjv ticket/001) $o"
+# a real conflict: the branch stays exactly as it was
+mksy "$T/sy3" 0 real; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ -z "$(git -C "$W1" status --porcelain --untracked-files=no)" ] && ! git -C "$W1" rev-parse -q --verify MERGE_HEAD >/dev/null && ok "sync with a real conflict aborts and leaves the branch as it was" || bad "sync real conflict state: rc=$rc $o"
+[ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -qx 'f' && echo "$o" | grep -q 'https://example.test/pull/9' && [ ! -s "$RSD/pushes" ] && ok "sync conflict sets blocked-sync, names the files and the PR, pushes nothing" || bad "sync conflict report: phase=$(syst phase) $o"
+# a conflict in plugin.json that is not only the version
+mksy "$T/sy4" 0 vconf; git -C "$W1" reset -q --hard HEAD~1; sed -i 's/"name": "x"/"name": "ours"/; s/0.2.12/0.2.13/' "$W1/.claude-plugin/plugin.json"; git -C "$W1" commit -qam "ours"; git -C "$W1" push -qf origin ticket/001
+(cd "$S" && sed -i 's/"name": "x"/"name": "theirs"/' .claude-plugin/plugin.json && git commit -qam "theirs" && git push -q origin main)
+OLDY=$(git -C "$W1" rev-parse HEAD); o=$(sy); rc=$?
+[ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -q 'plugin.json' && ok "sync does not resolve a plugin.json conflict that is more than the version" || bad "sync pj conflict: rc=$rc $o"
+# a failing ./check full: reset to the old tip, nothing pushed
+mksy "$T/sy5" 1 clean; OLDY=$(git -C "$W1" rev-parse HEAD); OLDR=$(git --git-dir="$S.git" rev-parse ticket/001); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$OLDR" ] && [ ! -s "$RSD/pushes" ] && [ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -q './check full failed' && ok "sync with a failing check resets to the old tip, pushes nothing, sets blocked-sync" || bad "sync check fail: rc=$rc phase=$(syst phase) $o"
+# skips, each with its reason
+mksy "$T/sy6" 0 clean; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"
+sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null); o=$(sy); rc=$?; kill $LIVE; wait $LIVE 2>/dev/null
+[ $rc = 0 ] && echo "$o" | grep -q '001: skipped: its session is live' && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && ok "sync skips a ticket whose session is live and says why" || bad "sync live: rc=$rc $o"
+(cd "$S" && python3 "$P/scripts/cw" status set 001 pid=999999999 >/dev/null); echo x >> "$W1/a"; o=$(sy 001); rc=$?; git -C "$W1" checkout -q -- a
+[ $rc = 0 ] && echo "$o" | grep -q '001: skipped: uncommitted changes' && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && ok "sync skips a dirty worktree and says why" || bad "sync dirty: rc=$rc $o"
+(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=green >/dev/null); o=$(sy); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q '001: skipped: phase is green' && [ ! -s "$RSD/pushes" ] && ok "sync skips a phase before pr and says why" || bad "sync phase: rc=$rc $o"
+(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null); echo '[]' > "$RSD/open"; o=$(sy 001)
+echo "$o" | grep -q '001: skipped: no open PR' && [ ! -s "$RSD/pushes" ] && ok "sync skips a ticket with no open PR" || bad "sync no PR: $o"
+# no plugin.json: no version step
+mksy "$T/sy7" 0 clean nopj; : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ ! -e "$W1/.claude-plugin/plugin.json" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync in a repo with no plugin.json merges and pushes without a version step" || bad "sync no plugin.json: rc=$rc $o"
+# a stacked ticket whose blocker has merged goes to restack: the rebase, the leased push, no merge
+mkrs "$T/sy8" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
+OLDH=$(git -C "$W2" rev-parse HEAD); o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD)" = b ] && [ "$(git -C "$W2" rev-list --merges origin/main..HEAD | wc -l)" = 0 ] && grep -q -- '--force-with-lease' "$RSD/pushes" && echo "$o" | grep -q 'cw restack 002' && ok "sync sends a stacked ticket with a merged blocker to restack, not a merge" || bad "sync restack: rc=$rc $o"
+# the restack version step: a plugin ticket rebased onto a main with a higher version is set to main's plus one patch
+mkrs "$T/sy9" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"
+(cd "$S" && mkdir -p .claude-plugin && printf '{\n  "name": "x",\n  "version": "0.2.20"\n}\n' > .claude-plugin/plugin.json && git add .claude-plugin && git commit -qm "plugin.json" && git push -q origin main && git fetch -q origin)
+: > "$RSD/pushes"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ "$(pjv ticket/002)" = 0.2.21 ] && [ "$(git -C "$W2" log -1 --format=%s)" = "Version 0.2.21" ] && ok "restack sets the version to main's plus one patch before the push" || bad "restack version: rc=$rc v=$(pjv ticket/002) $o"
+: > "$RSD/pushes"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ ! -s "$RSD/pushes" ] && echo "$o" | grep -q 'nothing to do' && ok "restack rerun after the version step is still a no-op" || bad "restack version rerun: rc=$rc $o"
+# cw watch records the origin/main tip on each poll and runs sync when it moves; the first poll only records
+mksy "$T/sy10" 0 clean; : > "$RSD/pushes"
+wo() { (cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" watch --once 2>&1); }
+o=$(wo); [ ! -s "$RSD/pushes" ] && ok "cw watch records the origin/main tip at first sight and syncs nothing" || bad "watch first poll: $o"
+o=$(wo); [ ! -s "$RSD/pushes" ] && ok "cw watch with an unchanged origin/main tip syncs nothing" || bad "watch unchanged: $o"
+MODE=clean syfwd main3; o=$(wo)
+[ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(wc -l < "$RSD/pushes")" = 1 ] && echo "$o" | grep -q '001: merged origin/main' && ok "cw watch runs sync after the origin/main tip moves and prints its lines" || bad "watch moved: $o"
+: > "$RSD/pushes"; o=$(wo); [ ! -s "$RSD/pushes" ] && ok "cw watch syncs once per move of the tip" || bad "watch again: $o"
+(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=blocked-sync >/dev/null); o=$(wo); echo "$o" | grep -E '^ 001 ' | grep -q 'BLOCKED-SYNC.*NEEDS YOU' && ok "cw watch shows blocked-sync as NEEDS YOU" || bad "watch blocked-sync row: $o"
+# the call has one canonical form, and a sandbox exclusion in the plain, quoted and rtk forms
+expect "hook blocks a bare cw sync" 2 pm 'cw sync'
+expect "hook blocks a bare cw sync NNN" 2 pm 'cw sync 001'
+expect "hook passes the canonical cw sync" 0 pm 'python3 "/x/scripts/cw" sync'
+expect "hook passes the canonical cw sync NNN" 0 pm 'python3 "/x/scripts/cw" sync 001'
+expect "hook passes the rtk canonical cw sync" 0 pm 'rtk python3 "/x/scripts/cw" sync'
+python3 - "$P/templates/settings.json" <<'PY' && ok "settings exclude cw sync in the plain, quoted and rtk forms and keep every deny rule" || bad "settings lack a cw sync exclusion or a deny rule"
+import json, sys
+c = json.load(open(sys.argv[1]))
+for r in ('python3 */scripts/cw sync*', 'python3 "*/scripts/cw" sync*', 'rtk python3 */scripts/cw sync*', 'rtk python3 "*/scripts/cw" sync*'):
+    assert r in c["sandbox"]["excludedCommands"], r
+for r in ("Bash(gh pr merge:*)", "Bash(git push origin main:*)", "Bash(git push * main)", "Bash(git push * main *)", "Bash(git push * HEAD:main*)",
+          "Bash(rtk gh pr merge:*)", "Bash(rtk git push origin main:*)", "Bash(rtk git push * main)", "Bash(rtk git push * main *)", "Bash(rtk git push * HEAD:main*)"):
+    assert r in c["permissions"]["deny"], r
+PY
 # 029: cw ci has one canonical form, and a version-only plugin.json diff is in scope
 expect "hook blocks a bare cw ci" 2 pm 'cw ci 001'
 expect "hook passes the canonical cw ci" 0 pm 'python3 "/x/scripts/cw" ci 001'

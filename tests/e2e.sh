@@ -230,7 +230,7 @@ eq "status base 002: merge-base with main" "$(cw status base 002)" "$C1"
 git -C "$R" push -q origin main; mkdir -p "$R/.git/coding-workflow/state"; cw status set 002 phase=green >/dev/null
 out=$(cw restack 002); rc=$?
 eq "restack 002: exits 0" "$rc" 0
-eq "restack 002: only its own commit sits on origin/main" "$(git -C "$W2" log --format=%s origin/main..HEAD)" "002: work"
+eq "restack 002: only its own commit and the version commit sit on origin/main" "$(git -C "$W2" log --format=%s origin/main..HEAD | tr '\n' '|')" "Version 0.2.14|002: work|"
 eq "restack 002: branch pushed to the remote" "$(git --git-dir="$REMOTE" rev-parse ticket/002)" "$(git -C "$W2" rev-parse HEAD)"
 eq "restack 002: one leased push, to ticket/002 only" "$(grep '^git push --no-follow-tags' "$CALLS")" "git push --no-follow-tags --force-with-lease=refs/heads/ticket/002: origin ticket/002:ticket/002"
 eq "restack 002: phase unchanged" "$(st 002 phase)" green
@@ -264,6 +264,24 @@ echo "$out" | grep -q 'the ticket asks for a test' && ok "spec fail: the reasons
 printf 'Summary\n' > "$R/.git/coding-workflow/state/004.pr.md"; cw pr 004 >/dev/null
 grep -qx 'Spec compliance: fail: the ticket asks for a test' "$R/.git/coding-workflow/state/004.pr.md" && ! grep -q '^Spec compliance: pass' "$R/.git/coding-workflow/state/004.pr.md" && ok "spec fail: its PR body has the fail line and never a pass line" || bad "004 body: $(cat "$R/.git/coding-workflow/state/004.pr.md")"
 unset SPEC_OUT
+
+# 7d. sync: ticket 005's PR is left behind when another merge raises main's version; cw sync merges main in, sets main's version plus one, pushes with no force
+ticket 005 synced none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "005: ticket"; git -C "$R" push -q origin main
+cw start 005 >/dev/null; W5=$R/.worktrees/ticket-005
+mkdir -p "$W5/src/textstats"; echo 'def c(): return 5' > "$W5/src/textstats/words.py"; git -C "$W5" add -A; git -C "$W5" commit -qm "005: work"
+cw review 005 >/dev/null; printf 'Summary\n' > "$R/.git/coding-workflow/state/005.pr.md"; cw pr 005 >/dev/null; cw status set 005 phase=pr >/dev/null
+eq "pr 005: the PR branch holds main's version plus one patch" "$(git --git-dir="$REMOTE" show ticket/005:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" 0.2.14
+sed -i 's/"version": "[0-9.]*"/"version": "0.2.20"/' "$R/.claude-plugin/plugin.json"; mkdir -p "$R/src/textstats"; echo 'x = 1' > "$R/src/textstats/other.py"
+git -C "$R" add -A; git -C "$R" commit -qm "another merge: version 0.2.20"; git -C "$R" push -q origin main
+: > "$CALLS"; out=$(cw sync 005); rc=$?
+eq "sync 005: exits 0" "$rc" 0
+eq "sync 005: the pushed tip is the local merge commit" "$(git --git-dir="$REMOTE" rev-parse ticket/005)" "$(git -C "$W5" rev-parse HEAD)"
+eq "sync 005: main is merged in (two parents)" "$(git -C "$W5" rev-list --parents -n1 HEAD | wc -w)" 3
+eq "sync 005: the version is main's plus one patch" "$(git --git-dir="$REMOTE" show ticket/005:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" 0.2.21
+eq "sync 005: one push, to ticket/005, no force" "$(grep '^git push' "$CALLS")" "git push origin ticket/005:ticket/005"
+: > "$CALLS"; tip=$(git -C "$W5" rev-parse HEAD); out=$(cw sync)
+eq "sync: a second run changes no tip and pushes nothing" "$(git -C "$W5" rev-parse HEAD) $(grep -c '^git push' "$CALLS")" "$tip 0"
+echo "$out" | grep -q '004: skipped: phase is blocked-review' && echo "$out" | grep -q '005: up to date' && ok "sync: skips a blocked ticket with its reason, finds 005 up to date" || bad "sync all: $out"
 
 # 8. the time limit: a claude that outlives E2E_TIMEOUT is killed with everything under it, and the report says so
 ticket 003 sleepy none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "003: ticket"; git -C "$R" push -q origin main

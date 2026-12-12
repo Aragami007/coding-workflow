@@ -94,14 +94,14 @@ The repo's primary working copy; no build edits it, and it holds the state dir.
 _Avoid_: root repo, main worktree
 
 **Phase**:
-The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-review`, `pr`, `merged`.
+The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `merged`.
 _Avoid_: status, stage
 
 **Stalled**:
 How `cw status` shows a ticket whose session is gone and whose state has not changed for ten minutes before reaching `pr`; not a stored phase.
 
 **Blocked phase**:
-A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`).
+A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`).
 _Avoid_: failed, error state
 
 **Merged ticket**:
@@ -111,6 +111,10 @@ _Avoid_: closed ticket, done ticket
 **Restack**:
 `cw restack NNN`: rebase a stacked ticket's branch onto `origin/main` after its blocker merges, check it, push it with `--force-with-lease` to `ticket/NNN` only, and retarget its PR to `main`.
 _Avoid_: re-stack, rebase script
+
+**Sync**:
+`cw sync [NNN]`: bring an open ticket PR that is behind `main` up to date. It merges `origin/main` into `ticket/NNN` (no rebase), sets the version, runs `./check full` and pushes with no force; on a real conflict or a failing check it leaves the branch as it was and sets `blocked-sync`. It handles only tickets at `pr`, `ci` or `ci-pass` with a clean worktree and no live session; a stacked ticket whose blocker has merged goes to Restack instead. `cw watch` runs it when the `origin/main` tip moves. Sync merges and never rewrites history; Restack rebases and pushes with `--force-with-lease`.
+_Avoid_: update branch, rebase
 
 **Usage**:
 A ticket's token counts (input, output, cache write, cache read) summed from its transcripts and kept in its state file; shown by `cw status` and `cw watch`.
