@@ -145,6 +145,12 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 - Root cause: the review had two doors. `cw review` always called Codex; for a Codex build, build step 6 asked the session to spawn the `reviewer` agent instead. The session took the wrong door and nothing stopped it.
 - Fix: one door. `cw review NNN` reads the builder from the ticket state and calls the other vendor: the Codex companion for a Claude build, a headless read-only Claude (`claude -p`, the `reviewer` agent's rules and model, tools Read/Grep/Glob, the worktree through `--add-dir`) for a Codex build. The Claude review runs from a scratch folder so the ticket hooks stay out, and without `CLAUDECODE` so it is not refused as a nested session. `--same-vendor-review` (user override only) picks the builder's vendor. Build step 6 is one command for both builders. Smoke: 9 cases, 8 failing before the fix. A live Claude review was not run here (no sign-in in the cloud workspace); the CLI accepted every flag.
 
+## Spec compliance: what the reviews left open (030, 032, 040; 0.2.18)
+
+- Known limit (030): an edit moved between two blocks of one file with identical 3-line context keeps its fingerprint. Fixing it fights the rule that merging `main` keeps a verdict; accepted.
+- Codex quota (030, 032): each review ran Codex twice and up to three reviews per ticket, so one hard ticket used a 5-hour Codex window. 040 made it one call per review, targeted re-reviews and one automatic fix round. The companion (1.0.6) takes no reasoning-effort option for reviews, so that lever does not exist.
+- 032 and 040 were reviewed same-vendor (user override, Codex quota). 032's PR lists its open points; the one that mattered before auto-merge (sync running ticket code outside the sandbox) is fixed in 0.2.19, below.
+
 ## cw sync and cw restack ran ticket code outside the sandbox (0.2.19)
 
 - Found in 032's review: `cw watch` runs `cw sync` outside the sandbox with the user's credentials, and sync ran the ticket's own `./check full` before pushing. `cw restack` (an excluded command, so also outside the sandbox) did the same. A ticket that changed a test or check script would run that code unsandboxed on the user's machine, which matters once auto-merge lets sessions run unattended.
