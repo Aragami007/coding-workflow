@@ -86,6 +86,7 @@ a repo with no `plugin.json` (does not require `version`).
 
 ## May edit
 - .github/workflows/automerge.yml
+- .github/workflows/ci.yml (the user's one-time exception: only the three gate jobs, to run `main`'s scripts)
 - templates/ci/
 - scripts/cw
 - scripts/cwlib.py
@@ -105,7 +106,7 @@ a repo with no `plugin.json` (does not require `version`).
 ## Must not touch
 - `scripts/check-version.sh`, `scripts/check-spec-compliance.sh`,
   `scripts/check-blockers.sh`: copy them, do not change them.
-- `.github/workflows/ci.yml`.
+- `.github/workflows/ci.yml`, except the trusted-gate change in May edit (the user allowed that one exception).
 - Any `deny` rule: no rule is removed or loosened.
 
 ## Check

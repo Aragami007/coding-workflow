@@ -1,6 +1,6 @@
 # coding-workflow
 
-A Claude Code plugin (`code`) and its helper CLI (`cw`) that take a feature from questions to spec to tickets, build each ticket in its own worktree, and stop at an open PR that the user merges.
+A Claude Code plugin (`code`) and its helper CLI (`cw`) that take a feature from questions to spec to tickets, build each ticket in its own worktree, and stop at an open PR. The merge queue merges a ticket PR that passes its gates; the user merges every other PR.
 
 ## Language
 
@@ -27,7 +27,7 @@ The Opus model a Claude builder may consult during a ticket session (`--advisor 
 _Avoid_: mentor, second opinion
 
 **Merger**:
-The user, who alone merges a PR into `main`.
+Whoever merges a PR into `main`. The queue (GitHub auto-merge, armed by the `automerge` workflow) merges `ticket/NNN` PRs into `main`; the user merges docs PRs and `fix/*` PRs. A session never merges.
 
 ### Tickets
 
@@ -107,6 +107,10 @@ How `cw status` shows a ticket whose session is gone and whose state has not cha
 **Blocked phase**:
 A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`).
 _Avoid_: failed, error state
+
+**Hold**:
+The `hold` label on a ticket PR. While it is there, the `automerge` workflow keeps auto-merge disarmed, so the queue skips that PR. `cw hold NNN` adds it (and creates the label when the repo lacks it); `cw hold NNN --off` removes it. `cw watch` shows a held PR as HOLD.
+_Avoid_: pause, block
 
 **Merged ticket**:
 A ticket whose `ticket/NNN` PR is merged (squash merges included) or whose state file says `phase=merged`; `cw issues` opens no issue for it.
