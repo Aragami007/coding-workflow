@@ -97,7 +97,7 @@ def start(n, flags=(), extend=None):
         limits["timeout"] = more
     state = {"phase": "ci" if resume else "queued"}
     if not keep:
-        state.update(transcripts=[], advisor_calls=0, usage=None)
+        state.update(transcripts=[], advisor_calls=0)
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", advisor=advisor, effort=effort,
              limit_start=L.now(), usage_at=0, blocked_from=None, **limits, **state)
     os.chdir(wt)

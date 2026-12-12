@@ -1757,6 +1757,10 @@ expect "the second stop goes through" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H sto
 lmset 001 '{"phase":"ci-pass"}'
 expect "a finished ticket stops" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
 [ "$(lmg 001 phase)" = '"ci-pass"' ] && ok "a finished ticket is not turned into blocked-timeout at stop" || bad "ci-pass phase: $(lmg 001 phase)"
+for ph in pr ci; do
+  lmset 001 "{\"phase\":\"$ph\"}"
+  o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 0 ] && [ "$(lmg 001 phase)" = "\"$ph\"" ] && ok "a session past its limit hands off at $ph: cw sync still handles the ticket" || bad "stop at $ph (rc=$rc phase=$(lmg 001 phase)): $o"
+done
 lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci"}'
 o=$(lms 001 --extend 30 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001 --resume-ci" ] && [ "$(lmg 001 timeout)" = 30 ] && [ "$(lmg 001 phase)" = '"ci"' ] && ok "--extend of a ticket blocked at ci resumes step 8 with the new minutes" || bad "extend ci: '$o'"
 LW="$LM/.worktrees/ticket-002"; lmset 002 '{"limit_start":1}'

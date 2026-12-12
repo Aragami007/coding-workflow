@@ -140,7 +140,7 @@ def main():
         phase = L.load(cwd, n).get("phase", "")
         if phase.startswith("blocked-"):
             return  # the build stopped on purpose; the user decides the next move
-        if phase not in ("ci-pass", "merged"):  # a finished ticket has nothing left to stop
+        if phase not in L.PR_LATE:  # once the PR exists, ending is the handoff: a blocked phase would stop cw sync
             hit = L.limit_hit(cwd, n, d.get("transcript_path"))
             if hit:
                 block(limit_msg(cwd, n, hit))  # once: the next Stop sees blocked-* and goes through
