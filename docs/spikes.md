@@ -149,4 +149,8 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 
 - Known limit (030): an edit moved between two blocks of one file with identical 3-line context keeps its fingerprint. Fixing it fights the rule that merging `main` keeps a verdict; accepted.
 - Codex quota (030, 032): each review ran Codex twice and up to three reviews per ticket, so one hard ticket used a 5-hour Codex window. 040 made it one call per review, targeted re-reviews and one automatic fix round. The companion (1.0.6) takes no reasoning-effort option for reviews, so that lever does not exist.
-- 032 and 040 were reviewed same-vendor (user override, Codex quota). 032's PR lists its open points; the one that matters before auto-merge: `cw watch`/`cw sync` runs the ticket's own `./check full` outside the sandbox with the user's credentials.
+- 032 and 040 were reviewed same-vendor (user override, Codex quota). 032's PR lists its open points; the one that mattered before auto-merge (sync running ticket code outside the sandbox) is fixed in 0.2.19, below.
+## cw sync and cw restack ran ticket code outside the sandbox (0.2.19)
+
+- Found in 032's review: `cw watch` runs `cw sync` outside the sandbox with the user's credentials, and sync ran the ticket's own `./check full` before pushing. `cw restack` (an excluded command, so also outside the sandbox) did the same. A ticket that changed a test or check script would run that code unsandboxed on the user's machine, which matters once auto-merge lets sessions run unattended.
+- Fix: neither runs `./check`. They push the merge or rebase; the push reruns the required CI checks, and branch protection's "require branches to be up to date" holds the merge until they pass. The ticket session's own checks still run inside the sandbox, as before. Smoke: the failing-check and unstartable-check cases now expect a push and no check run; they failed before the fix.

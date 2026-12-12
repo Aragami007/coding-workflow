@@ -437,11 +437,8 @@ def restack(n):
                     (wt / pj).write_bytes(txt)
                     sys.exit(f"cw: version commit failed: {(r.stderr or r.stdout).strip()}\nold tip {old}, rebased tip {new}. To undo: git -C {wt} reset --hard {old}")
                 new = rev("HEAD")
-        r = subprocess.run(["./check", "full"], cwd=wt, capture_output=True, text=True) if (wt / "check").exists() else None
-        if r is None or r.returncode:
-            print(((r.stdout + r.stderr).strip() if r else "no ./check in the worktree") + f"\ncw: ./check full failed after the restack; nothing pushed.\n"
-                  f"old tip {old}, rebased tip {new}. To undo: git -C {wt} reset --hard {old}", file=sys.stderr)
-            sys.exit(1)
+        # No ./check here: restack runs outside the sandbox (an excluded command, and from cw sync), and the check is
+        # the ticket's own code. The push reruns the required CI checks.
         r = subprocess.run(["git", "push", "--no-follow-tags", f"--force-with-lease=refs/heads/{branch}:{remote or ''}", "origin", f"{branch}:{branch}"],
                            cwd=wt, capture_output=True, text=True)
         if r.returncode:
@@ -625,14 +622,10 @@ def sync_merge(root, n, wt, phase, say, out):
         if r.returncode:
             return block(f"merge commit failed: {(r.stderr or r.stdout).strip()}")
         state["merge"], state["commit"] = False, L._rev(wt, "HEAD")
-        try:
-            r, why = (subprocess.run(["./check", "full"], cwd=wt, capture_output=True, text=True), None) if (wt / "check").exists() else (None, None)
-        except OSError as e:  # not executable
-            r, why = None, f"./check cannot run: {e}"
-        if r is None or r.returncode:
-            tail = "\n".join(((r.stdout + r.stderr).strip() if r else why or "no ./check in the worktree").splitlines()[-30:])
-            return block(f"./check full failed after the merge; nothing pushed\n{tail}")
-        r = subprocess.run(["git", "push", "--no-follow-tags", "origin", f"{state['commit']}:refs/heads/{branch}"], cwd=wt, capture_output=True, text=True)  # the commit that passed
+        # No ./check here: cw watch runs sync outside the sandbox with the user's credentials, and the check is the
+        # ticket's own code. The push reruns the required CI checks, and "require branches to be up to date" holds
+        # the merge until they pass.
+        r = subprocess.run(["git", "push", "--no-follow-tags", "origin", f"{state['commit']}:refs/heads/{branch}"], cwd=wt, capture_output=True, text=True)  # the merge this sync made
         if r.returncode:
             return block(f"push rejected; nothing pushed: {(r.stderr or r.stdout).strip()}")
     except Exception as e:

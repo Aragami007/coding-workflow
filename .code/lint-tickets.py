@@ -23,6 +23,17 @@ for f in files:
         errs.append(f"Effort must be one of {'|'.join(EFFORTS)}, got '{e.group(1)}'")
     if any(l.startswith("Issue:") for l in t.splitlines()) and len(re.findall(r"^Issue: #\d+$", t, re.MULTILINE)) != 1:
         errs.append("bad 'Issue:' line (want 'Issue: #<n>')")
+    spec = re.findall(r"^Spec:.*$", t, re.MULTILINE)
+    if any(l.startswith("Issue:") for l in t.splitlines()) and not spec:
+        pass  # a ticket from before 030 has an Issue and may have no Spec
+    elif len(spec) != 1:
+        errs.append("needs one 'Spec: docs/specs/<name>.md' line (a ticket with no Issue line must name its spec)")
+    else:
+        m = re.fullmatch(r"Spec: (docs/specs/[^/\s]+\.md)", spec[0])
+        if not m:
+            errs.append(f"bad 'Spec:' line '{spec[0]}' (want 'Spec: docs/specs/<name>.md')")
+        elif not (Path(sys.argv[1]).resolve().parent.parent / m[1]).is_file():  # the repo that owns docs/tickets, not the cwd
+            errs.append(f"'Spec:' names {m[1]}, which does not exist")
     for s in SECTIONS:
         m = re.search(rf"^## {s}\s*$(.*?)(?=^## |\Z)", t, re.MULTILINE | re.DOTALL)
         if not m:
