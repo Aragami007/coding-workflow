@@ -1136,12 +1136,6 @@ def doctor(fix=False):
     miss = settings_missing(root)
     rows.append((miss == 0, "settings: " + ("match the template" if miss == 0 else f"{root}/.claude/settings.json is not valid JSON; fix it, then run setup.py --refresh" if miss is None
                                           else f"lack {miss} template entries; in {root} run: python3 <plugin dir>/scripts/setup.py --refresh")))
-    here = Path(__file__).resolve().parent
-    if (Path(root) / ".code" / "cwlib.py").is_file():  # a gate copy older than cw computes another fingerprint: every spec-compliance check would fail
-        stale = [f for f in ("check-version.sh", "check-spec-compliance.sh", "check-blockers.sh", "cwlib.py")
-                 if not (here / f).is_file() or not (Path(root) / ".code" / f).is_file() or (Path(root) / ".code" / f).read_bytes() != (here / f).read_bytes()]
-        rows.append((not stale, ".code gate scripts: " + ("match the plugin's copy" if not stale
-                                                         else f"{', '.join(stale)} differ from the plugin's copy; in {root} run: python3 <plugin dir>/scripts/setup.py --refresh, then push it")))
     for ok, text in rows:
         print(("ok   " if ok else "FAIL ") + text)
     sys.exit(0 if all(ok for ok, _ in rows) else 1)

@@ -1574,7 +1574,7 @@ rm -f "$HD/put" "$HD/patch" "$HD/prot"; repo_json true; o=$(hdoc --fix)
 jobs_ok "blockers,checks,fresh-repo,spec-compliance,validate,version" && ok "cw doctor --fix protects a branch that had no protection" || bad "fix unprotected: $o"
 # the automerge workflow, and the jobs doctor reads from the workflows
 am=$P/templates/ci/automerge.yml; miss=""
-for want in "types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled" "startsWith(github.head_ref, 'ticket/')" "github.base_ref == 'main'" "contains(github.event.pull_request.labels.*.name, 'hold')" "gh pr merge --auto --merge" "gh pr merge --disable-auto" "contents: write" "pull-requests: write" "secrets.GITHUB_TOKEN"; do
+for want in "types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]" "startsWith(github.head_ref, 'ticket/')" "github.base_ref == 'main'" "contains(github.event.pull_request.labels.*.name, 'hold')" "gh pr merge --auto --merge" "gh pr merge --disable-auto" "contents: write" "pull-requests: write" "secrets.GITHUB_TOKEN"; do
   grep -qF -- "$want" "$am" || miss="$miss [$want]"
 done
 [ -z "$miss" ] && ok "automerge.yml arms ticket PRs into main with the merge-commit method, and disarms a held one" || bad "automerge.yml lacks:$miss"
@@ -1613,8 +1613,4 @@ fp=$(cd "$GF" && python3 -c "import sys,subprocess;sys.path.insert(0,'$P/scripts
 o=$(gate "Spec compliance: pass $fp"); rc=$?
 [ $rc = 0 ] && ok "the spec-compliance job passes the matching line, using main's script" || bad "gate pass (rc=$rc): $o"
 o=$(cd "$GF" && BASE_REF=main bash -c "$(run_of "$P/templates/ci/gates.yml" version)" 2>&1); [ $? = 0 ] && ok "the version job passes in a repo with no plugin.json" || bad "version job: $o"
-gd() { (cd "$GF" && CW_PLUGIN_CACHE="$T/none" HSTUB="$HD" PATH="$T/hbin:$PATH" python3 "$P/scripts/cw" doctor 2>&1); }
-cp "$P/scripts/check-spec-compliance.sh" "$GF/.code/"; echo '# old' > "$GF/.code/cwlib.py"; o=$(gd)
-echo "$o" | grep -q '^FAIL .code gate scripts: cwlib.py differ.*--refresh' && ok "cw doctor fails a repo whose .code gate scripts are older than the plugin's" || bad "doctor stale .code: $o"
-cp "$P/scripts/cwlib.py" "$GF/.code/cwlib.py"; o=$(gd); echo "$o" | grep -q '^ok   .code gate scripts' && ok "cw doctor passes when the .code gate scripts match" || bad "doctor current .code: $o"
 exit $fails
