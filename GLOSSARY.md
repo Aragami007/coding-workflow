@@ -171,6 +171,10 @@ _Avoid_: mount point, ghost file
 The folder `cw diagnose NNN` writes under the state dir, `diagnose/NNN-<timestamp>/`, with a `README.md` index: what a person needs to understand a stuck ticket without re-running it. Token-like strings are masked in it.
 _Avoid_: dump, report, log bundle
 
+**Troubleshoot**:
+`/code:troubleshoot NNN`: from the evidence bundle, prove one cause of a stuck ticket in a scratch fixture and fix it where it lives, stopping after 3 hypotheses that did not hold.
+_Avoid_: debug session
+
 **Shim**:
 `scripts/cw-shim`, installed as `~/.local/bin/cw`, which runs the newest installed plugin version's `cw`.
 _Avoid_: wrapper, launcher
