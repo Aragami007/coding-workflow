@@ -62,7 +62,7 @@ Every ticket is built in its own git worktree from the first edit until its PR m
 | Stage | What happens |
 | --- | --- |
 | Start | `cw start NNN` (a script, no tokens) creates `.worktrees/ticket-NNN` on branch `ticket/NNN`, copies the `.worktreeinclude` files, and launches `claude` there running `/code:build NNN`. The base is `main`, or the blocker's branch when the ticket is stacked |
-| Build | The builder works only in this worktree. Codex `rescue` is started from the same session, so it edits the same worktree |
+| Build | The builder works only in this worktree. `cw codex NNN` runs Codex in that worktree, so it edits the same files |
 | Fixes | Review fixes, Codex follow-ups and PR comments reuse the same worktree and branch |
 | Stacked tickets | When the blocker merges, the dependent branch rebases onto `main` inside its own worktree |
 | Merged | `cw clean` removes the worktree and deletes the local branch, only when `gh` reports the PR merged and the worktree has no uncommitted changes |
@@ -325,4 +325,4 @@ Deferred to version 1.1: `/code:hillclimb` (double baseline, Explain the Number)
 - **A ticket stacks on one unmerged blocker at most.** With several blockers, `cw start` waits until all but one have merged; `cw restack` follows the blocker whose branch the PR targets.
 - **Stacked tickets assume the blocker merges with a merge commit.** After a squash or rebase merge, rebase the dependent ticket onto main before its next Stop, or the review base includes the blocker's commits.
 - **Codex reviews run at the companion's default reasoning effort.** `codex-companion.mjs` (1.0.6) takes `--effort` on `task` only; `review` and `adversarial-review` take `--model` and no effort option, and an unknown `--effort` joins the focus text. `--model` takes a model name, not `low|medium|high`, so an effort setting cannot map to it. So `cw review` sets no effort and no model (ticket 040).
-- **Codex runs outside the sandbox.** `codex-companion.mjs` is in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.
+- **Codex runs outside the sandbox.** A Codex build is `cw codex NNN` (the companion's background task, then a wait), so no session words the companion call itself. `cw codex` and `codex-companion.mjs` are in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.

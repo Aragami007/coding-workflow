@@ -1685,4 +1685,72 @@ rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
+# 034: cw codex. A stub node answers the companion's task, status, result and cancel. CX is the job's status, CX_FAIL fails the launch.
+CR="$T/cx"; CW1="$CR/.worktrees/ticket-001"; CXS="$CR/.git/coding-workflow/state"
+git init -qb main "$CR"; git -C "$CR" config user.email t@t; git -C "$CR" config user.name t; mkdir -p "$CR/docs/tickets"
+printf '# 001: cx\nBuilder: codex\n## Delivers\n- the CX-TICKET-BODY\n' > "$CR/docs/tickets/001-cx.md"
+printf '# 002: cl\nBuilder: claude\n' > "$CR/docs/tickets/002-cl.md"
+git -C "$CR" add -A; git -C "$CR" commit -qm t
+git -C "$CR" worktree add -q "$CW1" -b ticket/001; git -C "$CR" worktree add -q "$CR/.worktrees/ticket-002" -b ticket/002
+CXH="$T/cxhome"; CXC="$CXH/.claude/plugins/cache/openai-codex/codex/1.0.0/scripts/codex-companion.mjs"; mkdir -p "$(dirname "$CXC")" "$T/cxbin"; : > "$CXC"
+cat > "$T/cxbin/node" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+cmd, a = sys.argv[2], sys.argv[3:]
+open(os.environ["CXLOG"], "a").write(json.dumps({"cwd": os.getcwd(), "cmd": cmd, "args": a}) + "\n")
+st = os.environ.get("CX", "completed")
+if cmd == "task":
+    if os.environ.get("CX_FAIL"): sys.exit("stub: codex is not signed in")
+    print(json.dumps({"jobId": "task-abc", "status": "queued"}))
+elif cmd == "status": print(json.dumps({"job": {"id": a[0], "status": st}, "waitTimedOut": st == "running"}))
+elif cmd == "result": print(json.dumps({"job": {"id": a[0], "status": st}, "storedJob": {"result": {"rawOutput": "REPORT line 1\n  REPORT line 2\n"} if st == "completed" else None,
+                                        "errorMessage": "stub: boom" if st == "failed" else None}}))
+elif cmd == "cancel": print("{}")
+PY
+chmod +x "$T/cxbin/node"
+cxs() { (cd "$CR" && python3 "$P/scripts/cw" status set "$@" >/dev/null); }
+cxv() { python3 -c "import json;print(json.load(open('$CXS/$1.json')).get('$2',''))"; }
+cx()  { (cd "$CR" && CXLOG="$T/cx.log" PATH="$T/cxbin:$PATH" HOME="$CXH" python3 "$P/scripts/cw" codex "$@" 2>"$T/cx.err"); }
+cxn() { grep -c "\"cmd\": \"$1\"" "$T/cx.log"; true; }
+cxr() { rm -f "$CXS"/00[12].json; : > "$T/cx.log"; cxs 001 builder=codex phase=shape; }
+cxr; o=$(cx 001); rc=$?
+[ $rc = 0 ] && [ "$o" = "$(printf 'REPORT line 1\n  REPORT line 2')" ] && ok "cw codex prints Codex's final report verbatim" || bad "cw codex: rc=$rc $o $(cat "$T/cx.err")"
+python3 - "$T/cx.log" "$CW1" "$P" <<'PY' && ok "cw codex runs the companion task with --write in the worktree; the brief is the ticket plus the ponytail skill" || bad "codex task call: $(cat "$T/cx.log")"
+import json, sys
+c = json.loads(open(sys.argv[1]).readline())
+assert c["cmd"] == "task" and c["cwd"] == sys.argv[2], c
+assert c["args"][:3] == ["--background", "--write", "--json"] and len(c["args"]) == 4, c["args"]
+assert "CX-TICKET-BODY" in c["args"][3] and f"read {sys.argv[3]}/skills/ponytail/SKILL.md first" in c["args"][3], c["args"][3]
+PY
+[ "$(cxv 001 codex_job)" = task-abc ] && [ "$(cxv 001 phase)" = shape ] && ok "cw codex records codex_job and leaves the phase" || bad "codex state: $(cat "$CXS/001.json")"
+cxr; o=$(CX=failed cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && [ "$(cxv 001 builder)" = codex ] && grep -q 'stub: boom' "$T/cx.err" && ok "a failed Codex job: exit non-zero, blocked-build, the error is printed, the builder stays codex" || bad "codex failed job: rc=$rc $(cat "$T/cx.err")"
+o=$(cd "$CR" && python3 "$P/scripts/cw" status show)
+echo "$o" | grep -q 'BLOCKED-BUILD.*NEEDS YOU' && ok "cw watch shows blocked-build as NEEDS YOU" || bad "watch blocked-build: $o"
+: > "$T/cx.log"; cx 001 >/dev/null; [ $? = 0 ] && [ "$(cxv 001 phase)" = shape ] && [ "$(cxn task)" = 1 ] && ok "a rerun after blocked-build starts a new job and clears the blocked phase" || bad "codex rerun: $(cat "$CXS/001.json")"
+cxr; o=$(CX_FAIL=1 cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'not signed in' "$T/cx.err" && ok "a non-zero companion sets blocked-build and prints its error tail" || bad "codex launch fail: rc=$rc $(cat "$T/cx.err")"
+cxr; o=$(CX=running cx 001); rc=$?
+[ $rc = 0 ] && [ "$o" = pending ] && [ "$(cxv 001 phase)" = shape ] && [ "$(cxn cancel)" = 0 ] && ok "a job still running at the call limit prints pending" || bad "codex pending: rc=$rc $o $(cat "$T/cx.err")"
+o=$(cx 001); [ "$(cxn task)" = 1 ] && echo "$o" | grep -q 'REPORT line 1' && ok "the rerun waits on the same job and starts no second one" || bad "codex resume: $o $(cat "$T/cx.log")"
+cxr; o=$(CX=running CW_CODEX_TOTAL=0 cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && [ "$(cxn cancel)" = 1 ] && ok "a job past the total limit is cancelled: blocked-build" || bad "codex timeout: rc=$rc $o $(cat "$T/cx.err")"
+cxr; python3 -c "import json;f='$CXS/001.json';d=json.load(open(f));d.update(spec_verdict='fail',spec_reasons='no CX-REASON test',spec_findings='CX-FINDING');json.dump(d,open(f,'w'))" 2>/dev/null; cx 001 >/dev/null
+grep -q 'CX-REASON' "$T/cx.log" && grep -q 'CX-FINDING' "$T/cx.log" && ok "after a review, the brief carries its verdict and findings to Codex" || bad "codex fix round: $(cat "$T/cx.log")"
+cxr; cxs 002 builder=claude phase=shape; before=$(cat "$CXS/002.json"); o=$(cx 002); rc=$?
+[ $rc != 0 ] && [ "$(cat "$CXS/002.json")" = "$before" ] && [ ! -s "$T/cx.log" ] && grep -q 'codex' "$T/cx.err" && ok "cw codex refuses a claude ticket and changes nothing" || bad "codex claude ticket: rc=$rc $(cat "$T/cx.err")"
+cxr; o=$(cx 003); rc=$?
+[ $rc != 0 ] && [ ! -e "$CXS/003.json" ] && grep -q 'cw start 003' "$T/cx.err" && ok "cw codex refuses a ticket with no worktree" || bad "codex no worktree: rc=$rc $(cat "$T/cx.err")"
+mv "$CXC" "$CXC.off"; cxr; before=$(cat "$CXS/001.json"); o=$(cx 001); rc=$?; mv "$CXC.off" "$CXC"
+[ $rc != 0 ] && [ "$(cat "$CXS/001.json")" = "$before" ] && grep -q '/codex:setup' "$T/cx.err" && ok "cw codex with no companion names /codex:setup and changes nothing" || bad "codex no companion: rc=$rc $(cat "$T/cx.err")"
+expect "hook blocks a bare cw codex" 2 pm 'cw codex 001'
+expect "hook blocks a wrapped cw codex" 2 pm 'cd /x && python3 "/x/scripts/cw" codex 001'
+expect "hook passes the canonical cw codex" 0 pm 'python3 "/x/scripts/cw" codex 001'
+expect "hook passes the rtk canonical cw codex" 0 pm 'rtk python3 "/x/scripts/cw" codex 001'
+python3 - "$P/templates/settings.json" <<'PY' && ok "settings exclude cw codex in the plain, quoted and rtk forms" || bad "settings lack a cw codex exclusion"
+import json, sys
+ex = json.load(open(sys.argv[1]))["sandbox"]["excludedCommands"]
+for r in ('python3 */scripts/cw codex *', 'python3 "*/scripts/cw" codex *', 'rtk python3 */scripts/cw codex *', 'rtk python3 "*/scripts/cw" codex *'):
+    assert r in ex, r
+PY
 exit $fails

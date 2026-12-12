@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|hold|doctor|run|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|issues|pr|pr --docs|restack|sync|next|codex|review|ci|hold|doctor|run|status|watch. Standard library only; safe to rerun."""
 import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -1015,6 +1015,68 @@ def claude_review(wt, n, base, focus, tip, prev=None):
             return 1, ""
 
 
+def codex(n):
+    """Build ticket NNN with Codex: the companion's background task in the ticket's worktree, then wait. Runs outside the sandbox.
+    Prints Codex's final report verbatim, or `pending` when the job outlives this call: run it again, it waits on the same job.
+    Limits in seconds, CW_CODEX_CALL and CW_CODEX_TOTAL override them (tests): per call 540 (under Bash's 600), per job 3600."""
+    root = repo()
+    wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    if not wt.is_dir():
+        sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
+    s = L.load(root, n)
+    if s.get("builder") != "codex":
+        sys.exit(f"cw: ticket {n}'s builder is {s.get('builder') or 'claude'}, not codex; nothing changed")
+    tf = L.ticket_file(wt, n)
+    if not tf:
+        sys.exit(f"cw: no ticket file docs/tickets/{n}-*.md in {wt}; nothing changed")
+    comp = L.codex_companion()
+    if not comp:
+        sys.exit("cw: codex-companion.mjs not found under ~/.claude/plugins/cache/openai-codex/codex; install the Codex plugin (/codex:setup)")
+    per_call, total = (float(os.environ.get(k, d)) for k, d in (("CW_CODEX_CALL", 540), ("CW_CODEX_TOTAL", 3600)))
+
+    def fail(why, detail=""):
+        L.update(root, n, phase="blocked-build", codex_pending=False, last_activity=L.now())
+        sys.exit(f"cw: {why}\n{detail.strip()[-2000:]}\ncw: ticket {n} is blocked-build. Stop and tell the user.")
+
+    def node(*args):  # the companion's JSON answer
+        r = subprocess.run(["node", str(comp), *args], cwd=wt, capture_output=True, text=True)
+        try:
+            if r.returncode == 0:
+                return json.loads(r.stdout)
+        except ValueError:
+            pass
+        fail(f"the Codex companion's {args[0]} failed (exit {r.returncode}):", r.stderr.strip() or r.stdout)
+
+    if not s.get("codex_pending"):
+        brief = f"{tf.read_text()}\nread {Path(__file__).resolve().parent.parent / 'skills' / 'ponytail' / 'SKILL.md'} first"
+        if s.get("spec_verdict"):  # a fix round: Codex has not seen the review
+            brief += (f"\n\nThe last review of this branch: spec {s['spec_verdict']} {s.get('spec_reasons') or ''}\n"
+                      f"Fix its correctness, naming and spec compliance findings:\n{s.get('spec_findings') or '(none)'}")
+        job = node("task", "--background", "--write", "--json", brief).get("jobId")
+        if not job:
+            fail("the Codex companion returned no job id")
+        phase = {"phase": "shape"} if s.get("phase") == "blocked-build" else {}
+        s = {"codex_job": job, "codex_started": L.now()}
+        L.update(root, n, **s, **phase, codex_pending=True, last_activity=L.now())
+    job, started = s["codex_job"], s["codex_started"]
+    wait_ms = max(1, int(min(per_call, total - (L.now() - started)) * 1000))  # 0 would mean the companion's default wait
+    status = node("status", job, "--wait", "--timeout-ms", str(wait_ms), "--json")["job"]["status"]
+    if status in ("queued", "running"):
+        if L.now() - started >= total:
+            subprocess.run(["node", str(comp), "cancel", job, "--json"], cwd=wt, capture_output=True)
+            fail(f"Codex job {job} timed out after {total / 60:g} minutes and was cancelled")
+        L.update(root, n, last_activity=L.now())
+        print("pending")
+        print(f"cw: Codex job {job} is still running; run cw codex {n} again", file=sys.stderr)
+        return
+    res = node("result", job, "--json").get("storedJob") or {}
+    report = (res.get("result") or {}).get("rawOutput") or res.get("rendered") or ""
+    if status != "completed":
+        fail(f"Codex job {job} {status}:", res.get("errorMessage") or report)
+    L.update(root, n, codex_pending=False, last_activity=L.now())
+    sys.stdout.write(report)
+
+
 def settings_missing(root):
     """Count template entries the repo's .claude/settings.json lacks (lists: items; scalars: absent keys)."""
     try:
@@ -1343,11 +1405,12 @@ def main():
     elif c == "doctor" and a[1:] in ([], ["--fix"]): doctor(fix=len(a) == 2)
     elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
         review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
+    elif c == "codex" and len(a) == 2: codex(pad(a[1]))
     elif c == "run": run(a[1:])
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":

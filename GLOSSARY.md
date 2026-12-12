@@ -98,14 +98,14 @@ The repo's primary working copy; no build edits it, and it holds the state dir.
 _Avoid_: root repo, main worktree
 
 **Phase**:
-The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `merged`.
+The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-build`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `merged`.
 _Avoid_: status, stage
 
 **Stalled**:
 How `cw status` shows a ticket whose session is gone and whose state has not changed for ten minutes before reaching `pr`; not a stored phase.
 
 **Blocked phase**:
-A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`).
+A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-build`, `blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`).
 _Avoid_: failed, error state
 
 **Hold**:
