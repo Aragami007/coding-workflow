@@ -1,4 +1,7 @@
 name: ci
+# Each gate job checks out the PR for its files and the base branch into trusted/, and runs the gate script from trusted/:
+# a PR cannot loosen the gate scripts. (GitHub runs a pull_request workflow file from the PR itself, so a PR that edits
+# a workflow file is for a person to read.)
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled]
@@ -9,7 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
-      - run: bash scripts/check-version.sh origin/${{ github.base_ref }}
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.base_ref }}", path: trusted}
+      - run: bash trusted/scripts/check-version.sh "origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
   spec-compliance:
     if: startsWith(github.head_ref, 'ticket/')
     runs-on: ubuntu-latest
@@ -18,7 +25,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - run: printf '%s\n' "$PR_BODY" | bash scripts/check-spec-compliance.sh "$HEAD_REF" "origin/$BASE_REF" -
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.base_ref }}", path: trusted}
+      - run: printf '%s\n' "$PR_BODY" | bash trusted/scripts/check-spec-compliance.sh "$HEAD_REF" "origin/$BASE_REF" -
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           HEAD_REF: ${{ github.head_ref }}
@@ -32,7 +41,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - run: bash scripts/check-blockers.sh "$HEAD_REF"
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.base_ref }}", path: trusted}
+      - run: bash trusted/scripts/check-blockers.sh "$HEAD_REF"
         env:
           HEAD_REF: ${{ github.head_ref }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

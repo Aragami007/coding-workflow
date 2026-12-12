@@ -45,7 +45,11 @@ put(T / "CLAUDE.md", "CLAUDE.md")
 put(T / "CODING_STANDARDS.md", "CODING_STANDARDS.md")
 put(T / ".worktreeinclude", ".worktreeinclude")
 put(T / "ci" / "check.yml", ".github/workflows/check.yml")
-put(Path(__file__).resolve().parent / "lint-tickets.py", ".code/lint-tickets.py", owned=True)
+put(T / "ci" / "automerge.yml", ".github/workflows/automerge.yml")
+put(T / "ci" / "gates.yml", ".github/workflows/gates.yml")
+here = Path(__file__).resolve().parent
+for f in ("lint-tickets.py", "check-version.sh", "check-spec-compliance.sh", "check-blockers.sh", "cwlib.py"):  # cwlib.py: the gates and cw share one fingerprint
+    put(here / f, f".code/{f}", owned=True)
 for d in ("docs/adr", "docs/specs", "docs/tickets"):
     (root / d).mkdir(parents=True, exist_ok=True)
     keep = root / d / ".gitkeep"

@@ -2,14 +2,14 @@
 
 ## Final workflow
 
-Claude drives every phase, Codex builds or reviews per ticket, and you always merge.
+Claude drives every phase, Codex builds or reviews per ticket, and the merge queue merges every ticket PR that passes its gates. You merge the docs PRs and `fix/*` PRs.
 
 | Role | Who | Rule |
 | --- | --- | --- |
 | Driver | Claude | Runs every phase, owns files, hooks and the final call |
 | Builder | Claude or Codex | Set per ticket. Codex takes tickets whose acceptance check fits in one line. Claude takes anything that shapes an interface or leaves a spec question open. |
 | Reviewer | The vendor that didn't build | Code is never reviewed by the vendor that wrote it |
-| Merger | You | Always |
+| Merger | The queue (GitHub auto-merge) for `ticket/NNN` PRs; you for docs PRs and `fix/*` PRs | The queue merges a ticket PR whose spec compliance passes, whose CI is green and which is up to date with `main`. `cw hold NNN` stops one PR. A session never merges |
 
 | # | Step | Who | Output |
 | --- | --- | --- | --- |
@@ -19,7 +19,7 @@ Claude drives every phase, Codex builds or reviews per ticket, and you always me
 | 4 | `/tickets` (fresh context) | Claude | `docs/tickets/NNN-*.md` |
 | 5 | `/build NNN` (in its own worktree) | Builder, then the other vendor reviews | Commits with check evidence |
 | 6 | `pr` (end of `/build`) | Claude | PR: Summary, Evidence, Merge Danger |
-| 7 | Merge (one-way doors get an adversarial review first) | You |  |
+| 7 | Merge (one-way doors get an adversarial review first: `cw hold NNN` the PR) | The queue for ticket PRs, you for the rest |  |
 | 8 | `/retro` (weekly or after a bad session) | Claude | Lint rules, hooks, `CODING_STANDARDS.md` lines |
 | Optional | `/ponytail-audit` (occasionally) | Claude | Ranked list of what to delete or simplify in the whole repo |
 
@@ -105,7 +105,7 @@ Enforced every time:
 
 Set outside the plugin, once:
 
-- **GitHub branch protection on `main`:** PR required, force-pushes blocked. No required approval, because GitHub doesn't let you approve your own PR; the `gh pr merge` deny rule is what keeps merging yours.
+- **GitHub branch protection on `main`:** branches must be up to date; the `spec-compliance`, `version` and `blockers` checks and the repo's other CI jobs are required; admins included; force-pushes and deletion blocked; the repo allows auto-merge. No required approval, because GitHub doesn't let you approve your own PR. `cw doctor` checks it and `cw doctor --fix`, run by you outside the sandbox, sets it. The `gh pr merge` deny rule stays: a session never merges or arms auto-merge. The `automerge` workflow arms auto-merge on `ticket/*` PRs into `main` with `GITHUB_TOKEN` (the `hold` label keeps it off), and GitHub does the merge. The three gate jobs run the check scripts from `main`, not from the PR, so a PR cannot loosen the scripts. GitHub still runs a `pull_request` workflow file from the PR itself, so a PR that edits `.github/workflows/` needs a person's eyes: `cw hold NNN` it.
 - **A stop for runaway runs:** interactive sessions can't use `--max-turns` or `--max-budget-usd`, so set a spend limit if usage credits are on; otherwise your plan's limit is the ceiling. Stall detection and notifications cover the rest.
 - **Auto mode tuning,** if any, in `~/.claude/settings.json` (project settings are ignored for `autoMode`), keeping `"$defaults"` in every list.
 

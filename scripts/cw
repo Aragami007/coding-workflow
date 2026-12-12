@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|doctor|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|hold|doctor|status|watch. Standard library only; safe to rerun."""
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -167,7 +167,8 @@ def watch(n=None, once=False, auto_sync=True):
                 pr = pr_of(root, s["ticket"])
                 if pr:
                     L.update(root, s["ticket"], pr=pr["number"], review=pr.get("reviewDecision") or "",
-                             merged=pr["state"] == "MERGED", phase="merged" if pr["state"] == "MERGED" else s.get("phase"))
+                             merged=pr["state"] == "MERGED", phase="merged" if pr["state"] == "MERGED" else s.get("phase"),
+                             held=pr["state"] == "OPEN" and any(x.get("name") == L.HOLD for x in pr.get("labels") or []))
             ss = states(root)
         for s in ss:  # count from the transcript each refresh; cheap, and keeps the state file honest
             c = L.advisor_total(s)
@@ -187,7 +188,7 @@ def watch(n=None, once=False, auto_sync=True):
             out.append(f"{merged}/{len(ss)} tickets merged\n")
             out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'adv':4} {'tok':6} {'PR':5} active")
             for s in ss:
-                ph = "stalled" if stalled(s) else s.get("phase", "-").upper() if s.get("phase", "").startswith("blocked-") else s.get("phase", "-")
+                ph = "stalled" if stalled(s) else s.get("phase", "-").upper() if s.get("phase", "").startswith("blocked-") else "HOLD" if s.get("held") else s.get("phase", "-")
                 out.append(f" {s['ticket']:4} {title_of(root, s['ticket'])[:26]:26} {s.get('builder', '-'):8} {ph:10} "
                            f"{s.get('check', '-'):6} {adv_cell(s):4} {usage_cell(s):6} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
                            + ("  NO ADVISOR CALLS" if no_advisor(s) else "")
@@ -760,6 +761,28 @@ def ci(n, log=False):
     print(verdict)
 
 
+def hold(n, off=False):
+    """Add the hold label to ticket NNN's open PR, or remove it (--off). Changes only the label: the automerge workflow arms
+    and disarms auto-merge. Runs outside the sandbox (gh)."""
+    root = repo()
+    L.need_gh(root)
+    prs = L.gh_json(["pr", "list", "--head", f"ticket/{n}", "--state", "open", "--json", "number,labels", "--limit", "1"], root, None)
+    if prs is None:
+        sys.exit(f"cw: could not look up the PR of ticket {n}; nothing changed")
+    if not prs:
+        sys.exit(f"cw: ticket {n} has no open PR; nothing changed")
+    num = prs[0]["number"]
+    if any(x.get("name") == L.HOLD for x in prs[0].get("labels") or []) == (not off):
+        print(f"ticket {n}: PR #{num} is {'already held' if not off else 'not held'}; nothing changed")
+        return
+    if not off and L.HOLD not in {x["name"] for x in L.gh_json(["label", "list", "--json", "name", "--limit", "200"], root, [])}:
+        L.sh(["gh", "label", "create", L.HOLD, "--color", "D93F0B", "--description", "Stops the merge queue from merging this PR"], root)
+    r = subprocess.run(["gh", "pr", "edit", str(num), "--remove-label" if off else "--add-label", L.HOLD], cwd=root, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
+    print(f"ticket {n}: PR #{num} {'released from hold; the queue arms it again' if off else 'held; the queue skips it until cw hold ' + n + ' --off'}")
+
+
 VERDICT_LINE = re.compile(r"spec:[ \t]*(?:(pass)|fail(?:[ \t]*:[ \t]*(\S.*?))?)[ \t]*", re.I)
 REVIEW_FIXES = 1  # fix attempts after a failed spec compliance verdict; a second failing diff is blocked-review
 CAP_ARG = 100_000  # bytes of previous findings and diff in one Codex argument: Linux caps a single argument at 128 KiB
@@ -1015,8 +1038,65 @@ def settings_missing(root):
     return count(cur, tpl)
 
 
-def doctor():
-    """One line per check; exit 1 if any fails. Run it yourself, outside the sandbox (gh needs the network)."""
+def gh_api(root, path, method=None, body=None, field=None):
+    """(returncode, parsed JSON or None, error text) of one gh api call; `body` is sent as JSON on stdin."""
+    args = ["gh", "api"] + (["-X", method] if method else []) + [path] + (["--input", "-"] if body is not None else []) + (["-F", field] if field else [])
+    try:
+        r = subprocess.run(args, cwd=root, input=json.dumps(body) if body is not None else None, capture_output=True, text=True)
+    except OSError as e:
+        return 1, None, str(e)
+    try:
+        data = json.loads(r.stdout) if r.stdout.strip() else None
+    except ValueError:
+        data = None
+    return r.returncode, data, (r.stderr + r.stdout).strip()
+
+
+REPO_API, PROT_API = "repos/{owner}/{repo}", "repos/{owner}/{repo}/branches/main/protection"
+
+
+def protection_checks(prot):
+    """(strict, set of required check names) of a branch protection reply."""
+    rsc = (prot or {}).get("required_status_checks") or {}
+    return rsc.get("strict") is True, set(rsc.get("contexts") or []) | {c.get("context") for c in rsc.get("checks") or []}
+
+
+def doctor_fix(root):
+    """Make the repo match the auto-merge and branch-protection checks of cw doctor, and print one `fixed:` line per change.
+    Adds checks, never removes one; keeps the reviews and push restrictions main already has. Needs admin rights."""
+    rc, repo_info, err = gh_api(root, REPO_API)
+    if rc or not isinstance(repo_info, dict):
+        return print(f"cw doctor --fix: cannot read the repo ({err}); nothing changed")
+    if not (repo_info.get("permissions") or {}).get("admin"):
+        return print("cw doctor --fix: you have no admin rights on this repo, so nothing was changed; ask an admin to run it")
+    if repo_info.get("allow_auto_merge") is not True:
+        rc, _, err = gh_api(root, REPO_API, "PATCH", field="allow_auto_merge=true")
+        print("fixed: turned on Allow auto-merge" if rc == 0 else f"cw doctor --fix: could not turn on auto-merge: {err}")
+    rc, prot, err = gh_api(root, PROT_API)
+    if rc and not re.search(r"not protected|not found|404", err, re.I):  # a PUT would replace whatever protection exists
+        return print(f"cw doctor --fix: cannot read the protection of main ({err}); nothing changed there")
+    prot = prot if rc == 0 and isinstance(prot, dict) else {}
+    strict, have = protection_checks(prot)
+    want = sorted(have | set(L.required_checks(root)))
+    on = lambda k: bool((prot.get(k) or {}).get("enabled"))
+    if prot and strict and set(want) == have and on("enforce_admins") and not on("allow_force_pushes") and not on("allow_deletions"):
+        return
+    who = lambda x: {"users": [u["login"] for u in x.get("users") or []], "teams": [t["slug"] for t in x.get("teams") or []], "apps": [a["slug"] for a in x.get("apps") or []]}
+    rev = prot.get("required_pull_request_reviews")
+    apps = {c.get("context"): c.get("app_id", -1) for c in (prot.get("required_status_checks") or {}).get("checks") or []}  # a check pinned to an app stays pinned
+    body = {"required_status_checks": {"strict": True, "checks": [{"context": c, "app_id": apps.get(c, -1)} for c in want]}, "enforce_admins": True, "allow_force_pushes": False, "allow_deletions": False,
+            "restrictions": who(prot["restrictions"]) if prot.get("restrictions") else None,
+            "required_pull_request_reviews": {**{k: rev[k] for k in ("dismiss_stale_reviews", "require_code_owner_reviews", "required_approving_review_count", "require_last_push_approval") if k in rev},
+                                              **{k: who(rev[k]) for k in ("dismissal_restrictions", "bypass_pull_request_allowances") if rev.get(k) is not None}} if rev else None,
+            **{k: on(k) for k in ("required_linear_history", "block_creations", "required_conversation_resolution", "lock_branch", "allow_fork_syncing") if k in prot}}
+    rc, _, err = gh_api(root, PROT_API, "PUT", body)
+    print(f"fixed: branch protection on main: up to date required, checks {', '.join(want)}, admins included, no force-push, no deletion" if rc == 0
+          else f"cw doctor --fix: could not update the protection of main: {err}")
+
+
+def doctor(fix=False):
+    """One line per check; exit 1 if any fails. Run it yourself, outside the sandbox (gh needs the network).
+    --fix first makes the repo match the auto-merge and branch-protection checks."""
     run, new = L.running_version(), L.newest_installed()
     shim = Path.home() / ".local/bin/cw"
     try:
@@ -1024,14 +1104,16 @@ def doctor():
     except (OSError, UnicodeDecodeError):
         is_shim = False
     root = repo()
-    def gh(*a):
-        try:
-            return L.sh(["gh", *a], root)
-        except OSError:
-            return 1, ""
     auth_ok, auth_out = L.gh_auth(root)
     keyring = "keyring" in auth_out.lower()
-    checks = gh("api", "repos/{owner}/{repo}/branches/main/protection/required_status_checks", "--jq", ".contexts | join(\", \")")
+    if fix:
+        doctor_fix(root)
+    _, repo_info, _ = gh_api(root, REPO_API)
+    prot_rc, prot, _ = gh_api(root, PROT_API)
+    strict, have = protection_checks(prot)
+    lacking = [c for c in L.required_checks(root) if c not in have]
+    problems = ["it does not require branches to be up to date"] * (not strict) + [f"it lacks required checks: {', '.join(lacking)}"] * bool(lacking)
+    auto = (repo_info or {}).get("allow_auto_merge")
     rows = [
         (bool(new) and L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none; install the code plugin (/plugin install code@coding-workflow)'}"),
         (is_shim, f"~/.local/bin/cw is {'the shim' if is_shim else 'not the shim: install -m755 <plugin dir>/scripts/cw-shim ~/.local/bin/cw'}"),
@@ -1039,7 +1121,11 @@ def doctor():
         (auth_ok and not keyring, "gh auth: " + ("logged in, token in a file the sandbox can read" if auth_ok and not keyring
                                                  else "token in the system keyring, which the sandbox cannot read; run gh auth login --insecure-storage" if auth_ok
                                                  else "not logged in; run gh auth login --insecure-storage")),
-        (checks[0] == 0 and bool(checks[1]), f"branch protection (main) required checks: {checks[1] or 'none or unreadable'}"),
+        (auto is True, "auto-merge: the repo allows it" if auto is True
+         else "auto-merge: the repo does not allow it; run cw doctor --fix (or turn on Settings > General > Pull Requests > Allow auto-merge)" if auto is False
+         else "auto-merge: cannot read the repo setting (it needs admin rights); run cw doctor --fix as an admin"),
+        (prot_rc == 0 and not problems, f"branch protection (main): up to date required; checks {', '.join(sorted(have))}" if prot_rc == 0 and not problems
+         else f"branch protection (main): {'; '.join(problems) if prot_rc == 0 else 'none or unreadable'}; run cw doctor --fix"),
     ]
     local_email = L.sh(["git", "config", "--local", "--get", "user.email"], root)[1]
     global_email = L.sh(["git", "config", "--global", "--get", "user.email"], root)[1]
@@ -1115,13 +1201,14 @@ def main():
     elif c == "issues": L.need_gh(repo()); print("\n".join(L.sync_issues(repo())))
     elif c == "next": print(L.next_step(repo()))
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
-    elif c == "doctor": doctor()
+    elif c == "hold" and len(a) in (2, 3) and a[2:] in ([], ["--off"]): hold(pad(a[1]), len(a) == 3)
+    elif c == "doctor" and a[1:] in ([], ["--fix"]): doctor(fix=len(a) == 2)
     elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
         review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":

@@ -19,30 +19,79 @@ eq()  { [ "$2" = "$3" ] && ok "$1" || bad "$1 (got: $2 / want: $3)"; }   # name 
 export GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.com GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.com
 export GHSTUB=$T/gh CALLS=$T/calls.log CW_PLUGIN_CACHE=$T/nocache
 mkdir -p "$T/bin" "$GHSTUB"; : > "$CALLS"
-REAL_GIT=$(command -v git); REAL_CLAUDE=$(command -v claude || true)
+REAL_GIT=$(command -v git); REAL_CLAUDE=$(command -v claude || true); export REAL_GIT
 
-# stub gh: auth ok; pr list/create keep their state in $GHSTUB/prs; pr checks pops a scripted queue ($GHSTUB/checks.q)
+# stub gh: auth ok; pr list/create/edit/view keep their state in $GHSTUB/prs (labels, auto-merge, mergeStateStatus included);
+# pr checks pops a scripted queue ($GHSTUB/checks.q); `gh __queue` is the merge queue: the automerge workflow, the three gates
+# (main's .code scripts against the PR's files) and GitHub's auto-merge, which merges an armed, green, up-to-date PR into the bare remote's main
 cat > "$T/bin/gh" <<'PY'
 #!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, shutil, subprocess, sys
 D, a = os.environ["GHSTUB"], sys.argv[1:]
 open(os.environ["CALLS"], "a").write("gh " + " ".join(a) + "\n")
 try: prs = json.load(open(D + "/prs"))
 except OSError: prs = []
+def save(): json.dump(prs, open(D + "/prs", "w"))
 def opt(k): return a[a.index(k) + 1] if k in a else None
+def git(*x, cwd=None): return subprocess.run([os.environ["REAL_GIT"], *x], capture_output=True, text=True, cwd=cwd)
+def pr_no(n): return next((p for p in prs if str(p["number"]) == str(n)), None)
+def merge_state(p):  # GitHub's mergeStateStatus: BEHIND when main has commits the head lacks
+    r = git("--git-dir", os.environ["REMOTE"], "merge-base", "--is-ancestor", "refs/heads/main", "refs/heads/" + p["headRefName"])
+    return "CLEAN" if r.returncode == 0 else "BEHIND"
+def labels(p): return [x["name"] for x in p["labels"]]
 if a[:2] == ["auth", "status"]: print("Logged in to github.com account t (/h/.config/gh/hosts.yml)")
+elif a[:2] == ["label", "list"]:
+    try: print(json.dumps([{"name": n} for n in json.load(open(D + "/labels"))]))
+    except OSError: print("[]")
+elif a[:2] == ["label", "create"]:
+    try: have = json.load(open(D + "/labels"))
+    except OSError: have = []
+    json.dump(have + [a[2]], open(D + "/labels", "w"))
 elif a[:2] == ["pr", "list"]:
     st = opt("--state") or "open"
     tip = subprocess.run(["git", "rev-parse", "refs/heads/" + str(opt("--head"))], capture_output=True, text=True).stdout.strip()
-    print(json.dumps([dict(p, headRefOid=tip) for p in prs if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper())]))
+    print(json.dumps([dict(p, headRefOid=tip, mergeStateStatus=merge_state(p) if p["state"] == "OPEN" else "UNKNOWN") for p in prs
+                      if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper()) and (not opt("--base") or p["baseRefName"] == opt("--base"))]))
 elif a[:2] == ["pr", "create"]:
     n = len(prs) + 1
     prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "baseRefName": opt("--base"), "reviewDecision": "",
-                "url": f"https://github.com/o/r/pull/{n}"})
-    json.dump(prs, open(D + "/prs", "w")); open(D + f"/body{n}", "w").write(open(opt("--body-file")).read()); print(prs[-1]["url"])
+                "labels": [], "autoMerge": False, "url": f"https://github.com/o/r/pull/{n}"})
+    save(); open(D + f"/body{n}", "w").write(open(opt("--body-file")).read()); print(prs[-1]["url"])
 elif a[:2] == ["pr", "edit"]:
+    p = pr_no(a[2]) or {}
     if "--body-file" in a: open(D + f"/body{a[2]}", "w").write(open(opt("--body-file")).read())
+    if opt("--base"): p["baseRefName"] = opt("--base")
+    if opt("--add-label"): p["labels"] = [x for x in p["labels"] if x["name"] != opt("--add-label")] + [{"name": opt("--add-label")}]
+    if opt("--remove-label"): p["labels"] = [x for x in p["labels"] if x["name"] != opt("--remove-label")]
+    save()
+elif a[:2] == ["pr", "view"] and opt("--json") not in (None, "body"):
+    p = pr_no(a[2]); extra = {"mergeStateStatus": merge_state(p), "mergeable": "MERGEABLE", "autoMergeRequest": {"mergeMethod": "MERGE"} if p["autoMerge"] else None}
+    print(json.dumps({k: extra[k] if k in extra else p.get(k) for k in opt("--json").split(",")}))
 elif a[:2] == ["pr", "view"]: sys.stdout.write(open(D + f"/body{a[2]}").read() if os.path.exists(D + f"/body{a[2]}") else "")
+elif a[:2] == ["pr", "merge"]:  # the arm and disarm calls of the automerge workflow
+    pr_no(a[2])["autoMerge"] = "--disable-auto" not in a; save()
+elif a == ["__queue"]:
+    R = os.environ["REMOTE"]
+    def gates(p):
+        work = D + "/ci"; shutil.rmtree(work, ignore_errors=True); body = D + f"/body{p['number']}"
+        git("clone", "-q", R, work); git("checkout", "-q", "--detach", "origin/" + p["headRefName"], cwd=work); git("worktree", "add", "-q", "--detach", "trusted", "origin/main", cwd=work)
+        for cmd, text in ((["check-version.sh", "origin/main"], ""), (["check-spec-compliance.sh", p["headRefName"], "origin/main", "-"], open(body).read() if os.path.exists(body) else ""),
+                          (["check-blockers.sh", p["headRefName"]], "")):
+            r = subprocess.run(["bash", "trusted/.code/" + cmd[0], *cmd[1:]], cwd=work, capture_output=True, text=True, input=text)
+            if r.returncode:
+                open(D + "/gates.log", "a").write(f"{p['headRefName']}: {cmd[0]} failed: {r.stderr.strip() or r.stdout.strip()}\n"); return False
+        return True
+    for p in prs:  # automerge.yml: ticket PRs into main are armed unless held; a stacked PR never is
+        if p["state"] == "OPEN" and p["headRefName"].startswith("ticket/"): p["autoMerge"] = p["baseRefName"] == "main" and "hold" not in labels(p)
+    for p in prs:
+        if p["state"] == "OPEN" and p["autoMerge"] and merge_state(p) == "CLEAN" and gates(p):
+            work = D + "/merge"; shutil.rmtree(work, ignore_errors=True); git("clone", "-q", R, work)
+            m = git("merge", "-q", "--no-ff", "-m", f"Merge pull request #{p['number']} from {p['headRefName']}", "origin/" + p["headRefName"], cwd=work)
+            if m.returncode or git("push", "-q", "origin", "HEAD:main", cwd=work).returncode: sys.exit("stub gh: the merge failed: " + m.stderr + m.stdout)
+            p["state"] = "MERGED"
+            v = json.loads(git("--git-dir", R, "show", "main:.claude-plugin/plugin.json").stdout)["version"]
+            open(D + "/merged.log", "a").write(f"{p['headRefName']} {v}\n")
+    save()
 elif a[:2] == ["pr", "checks"]:
     q = open(D + "/checks.q").read().splitlines()
     if len(q) > 1: open(D + "/checks.q", "w").write("\n".join(q[1:]) + "\n")
@@ -88,7 +137,7 @@ if [ "$stage" = real ]; then
   chmod +x "$T/cbin/claude"
 fi
 
-R=$T/textstats; REMOTE=$T/remote.git
+R=$T/textstats; REMOTE=$T/remote.git; export REMOTE
 cw()   { (cd "$R" && python3 "$P/scripts/cw" "$@" 2>&1); }
 st()   { python3 -c "import json,sys;print(json.load(open(sys.argv[1] + '/.git/coding-workflow/state/' + sys.argv[2] + '.json')).get(sys.argv[3], ''))" "$R" "$1" "$2"; }
 E2E_TIMEOUT=${E2E_TIMEOUT:-1200}   # seconds for `cw start NNN`
@@ -281,6 +330,42 @@ eq "sync 005: one push, of the merge commit to ticket/005, no force" "$(grep '^g
 : > "$CALLS"; tip=$(git -C "$W5" rev-parse HEAD); out=$(cw sync)
 eq "sync: a second run changes no tip and pushes nothing" "$(git -C "$W5" rev-parse HEAD) $(grep -c '^git push' "$CALLS")" "$tip 0"
 echo "$out" | grep -q '004: skipped: phase is blocked-review' && echo "$out" | grep -q '005: up to date' && ok "sync: skips a blocked ticket with its reason, finds 005 up to date" || bad "sync all: $out"
+
+# 7e. the merge queue: two parallel tickets and one stacked ticket reach pr and merge by themselves (nothing here merges a PR by hand)
+qticket() { # NNN slug blocked-by: a ticket that writes its own file, so parallel tickets never conflict
+  printf '# %s: %s\nBlocked by: %s\nBuilder: claude\nSpec: docs/specs/textstats.md\n## Data shape\n`%s() -> int` in src/textstats/%s.py.\n## Delivers\n- `%s` returns 1.\n## May edit\n- src/textstats/%s.py\n## Must not touch\n- everything else\n## Check\n- `./check full` passes.\n' "$1" "$2" "$3" "$2" "$2" "$2" "$2" > "$R/docs/tickets/$1-$2.md"; }
+qticket 006 alpha none; qticket 007 beta none; qticket 008 gamma '#006'
+git -C "$R" add -A; git -C "$R" commit -qm "queue tickets"; git -C "$R" push -q origin main
+qbuild() { # NNN slug: start, one commit, review, pr, phase=pr
+  cw start "$1" >/dev/null; local w=$R/.worktrees/ticket-$1
+  mkdir -p "$w/src/textstats"; echo "def $2(): return 1" > "$w/src/textstats/$2.py"; git -C "$w" add -A; git -C "$w" commit -qm "$1: $2"
+  cw review "$1" >/dev/null; printf 'Summary\n' > "$R/.git/coding-workflow/state/$1.pr.md"; cw pr "$1" >/dev/null; cw status set "$1" phase=pr >/dev/null
+}
+qbuild 006 alpha; qbuild 007 beta; qbuild 008 gamma
+prst() { python3 -c "import json,sys;print(' '.join(p['state'] for p in json.load(open(sys.argv[1] + '/prs')) if p['headRefName'] == sys.argv[2]))" "$GHSTUB" "ticket/$1"; }
+pjv() { git --git-dir="$REMOTE" show main:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])'; }
+eq "queue: 006, 007 and 008 each have an open PR" "$(prst 006) $(prst 007) $(prst 008)" "OPEN OPEN OPEN"
+git -C "$W4" fetch -q origin; git -C "$W4" merge -q -X theirs -m "004: main in" origin/main >/dev/null; git -C "$W4" push -q origin HEAD:refs/heads/ticket/004   # 004 is up to date, so only its gate can stop it
+cw hold 005 >/dev/null
+eq "hold 005: the PR carries the hold label" "$(python3 -c "import json,sys;print([l['name'] for p in json.load(open(sys.argv[1] + '/prs')) if p['headRefName'] == 'ticket/005' for l in p['labels']])" "$GHSTUB")" "['hold']"
+cw status show | grep -qE '^ 005 .* HOLD ' && ok "hold 005: cw watch shows it as HOLD" || bad "hold 005: no HOLD row: $(cw status show)"
+queue() { for _ in 1 2 3 4 5 6 7 8; do gh __queue; cw sync >/dev/null; done; }   # the workflow and GitHub's auto-merge, then cw sync (cw watch runs it when main moves)
+rm -f "$GHSTUB/merged.log"; v0=$(pjv); queue
+eq "queue: the three tickets merged" "$(prst 006) $(prst 007) $(prst 008)" "MERGED MERGED MERGED"
+order=$(cut -d' ' -f1 "$GHSTUB/merged.log" | tr '\n' ' ')
+case $order in "ticket/006 ticket/007 ticket/008 " | "ticket/007 ticket/006 ticket/008 ") ok "queue: the stacked ticket merges last" ;; *) bad "queue: merge order: $order (gates: $(cat "$GHSTUB/gates.log" 2>/dev/null | tail -n 5))" ;; esac
+python3 - "$P/scripts" "$v0" "$GHSTUB/merged.log" <<'PY' && ok "queue: each merge raises the version on main" || bad "queue: versions: $v0 / $(cat "$GHSTUB/merged.log")"
+import sys
+sys.path.insert(0, sys.argv[1]); import cwlib as L
+seen = [sys.argv[2]] + [l.split()[1] for l in open(sys.argv[3])]
+assert all(L.ver_key(b) > L.ver_key(a) for a, b in zip(seen, seen[1:])), seen
+PY
+eq "queue: the merges are merge commits" "$(git --git-dir="$REMOTE" log --merges --format=%s main | grep -c '^Merge pull request #')" 3
+eq "queue: a held PR is still open, and so is the PR whose review said spec: fail" "$(prst 005) $(prst 004)" "OPEN OPEN"
+grep -q '^ticket/004: check-spec-compliance.sh failed: spec-compliance: the review failed' "$GHSTUB/gates.log" && ok "queue: the spec-compliance gate stopped the spec: fail PR" || bad "queue: 004 gates: $(cat "$GHSTUB/gates.log" 2>/dev/null)"
+cw hold 005 --off >/dev/null; queue
+eq "hold 005 --off: the PR rejoins the queue and merges" "$(prst 005) $(prst 004) $(prst 002)" "MERGED OPEN OPEN"
+git -C "$R" fetch -q origin; git -C "$R" merge -q --ff-only origin/main   # section 8 commits on main again
 
 # 8. the time limit: a claude that outlives E2E_TIMEOUT is killed with everything under it, and the report says so
 ticket 003 sleepy none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "003: ticket"; git -C "$R" push -q origin main

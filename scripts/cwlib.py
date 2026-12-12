@@ -168,10 +168,54 @@ def advisor_calls(path):
 def pr_of(root, n):
     try:
         rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
-                      "--json", "number,state,reviewDecision", "--limit", "1"], root)
+                      "--json", "number,state,reviewDecision,labels", "--limit", "1"], root)
         return json.loads(out)[0] if rc == 0 else None
     except (OSError, ValueError, IndexError):
         return None  # no gh, no remote or no PR: treated as not merged
+
+
+HOLD = "hold"  # the label that keeps auto-merge off a ticket PR
+
+
+def pr_jobs(text):
+    """The check names of a workflow file that runs on pull_request: each job's `name:`, else its id. [] for any other trigger.
+    Line based (no YAML library): top-level `on:` and `jobs:` keys, jobs one indent level in."""
+    lines = text.splitlines()
+    tops = [i for i, x in enumerate(lines) if x[:1] not in ("", " ", "#", "\t")]
+
+    def block(key):
+        for k, i in enumerate(tops):
+            if re.match(rf"""["']?{key}["']?\s*:""", lines[i]):
+                return lines[i:tops[k + 1] if k + 1 < len(tops) else len(lines)]
+        return []
+    if not re.search(r"\bpull_request\b", "\n".join(block("on"))):
+        return []
+    jobs, ind, sub = [], None, None
+    for x in block("jobs")[1:]:
+        if not x.strip() or x.lstrip().startswith("#"):
+            continue
+        d = len(x) - len(x.lstrip())
+        ind = d if ind is None else ind
+        if d == ind and (m := re.match(r"([\w-]+):", x.strip())):
+            jobs.append([m[1], False])  # [name, named?]
+            sub = None
+        elif jobs and d > ind:
+            sub = d if sub is None else sub
+            if d == sub and not jobs[-1][1] and (m := re.match(r"name:\s*(.+?)\s*$", x.strip())) and "${{" not in m[1]:
+                jobs[-1] = [m[1].strip("'\""), True]
+    return [j[0] for j in jobs]
+
+
+def required_checks(root):
+    """The checks branch protection on main must require: the three gates and every job of the pull_request workflows in
+    .github/workflows (automerge.yml left out). A repo with no plugin.json has no `version` check to require."""
+    names = {"spec-compliance", "blockers", "version"}
+    for f in sorted((Path(root) / ".github" / "workflows").glob("*.y*ml")):
+        if f.name != "automerge.yml":
+            names |= set(pr_jobs(f.read_text()))
+    if not (Path(root) / PLUGIN_JSON).is_file():
+        names.discard("version")
+    return sorted(names)
 
 
 def ci_verdict(checks):
