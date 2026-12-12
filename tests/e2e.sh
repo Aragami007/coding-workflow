@@ -62,7 +62,7 @@ if [ "$stage" = stub ]; then
   printf '#!/bin/sh\necho "cwd=$PWD effort_env=${CLAUDE_CODE_EFFORT_LEVEL-unset} args=$*" >> "%s/claude.log"\n' "$T" > "$T/bin/claude"
   cat > "$T/nodejson.py" <<'PYJ'   # the Codex companion's structured result: its last next_steps entry is $SPEC_OUT
 import json, os
-print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [], "next_steps": [os.environ.get("SPEC_OUT") or "spec: pass"]}}))
+print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [{"severity": "low", "title": "stub finding", "file": "src/x.py", "line_start": 1, "body": "stub body"}], "next_steps": [os.environ.get("SPEC_OUT") or "spec: pass"]}}))
 PYJ
   cat > "$T/bin/node" <<NODE
 #!/bin/sh
@@ -198,11 +198,11 @@ W2=$R/.worktrees/ticket-002
 eq "start 002: bases on ticket/001" "$(git -C "$R" rev-parse ticket/002)" "$C1"
 eq "start 002: no advisor" "$(tail -n1 "$T/claude.log")" "cwd=$W2 effort_env=unset args=--model sonnet --effort medium /code:build 002"
 
-# 5. cw review 001 hands the derived base to the Codex companion
+# 5. cw review 001 hands the derived base to the Codex companion, in one call
 out=$(cw review 001)
-eq "review 001: companion called with the derived base" "$(grep '^node' "$CALLS" | head -n1)" "node cwd=$W1 args=$comp review --wait --base $M"
-grep '^node' "$CALLS" | sed -n 2p | grep -q "^node cwd=$W1 args=$comp adversarial-review --json --wait --base $M Spec compliance check" && ok "review 001: then the spec compliance pass with its focus" || bad "spec pass call: $(grep '^node' "$CALLS")"
-echo "$out" | grep -q 'REVIEW OUT' && ok "review 001 prints the review" || bad "review output: $out"
+eq "review 001: one companion call" "$(grep -c '^node' "$CALLS")" 1
+grep '^node' "$CALLS" | grep -q "^node cwd=$W1 args=$comp adversarial-review --json --wait --base $M Code review and spec compliance check" && ok "review 001: the derived base and the one focus (code review and spec compliance)" || bad "review call: $(grep '^node' "$CALLS")"
+echo "$out" | grep -q 'stub finding' && ok "review 001 prints the findings" || bad "review output: $out"
 eq "review 001: spec verdict recorded as pass" "$(st 001 spec_verdict)" pass
 
 # 6. cw pr 001: auth first, push without -u, one PR; a rerun creates nothing
@@ -211,7 +211,7 @@ mkdir -p "$R/.git/coding-workflow/state"; printf 'Summary\n' > "$R/.git/coding-w
 eq "pr 001: both runs exit 0" "$rc1 $rc2" "0 0"
 a=$(grep -n '^gh auth status' "$CALLS" | head -n1 | cut -d: -f1); p=$(grep -n '^git push' "$CALLS" | head -n1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$p" ] && [ "$a" -lt "$p" ] && ok "pr 001: gh auth is checked before the push" || bad "auth/push order: auth line '$a', push line '$p'"
-eq "pr 001: push has no -u" "$(grep '^git push' "$CALLS" | sort -u)" "git push origin ticket/001:ticket/001"
+eq "pr 001: pushes the validated commit, no -u" "$(grep "^git push" "$CALLS" | sort -u)" "git push origin $(git -C "$R" rev-parse ticket/001):refs/heads/ticket/001"
 eq "pr 001: branch is on the remote, one commit above the build" "$(git --git-dir="$REMOTE" rev-parse ticket/001~1)" "$C1"
 eq "pr 001: the PR branch holds main's version plus one patch" "$(git --git-dir="$REMOTE" show ticket/001:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')" 0.2.13
 eq "pr 001: one PR after two runs" "$(grep -c '^gh pr create' "$CALLS")" 1
@@ -252,14 +252,13 @@ git -C "$W2" commit -q --allow-empty -m "002: ci fix 2"; cw pr 002 >/dev/null
 eq "ci: fix 2 fails too" "$(ci)" fail; eq "ci: 2 failed fix attempts end in blocked-ci" "$(st 002 phase)" blocked-ci
 eq "ci: the fix commits went to the one PR" "$(grep -c '^gh pr create' "$CALLS")" 2
 
-# 7c. a ticket whose reviewer says `spec: fail`: fixing, then blocked-review after 2 fix attempts, and its PR never gets a pass line
+# 7c. a ticket whose reviewer says `spec: fail`: fixing, then blocked-review after 1 fix attempt, and its PR never gets a pass line
 ticket 004 specfail none claude ""; git -C "$R" add -A; git -C "$R" commit -qm "004: ticket"; git -C "$R" push -q origin main
 cw start 004 >/dev/null; W4=$R/.worktrees/ticket-004
 mkdir -p "$W4/src/textstats"; fixcommit() { echo "def a(): return $1" > "$W4/src/textstats/words.py"; git -C "$W4" add -A; git -C "$W4" commit -qm "004: try $1"; }
 fixcommit 0; export SPEC_OUT='spec: fail: the ticket asks for a test'
 cw review 004 >/dev/null; eq "spec fail: phase=fixing" "$(st 004 phase)" fixing
-fixcommit 1; cw review 004 >/dev/null; eq "spec fail: fix attempt 1 fails, still fixing" "$(st 004 phase)" fixing
-fixcommit 2; out=$(cw review 004); eq "spec fail: 2 failed fix attempts end in blocked-review" "$(st 004 phase)" blocked-review
+fixcommit 1; out=$(cw review 004); eq "spec fail: 1 failed fix attempt ends in blocked-review" "$(st 004 phase)" blocked-review
 echo "$out" | grep -q 'the ticket asks for a test' && ok "spec fail: the reasons are printed" || bad "spec fail output: $out"
 printf 'Summary\n' > "$R/.git/coding-workflow/state/004.pr.md"; cw pr 004 >/dev/null
 grep -qx 'Spec compliance: fail: the ticket asks for a test' "$R/.git/coding-workflow/state/004.pr.md" && ! grep -q '^Spec compliance: pass' "$R/.git/coding-workflow/state/004.pr.md" && ok "spec fail: its PR body has the fail line and never a pass line" || bad "004 body: $(cat "$R/.git/coding-workflow/state/004.pr.md")"

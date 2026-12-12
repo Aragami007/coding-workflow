@@ -146,19 +146,36 @@ by the user.
 ### Spec compliance
 - The cross-vendor review also checks the diff against the ticket's Delivers,
   May edit and Check, and against its spec.
-- Claude built: `cw review NNN` runs a spec-compliance pass through the Codex
-  companion. The pass uses a focus text that names the ticket and the spec, and
-  that requires a final line `spec: pass` or `spec: fail: <reasons>`. The plain
-  companion `review` takes no prompt, so this pass uses the form that takes a
-  focus.
+- Claude built: `cw review NNN` makes one call to the Codex companion
+  (`adversarial-review --json`). Its focus text asks for the code review
+  (correctness, naming against `GLOSSARY.md`, scope against the ticket) and the
+  spec compliance verdict: it names the ticket and the spec, and requires a
+  final line `spec: pass` or `spec: fail: <reasons>`. The plain companion
+  `review` takes no prompt, so it is not used. The user's `--adversarial FOCUS`
+  is added to that one focus. This halves the Codex time and quota per review
+  (changed in ticket 040).
+- The first review of a ticket is full. Every later review of the same ticket
+  (a fix round, or a CI fix) is targeted: it gets the previous review's
+  findings (state key `spec_findings`) and the diff since the last reviewed
+  commit (`spec_tip`), and asks whether those findings are fixed and whether
+  anything new broke in the lines that changed. It still ends with the spec
+  verdict, and the fingerprint still covers the whole ticket diff. A review
+  after a rebase or restack, where the last reviewed commit is gone, is full.
+- A Codex usage limit records no verdict and leaves the fix counter as it was.
+  `cw review` prints `cw: Codex usage limit; retry after <time>` and exits
+  non-zero. It never falls back to a same-vendor review by itself.
+- `cw review` refuses unless the worktree has `ticket/NNN` checked out. `cw pr`
+  and `cw review` take a per-ticket lock (`<state dir>/NNN.lock`), and `cw pr`
+  pushes exactly the commit it validated (`<sha>:refs/heads/ticket/NNN`).
 - Codex built: the `reviewer` agent gets the same check and ends its report
   with the same final line.
 - `cw` writes the PR body line itself, not the session. It writes the line from
   the parsed verdict and its own fingerprint, and records both in the state
   file. `cw pr` puts the line into the body and replaces an older line.
 - A fail verdict sends the ticket to `phase=fixing`. The review has its own
-  counter of 2 fix attempts, apart from the CI counter. After 2 failed
-  attempts, the phase is `blocked-review` and the build stops.
+  counter of 1 fix attempt, apart from the CI counter. After the second
+  failing verdict, the phase is `blocked-review` and the build stops for the
+  user (changed from 2 attempts in ticket 040).
 
 ### Fingerprint
 - The fingerprint is a hash of the ticket's own diff against its Review base,
@@ -300,8 +317,8 @@ by the user.
   - they merge in a valid order (the stacked one last);
   - each merge raises the version on `main`;
   - a PR with `hold` waits until `cw hold NNN --off`;
-  - a PR whose reviewer says `spec: fail` stops at `blocked-review` after 2
-    fix attempts and never merges.
+  - a PR whose reviewer says `spec: fail` stops at `blocked-review` after 1
+    fix attempt and never merges.
 - Smoke covers:
   - `spec-compliance`: pass on a match; fail on a missing line, a wrong
     fingerprint and a code change after the verdict; pass after a merge of
