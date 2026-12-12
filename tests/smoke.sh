@@ -1225,12 +1225,9 @@ mkrs "$T/rs3" 0 conflict; OLDH=$(git -C "$W2" rev-parse HEAD); : > "$RSD/pushes"
 o=$(rs 002); rc=$?
 [ $rc != 0 ] && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ -z "$(git -C "$W2" status --porcelain --untracked-files=no)" ] && [ ! -d "$(git -C "$W2" rev-parse --git-path rebase-merge)" ] && ok "restack conflict aborts and leaves the branch as it was" || bad "restack conflict state: rc=$rc $o"
 [ "$(rst phase)" = blocked-rebase ] && echo "$o" | grep -qx 'a' && echo "$o" | grep -q 'PR:' && [ ! -s "$RSD/pushes" ] && ok "restack conflict sets blocked-rebase, names the files and the PR, pushes nothing" || bad "restack conflict report: phase=$(rst phase) $o"
-# failing ./check full: rebased branch kept, nothing pushed, old tip printed
-mkrs "$T/rs4" 1; OLDH=$(git -C "$W2" rev-parse HEAD); OLDR=$(git --git-dir="$S.git" rev-parse ticket/002)
-o=$(rs 002); rc=$?
-[ $rc != 0 ] && [ ! -s "$RSD/pushes" ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$OLDR" ] && echo "$o" | grep -q "reset --hard $OLDH" && ok "restack with a failing check pushes nothing and prints the old tip" || bad "restack check fail: rc=$rc $o"
-printf '#!/bin/sh\nexit 0\n' > "$W2/check"; git -C "$W2" commit -qam "fix check"; o=$(rs 002); rc=$?
-[ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$W2" rev-parse HEAD)" ] && ok "restack rerun after the check is fixed pushes the rebased branch" || bad "restack retry after check fix: rc=$rc $o"
+# restack never runs the ticket's ./check (it runs outside the sandbox; CI checks the pushed branch): a failing check does not stop it
+mkrs "$T/rs4" 1; : > "$RSD/pushes"; o=$(rs 002); rc=$?
+[ $rc = 0 ] && [ -s "$RSD/pushes" ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$W2" rev-parse HEAD)" ] && ! echo "$o" | grep -q 'check full' && ok "restack does not run the ticket's ./check outside the sandbox; CI checks the pushed branch" || bad "restack ran the check: rc=$rc $o"
 # lease rejected: someone pushes between the fetch and the push
 mkrs "$T/rs5" 0; git clone -q "$S.git" "$T/lb5"; git -C "$T/lb5" switch -q ticket/002; git -C "$T/lb5" -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs
 (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=green >/dev/null); echo '[{"number":9,"url":"u","baseRefName":"ticket/001"}]' > "$RSD/open"
@@ -1328,9 +1325,9 @@ mksy "$T/sy4" 0 vconf; git -C "$W1" reset -q --hard HEAD~1; sed -i 's/"name": "x
 (cd "$S" && sed -i 's/"name": "x"/"name": "theirs"/' .claude-plugin/plugin.json && git commit -qam "theirs" && git push -q origin main)
 OLDY=$(git -C "$W1" rev-parse HEAD); o=$(sy); rc=$?
 [ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -q 'plugin.json' && ok "sync does not resolve a plugin.json conflict that is more than the version" || bad "sync pj conflict: rc=$rc $o"
-# a failing ./check full: reset to the old tip, nothing pushed
-mksy "$T/sy5" 1 clean; OLDY=$(git -C "$W1" rev-parse HEAD); OLDR=$(git --git-dir="$S.git" rev-parse ticket/001); : > "$RSD/pushes"; o=$(sy); rc=$?
-[ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$OLDR" ] && [ ! -s "$RSD/pushes" ] && [ "$(syst phase)" = blocked-sync ] && echo "$o" | grep -q './check full failed' && ok "sync with a failing check resets to the old tip, pushes nothing, sets blocked-sync" || bad "sync check fail: rc=$rc phase=$(syst phase) $o"
+# sync never runs the ticket's ./check (cw watch runs it outside the sandbox with the user's credentials; CI checks the pushed merge)
+mksy "$T/sy5" 1 clean; : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && pushed001 && [ "$(syst phase)" != blocked-sync ] && ! echo "$o" | grep -q 'check full' && ok "sync does not run the ticket's ./check outside the sandbox; it pushes the merge for CI to check" || bad "sync ran the check: rc=$rc phase=$(syst phase) $o"
 # skips, each with its reason
 mksy "$T/sy6" 0 clean; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"
 sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null); o=$(sy); rc=$?; kill $LIVE; wait $LIVE 2>/dev/null
@@ -1378,9 +1375,9 @@ mksy "$T/sy12" 0 clean; echo l > "$W1/l"; git -C "$W1" add l; git -C "$W1" commi
 # main brings plugin.json in after the ticket branched: the version step still applies
 mksy "$T/sy13" 0 clean nopj; (cd "$S" && mkdir -p .claude-plugin && printf '{\n  "name": "x",\n  "version": "0.2.30"\n}\n' > .claude-plugin/plugin.json && git add .claude-plugin && git commit -qm "plugin.json" && git push -q origin main)
 o=$(sy); rc=$?; [ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.31 ] && ok "sync sets the version of a manifest that arrives with the merge" || bad "sync new manifest: rc=$rc v=$(pjv ticket/001) $o"
-# a ./check that cannot start rolls back like a failing one
-mksy "$T/sy14" 0 clean; (cd "$S" && chmod -x check && git commit -qam "check not executable" && git push -q origin main); OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
-[ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && [ "$(syst phase)" = blocked-sync ] && ok "sync with a check that cannot start resets to the old tip and sets blocked-sync" || bad "sync check launch: rc=$rc phase=$(syst phase) $o"
+# a ./check that cannot start does not matter to sync either
+mksy "$T/sy14" 0 clean; (cd "$S" && chmod -x check && git commit -qam "check not executable" && git push -q origin main); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && pushed001 && ok "sync with a check that cannot start still merges and pushes" || bad "sync check launch: rc=$rc phase=$(syst phase) $o"
 # a restack that pushed but did not retarget the PR is retried by the next sync
 mkrs "$T/sy15" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
 o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; : > "$RSD/log"
