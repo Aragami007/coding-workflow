@@ -1229,13 +1229,13 @@ OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"
 o=$(sy); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync merges origin/main into the ticket and pushes the merge commit" || bad "sync clean: rc=$rc $o"
 [ "$(pjv ticket/001)" = 0.2.15 ] && ok "sync sets the version to main's plus one patch" || bad "sync version: $(pjv ticket/001)"
-[ "$(cat "$RSD/pushes")" = "git push origin ticket/001:ticket/001" ] && ok "sync pushes ticket/001 only, without force" || bad "sync push: $(cat "$RSD/pushes")"
+[ "$(cat "$RSD/pushes")" = "git push --no-follow-tags origin ticket/001:ticket/001" ] && ok "sync pushes ticket/001 only, without force" || bad "sync push: $(cat "$RSD/pushes")"
 [ "$(syst phase)" = pr ] && ok "sync leaves the phase unchanged" || bad "sync phase: $(syst phase)"
 NEWY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy 001); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$NEWY" ] && [ ! -s "$RSD/pushes" ] && echo "$o" | grep -q 'up to date' && ok "a second sync is a no-op: no new tip, no push" || bad "sync rerun: rc=$rc $o"
 # both sides bumped the version: the conflict is the version line only
 mksy "$T/sy2" 0 vconf; : > "$RSD/pushes"; o=$(sy); rc=$?
-[ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ! git -C "$W1" grep -q '<<<<<<<' HEAD -- .claude-plugin && [ "$(cat "$RSD/pushes")" = "git push origin ticket/001:ticket/001" ] && ok "sync resolves a version-only conflict: main's version plus one patch, merge commit pushed" || bad "sync vconf: rc=$rc v=$(pjv ticket/001) $o"
+[ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ! git -C "$W1" grep -q '<<<<<<<' HEAD -- .claude-plugin && [ "$(cat "$RSD/pushes")" = "git push --no-follow-tags origin ticket/001:ticket/001" ] && ok "sync resolves a version-only conflict: main's version plus one patch, merge commit pushed" || bad "sync vconf: rc=$rc v=$(pjv ticket/001) $o"
 # a real conflict: the branch stays exactly as it was
 mksy "$T/sy3" 0 real; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ -z "$(git -C "$W1" status --porcelain --untracked-files=no)" ] && ! git -C "$W1" rev-parse -q --verify MERGE_HEAD >/dev/null && ok "sync with a real conflict aborts and leaves the branch as it was" || bad "sync real conflict state: rc=$rc $o"
@@ -1281,6 +1281,28 @@ MODE=clean syfwd main3; o=$(wo)
 [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(wc -l < "$RSD/pushes")" = 1 ] && echo "$o" | grep -q '001: merged origin/main' && ok "cw watch runs sync after the origin/main tip moves and prints its lines" || bad "watch moved: $o"
 : > "$RSD/pushes"; o=$(wo); [ ! -s "$RSD/pushes" ] && ok "cw watch syncs once per move of the tip" || bad "watch again: $o"
 (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=blocked-sync >/dev/null); o=$(wo); echo "$o" | grep -E '^ 001 ' | grep -q 'BLOCKED-SYNC.*NEEDS YOU' && ok "cw watch shows blocked-sync as NEEDS YOU" || bad "watch blocked-sync row: $o"
+# a skipped (live) ticket is asked again at the next poll, and a status query never syncs
+mksy "$T/sy11" 0 clean; : > "$RSD/pushes"; wo >/dev/null; MODE=clean syfwd main4
+sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null)
+(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" status show >/dev/null 2>&1; PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" status 001 >/dev/null 2>&1)
+[ ! -s "$RSD/pushes" ] && ok "cw status show and cw status NNN never run sync" || bad "status synced: $(cat "$RSD/pushes")"
+o=$(wo); [ ! -s "$RSD/pushes" ] && echo "$o" | grep -q '001: skipped: its session is live' && ok "cw watch shows why a live ticket was skipped" || bad "watch live: $o"
+kill $LIVE; wait $LIVE 2>/dev/null; o=$(wo)
+[ "$(wc -l < "$RSD/pushes")" = 1 ] && echo "$o" | grep -q '001: merged origin/main' && ok "cw watch syncs the ticket it skipped once its session is gone, with no new move of main" || bad "watch retry: $o"
+# edits and unpublished commits are never touched
+mksy "$T/sy12" 0 clean; echo l > "$W1/l"; git -C "$W1" add l; git -C "$W1" commit -qm local; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && echo "$o" | grep -q 'differs from origin/ticket/001' && ok "sync skips a branch with unpushed commits and publishes nothing" || bad "sync unpushed: rc=$rc $o"
+# main brings plugin.json in after the ticket branched: the version step still applies
+mksy "$T/sy13" 0 clean nopj; (cd "$S" && mkdir -p .claude-plugin && printf '{\n  "name": "x",\n  "version": "0.2.30"\n}\n' > .claude-plugin/plugin.json && git add .claude-plugin && git commit -qm "plugin.json" && git push -q origin main)
+o=$(sy); rc=$?; [ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.31 ] && ok "sync sets the version of a manifest that arrives with the merge" || bad "sync new manifest: rc=$rc v=$(pjv ticket/001) $o"
+# a ./check that cannot start rolls back like a failing one
+mksy "$T/sy14" 0 clean; (cd "$S" && chmod -x check && git commit -qam "check not executable" && git push -q origin main); OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ ! -s "$RSD/pushes" ] && [ "$(syst phase)" = blocked-sync ] && ok "sync with a check that cannot start resets to the old tip and sets blocked-sync" || bad "sync check launch: rc=$rc phase=$(syst phase) $o"
+# a restack that pushed but did not retarget the PR is retried by the next sync
+mkrs "$T/sy15" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
+o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; : > "$RSD/log"
+o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); rc=$?
+[ $rc = 0 ] && grep -qx 'pr edit 9 --base main' "$RSD/log" && ok "sync sends a restacked ticket whose PR still targets the merged blocker to restack again" || bad "sync retarget retry: rc=$rc $o $(cat "$RSD/log")"
 # the call has one canonical form, and a sandbox exclusion in the plain, quoted and rtk forms
 expect "hook blocks a bare cw sync" 2 pm 'cw sync'
 expect "hook blocks a bare cw sync NNN" 2 pm 'cw sync 001'

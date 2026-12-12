@@ -141,21 +141,22 @@ def sync_on_move(root):
         return None
     f = d / "origin-main.tip"
     last = f.read_text().strip() if f.exists() else ""
-    lines = None
+    lines, deferred = None, False
     if last and tip != last:
         try:
-            lines = sync_run(root)[0]
+            lines, _, deferred = sync_run(root)
         except SystemExit as e:
             return [f"sync: {e.code}"]
-    f.write_text(tip)
+    if not deferred:  # a skipped live or dirty ticket is asked again at the next poll
+        f.write_text(tip)
     return lines
 
 
-def watch(n=None, once=False):
+def watch(n=None, once=False, auto_sync=True):
     root = repo()
     tick, nxt, synced = 0, "", []
     while True:
-        if tick % 6 == 0:
+        if auto_sync and tick % 6 == 0:
             synced = sync_on_move(root) or synced  # the last sync's lines stay on screen until the next one
         ss = states(root)
         if tick % 6 == 0 and shutil.which("gh"):  # poll gh every ~30s
@@ -455,22 +456,26 @@ def version_only_merge(wt):
 
 
 def sync_ticket(root, n):
-    """cw sync for one ticket: (output lines, fine). Not fine: blocked-sync or a failure; a skip is fine."""
+    """cw sync for one ticket: (output lines, ok). ok: True = done or nothing to do, False = blocked or failed for good,
+    None = deferred (a live session, uncommitted work, a failed lookup): cw watch asks again at its next poll."""
     out, branch, s = [], f"ticket/{n}", L.load(root, n)
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     say = lambda m: out.append(f"{n}: {m}")
     phase = s.get("phase") or "none"
+    ok = True
     if phase not in SYNC_PHASES:
         say(f"skipped: phase is {phase}; sync handles {', '.join(SYNC_PHASES)}")
     elif live(s):
         say(f"skipped: its session is live (pid {s['pid']})")
+        ok = None
     elif not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
         say(f"skipped: no worktree with {branch} checked out")
-    elif L.stray(wt):
-        say(f"skipped: uncommitted changes ({L.stray(wt)[0][3:]})")
+    elif L.stray(wt) or L._rev(wt, "MERGE_HEAD"):
+        say(f"skipped: uncommitted changes or a merge in progress ({(L.stray(wt) or ['?? MERGE_HEAD'])[0][3:]})")
+        ok = None
     else:
         return sync_merge(root, n, wt, phase, say, out)
-    return out, True
+    return out, ok
 
 
 def sync_merge(root, n, wt, phase, say, out):
@@ -480,22 +485,22 @@ def sync_merge(root, n, wt, phase, say, out):
     prs = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,baseRefName", "--limit", "1"], root, None)
     if prs is None:
         say("skipped: the PR lookup failed")
-        return out, False
+        return out, None
     if not prs:
         say("skipped: no open PR")
         return out, True
     url = prs[0].get("url", "")
     r = subprocess.run(["git", "fetch", "-q", "origin"], cwd=wt, capture_output=True, text=True)
     if r.returncode:
-        say(f"git fetch origin failed: {(r.stderr or r.stdout).strip()}")
-        return out, False
-    old, m = L._rev(wt, "HEAD"), L._rev(wt, "origin/main")
+        say(f"skipped: git fetch origin failed: {(r.stderr or r.stdout).strip()}")
+        return out, None
+    old, m, remote = L._rev(wt, "HEAD"), L._rev(wt, "origin/main"), L._rev(wt, f"origin/{branch}")
     if not m:
         say("skipped: origin/main does not exist")
         return out, True
-    if anc(m, old):
-        say("up to date with origin/main")
-        return out, True
+    if remote != old:  # the PR is the remote branch: sync never publishes commits that were not pushed, or merges into a branch that moved
+        say(f"skipped: {branch} ({old[:9]}) differs from origin/{branch} ({(remote or 'missing')[:9]}); push or reset it first")
+        return out, None
     try:
         base = L.base_branch(root, n)
     except L.NoBase as e:
@@ -512,21 +517,35 @@ def sync_merge(root, n, wt, phase, say, out):
             say(f"stacked on merged blocker #{b}: cw restack {n} {'finished' if r.returncode == 0 else 'failed'}")
             out += ["  " + x for x in (r.stdout + r.stderr).strip().splitlines()]
             return out, r.returncode == 0
+    if anc(m, old):
+        say("up to date with origin/main")
+        return out, True
+    if L.stray(wt):  # edited since the first look: Git would refuse the merge, and nothing here may touch those edits
+        say(f"skipped: uncommitted changes ({L.stray(wt)[0][3:]})")
+        return out, None
 
-    def block(why):  # the branch goes back to where it was; the user decides
-        git("merge", "--abort")
-        git("reset", "--hard", old)
+    state = {"merge": False, "commit": False}
+
+    def block(why):  # undo only what this sync made, so edits made meanwhile survive; the user decides
+        if state["merge"]:
+            git("merge", "--abort")
+        elif state["commit"]:
+            git("reset", "--keep", old)
         L.update(root, n, phase="blocked-sync", last_activity=L.now())
-        out.extend([f"{n}: blocked: {why}", f"{n}: PR: {url}", f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: cw status set {n} phase={phase}"])
+        now = L._rev(wt, "HEAD")
+        out.extend([f"{n}: blocked: {why}", f"{n}: PR: {url}",
+                    f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: cw status set {n} phase={phase}" if now == old
+                    else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog, then: cw status set {n} phase={phase}"])
         return out, False
 
-    v = L.version_above(wt) if (wt / pj).is_file() else None  # no plugin.json: no version step
+    v = L.version_above(wt)  # None when origin/main has no plugin.json: no version step
     r = subprocess.run(["git", "merge", "--no-commit", "--no-ff", "origin/main"], cwd=wt, capture_output=True, text=True)
+    state["merge"] = bool(L._rev(wt, "MERGE_HEAD"))
     if r.returncode:
         files = git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
         if files != [pj] or not v or not version_only_merge(wt):
             return block("merging origin/main conflicts" + (f" in:\n{chr(10).join(files)}" if files else f": {(r.stderr or r.stdout).strip()}"))
-    if v:
+    if v and (wt / pj).is_file():  # also a manifest that main brought in
         txt = (wt / pj).read_bytes()
         (wt / pj).write_bytes(L.set_version(txt, v.encode()))
         try:
@@ -539,11 +558,16 @@ def sync_merge(root, n, wt, phase, say, out):
     r = subprocess.run(["git", "commit", "-q", "-m", f"Merge origin/main into {branch}"], cwd=wt, capture_output=True, text=True)
     if r.returncode:
         return block(f"merge commit failed: {(r.stderr or r.stdout).strip()}")
-    r = subprocess.run(["./check", "full"], cwd=wt, capture_output=True, text=True) if (wt / "check").exists() else None
+    state["merge"], state["commit"] = False, True
+    try:
+        r = subprocess.run(["./check", "full"], cwd=wt, capture_output=True, text=True) if (wt / "check").exists() else None
+        why = None
+    except OSError as e:  # not executable
+        r, why = None, f"./check cannot run: {e}"
     if r is None or r.returncode:
-        tail = "\n".join(((r.stdout + r.stderr).strip() if r else "no ./check in the worktree").splitlines()[-30:])
+        tail = "\n".join(((r.stdout + r.stderr).strip() if r else why or "no ./check in the worktree").splitlines()[-30:])
         return block(f"./check full failed after the merge; nothing pushed\n{tail}")
-    r = subprocess.run(["git", "push", "origin", f"{branch}:{branch}"], cwd=wt, capture_output=True, text=True)
+    r = subprocess.run(["git", "push", "--no-follow-tags", "origin", f"{branch}:{branch}"], cwd=wt, capture_output=True, text=True)
     if r.returncode:
         return block(f"push rejected; nothing pushed: {(r.stderr or r.stdout).strip()}")
     say(f"merged origin/main ({m[:9]}){f', version {v}' if v else ''}, pushed {L._rev(wt, 'HEAD')[:9]}; PR: {url}")
@@ -551,20 +575,21 @@ def sync_merge(root, n, wt, phase, say, out):
 
 
 def sync_run(root, only=None):
-    """(lines, fine) of cw sync: ticket `only`, or every ticket with a state file."""
+    """(lines, fine, deferred) of cw sync: ticket `only`, or every ticket with a state file. fine: no ticket blocked or failed;
+    deferred: some ticket was skipped for now and wants another try."""
     L.need_gh(root)
     nums = [only] if only else [s["ticket"] for s in states(root)]
-    lines, fine = [], True
+    lines, fine, deferred = [], True, False
     for n in nums:
         o, ok = sync_ticket(root, n)
         lines += o
-        fine = fine and ok
-    return lines or ["no tickets"], fine
+        fine, deferred = fine and ok is not False, deferred or ok is None
+    return lines or ["no tickets"], fine, deferred
 
 
 def sync(n=None):
     """Bring open ticket PRs that are behind main up to date (merge, no force). Runs outside the sandbox (fetch, push, gh)."""
-    lines, fine = sync_run(repo(), n)
+    lines, fine, _ = sync_run(repo(), n)
     print("\n".join(lines))
     sys.exit(0 if fine else 1)
 
@@ -934,7 +959,7 @@ def status(args):
             adv = f" · adv {L.advisor_total(s)}" if s.get("advisor") else ""
             print(f"{t[0]} · {s.get('phase', '-')} · check {s.get('check', '-')}{adv}")
     else:
-        watch(args[0] if args[0] != "show" else None, once=True)
+        watch(args[0] if args[0] != "show" else None, once=True, auto_sync=False)  # a status query never pushes
 
 
 def main():
