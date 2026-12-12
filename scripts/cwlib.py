@@ -595,6 +595,58 @@ def tok(n):
     return f"{n / 1_000_000:.1f}M"
 
 
+TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}|sk-[A-Za-z0-9_-]{8,})|\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+SECRET_REF = re.compile(r"(?<!\w)\.env\b|\bsecrets/")  # not process.env
+
+
+def mask(text):
+    """text with token-like strings replaced. Everything cw diagnose writes or prints goes through it."""
+    return TOKEN.sub(lambda m: (m.group(1) or "") + "[masked]", text)
+
+
+def transcript_calls(path):
+    """(lines, Bash calls, hook messages, secret ids) of one transcript. A call is {id, command, out, exit}; exit is the number
+    of the hook wrapper's `[exit N]` line, else 'blocked' for an error and '?' otherwise. A call that names .env or secrets/
+    loses its command, and the lines with its input or result are replaced, so their content never leaves the transcript."""
+    lines, calls, hooks, secret = [], {}, [], set()
+    for raw in open(path, errors="replace").read().splitlines():
+        try:
+            d = json.loads(raw)
+            content = (d.get("message") or {}).get("content")
+        except (ValueError, AttributeError):
+            d, content = {}, None
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        for b in blocks:
+            if b.get("type") == "tool_use":
+                inp = json.dumps(b.get("input"))
+                if SECRET_REF.search(inp):
+                    secret.add(b.get("id"))
+                if b.get("name") == "Bash":
+                    command = "[withheld: names .env or secrets/]" if b.get("id") in secret else str((b.get("input") or {}).get("command", ""))
+                    calls[b.get("id")] = {"command": command, "out": "", "exit": "?"}
+        if any(b.get("id" if b.get("type") == "tool_use" else "tool_use_id") in secret for b in blocks):
+            lines.append('{"withheld": "a call that names .env or secrets/, or its result"}')
+            for b in blocks:
+                if c := calls.get(b.get("tool_use_id")):
+                    c["exit"] = "?"
+            continue
+        lines.append(raw)
+        for b in blocks:
+            if b.get("type") != "tool_result":
+                continue
+            out = b.get("content")
+            out = "\n".join(str(x.get("text", "")) for x in out if isinstance(x, dict)) if isinstance(out, list) else str(out or "")
+            if "hook error" in out or "hook feedback" in out:
+                hooks.append(out)
+            if c := calls.get(b.get("tool_use_id")):
+                m = re.findall(r"^(?:\[exit |Exit code )(\d+)\]?$", out, re.M)
+                c.update(out=out, exit=m[-1] if m else "blocked" if b.get("is_error") else "?")
+        text = content if isinstance(content, str) else ""
+        if "hook feedback" in text or "hook" in str((d.get("attachment") or {}).get("type", "")):
+            hooks.append(text or json.dumps(d["attachment"]))
+    return lines, list(calls.values()), hooks, secret
+
+
 def tickets(root):
     return sorted((Path(root) / "docs" / "tickets").glob("[0-9]*-*.md"))
 

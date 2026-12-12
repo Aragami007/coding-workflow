@@ -1685,4 +1685,71 @@ rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
+# cw diagnose: the evidence bundle of a stuck ticket
+DG=$T/dg; DH=$T/dghome; DB=$T/dgbin; mkdir -p "$DG/docs/tickets" "$DH/.claude" "$DB"
+printf '# 001: alpha\nBlocked by: none\n\n## May edit\n- a.txt\n' > "$DG/docs/tickets/001-alpha.md"
+printf '# 002: beta\nBlocked by: none\n' > "$DG/docs/tickets/002-beta.md"
+(cd "$DG" && git init -q -b main . && echo one > a.txt && git add a.txt docs && git -c user.email=t@t -c user.name=t commit -qm "dg base" && git worktree add -q -b ticket/001 .worktrees/ticket-001)
+DW=$DG/.worktrees/ticket-001; DS=$DG/.git/coding-workflow/state; mkdir -p "$DS/diagnose"
+echo two >> "$DW/a.txt"
+printf 'DGSECRET=hunter2-planted\n' > "$DW/.env"; mkdir -p "$DW/secrets"; echo dg-secret-file > "$DW/secrets/key"
+TOK=ghp_0123456789abcdefghijklmnopqrstuvwxyz
+python3 - "$DS" "$TOK" <<'EOF'
+import json, sys
+ds, tok = sys.argv[1], sys.argv[2]
+def call(i, cmd, out, err=False):
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": cmd}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": out, "is_error": err}]}}]
+rows = call("t1", "echo " + tok, tok + " sk-abcdefgh12345678 Bearer abc.def-ghi12345\n[exit 0]")
+rows += call("t2", "cat .env", "DGSECRET=hunter2-planted\n[exit 0]")
+rows += call("t3", "pytest -q tests/dg", "Traceback\nAssertionError: dg boom\n[exit 1]", True)
+rows += call("t4", "git add a.txt", "PreToolUse:Bash hook error: dg hook says no", True)
+rows += call("t5", "ls", "a.txt\n[exit 0]")
+rows.insert(0, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": "/x/.env", "content": "K=hunter2-planted"}}]}})
+rows.insert(1, {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w2", "name": "Bash", "input": {"command": "echo K=hunter2-planted > .env"}}]}})
+open(ds + "/t.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in rows))
+json.dump({"ticket": "001", "phase": "red", "transcripts": [ds + "/t.jsonl"], "first_fail": ""}, open(ds + "/001.json", "w"))
+EOF
+echo "dg pr body" > "$DS/001.pr.md"; echo "dg stop note" > "$DS/001.stop.md"; echo "dg wrapped log $TOK" > "$DS/001.toolu_abc.log"
+echo "{\"sandbox\":{\"enabled\":true},\"permissions\":{\"deny\":[\"Read(./dg-deny)\"]},\"env\":{\"X\":\"dg-env-value\"}}" > "$DH/.claude/settings.json"
+printf '#!/bin/sh\necho "9.9.9 (dg claude)"\n' > "$DB/claude"
+cat > "$DB/gh" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "pr list") echo '[{"number":7,"state":"OPEN","headRefOid":"0","url":"u"}]' ;;
+  "pr checks") echo '[{"name":"smoke","bucket":"fail","link":"https://x/actions/runs/99/job/1"}]' ;;
+  "run view") printf 'smoke\tstep\t2026-01-01T00:00:00Z ##[error]dg CI boom\n' ;;
+  "--version "*) echo "gh version 0.0-dg" ;;
+esac
+EOF
+chmod +x "$DB/gh" "$DB/claude"
+dg() { (cd "$DG" && HOME="$DH" PATH="$DB:$PATH" python3 "$P/scripts/cw" diagnose "$@" 2>&1); }
+o=$(dg 001); rc=$?; B=$(echo "$o" | head -n 1)
+[ $rc = 0 ] && [ -f "$B/README.md" ] && case $B in "$DS"/diagnose/001-*) true ;; *) false ;; esac && ok "cw diagnose prints the bundle path" || bad "diagnose (rc=$rc): $o"
+has() { grep -q -- "$2" "$B/$1" 2>/dev/null && ok "diagnose: $1 holds $3" || bad "diagnose: $1 lacks $3"; }
+has state.json '"phase": "red"' "the state file"
+has ticket.md '# 001: alpha' "the ticket"
+has git.txt 'a.txt | 1 +' "the diff stat"
+has git.txt 'dg base' "git log"
+has git.txt ' M a.txt\|modified: *a.txt' "git status"
+has transcript.jsonl 'pytest -q tests/dg' "the transcript tail"
+has commands.txt 'exit 1.*pytest -q tests/dg' "the commands and exit codes"
+has hooks.txt 'dg hook says no' "hook errors of the transcript"
+has hooks.txt 'dg wrapped log' "the command logs"
+has pr.md 'dg pr body' "the PR body"
+has stop.md 'dg stop note' "the stop note"
+has ci.txt 'dg CI boom' "the failed CI log"
+has env.txt '9.9.9 (dg claude)' "the claude version"
+has env.txt 'gh version 0.0-dg' "the gh version"
+has env.txt 'Read(./dg-deny)' "the permission settings"
+[ -f "$B/transcript.jsonl" ] && ! grep -rqE 'hunter2-planted|dg-secret-file|dg-env-value' "$B" && ! find "$B" -name '.env*' | grep -q . && ok "diagnose: no .env, secrets/ or settings env reaches the bundle" || bad "diagnose: a secret file reached the bundle"
+[ -f "$B/transcript.jsonl" ] && ! grep -rqE 'ghp_[0-9a-z]{8}|sk-abcdefgh|abc\.def-ghi' "$B" && ! echo "$o" | grep -q ghp_0 && grep -q masked "$B/transcript.jsonl" && ok "diagnose: token-like strings are masked in every file" || bad "diagnose: a token is not masked"
+[ "$(echo "$o" | wc -l)" = 6 ] && echo "$o" | grep -q '^phase: red$' && echo "$o" | grep -q '^last command: git add a.txt (blocked)$' && echo "$o" | grep -q '^last error: .*dg hook says no' && echo "$o" | grep -q '^CI: PR #7 fail$' && echo "$o" | grep -q '^versions: .*claude 9.9.9' && ok "diagnose: the summary is 5 lines and names the last failing command" || bad "diagnose summary: $o"
+# no worktree, no state: still a bundle, and it says what is missing; the failgh gh fails every call
+o=$(cd "$DG" && HOME="$DH" PATH="$DB:$PATH" PATH="$T/failgh:$PATH" python3 "$P/scripts/cw" diagnose 2 2>&1); rc=$?; B=$(echo "$o" | head -n 1)
+[ $rc = 0 ] && grep -q 'missing.*worktree' "$B/README.md" && grep -q '002: beta' "$B/ticket.md" && echo "$o" | grep -q '^phase: none' && ok "diagnose: a ticket with no worktree still writes a bundle that says so" || bad "diagnose no worktree (rc=$rc): $o"
+# a session with no transcript in its state: the newest one of the worktree's project folder is used
+python3 -c "import json;p='$DS/001.json';s=json.load(open(p));s['transcripts']=[];json.dump(s,open(p,'w'))"
+slug=$(python3 -c "import re,os;print(re.sub(r'[^A-Za-z0-9]','-',os.path.realpath('$DW')))"); mkdir -p "$DH/.claude/projects/$slug"; mv "$DS/t.jsonl" "$DH/.claude/projects/$slug/s.jsonl"
+o=$(dg 001); B=$(echo "$o" | head -n 1); has commands.txt 'pytest -q tests/dg' "commands from the project folder transcript"
 exit $fails

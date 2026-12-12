@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|hold|doctor|run|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|hold|doctor|run|status|watch|diagnose. Standard library only; safe to rerun."""
 import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -1326,6 +1326,115 @@ def run(args):
         time.sleep(30)
 
 
+def newest_transcript(s, wt):
+    """The newest transcript file of a ticket: from its state, or from the worktree's project folder (the state lists a
+    transcript only after the first edit)."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    found = [Path(x) for x in L.transcripts_of(s)] + list((home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(wt))).glob("*.jsonl"))
+    return max((x for x in found if x.is_file()), key=lambda x: x.stat().st_mtime, default=None)
+
+
+def out_of(args, cwd, timeout=60):
+    """What a command prints (stdout and stderr), or why it could not run. Never raises."""
+    try:
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"could not run: {e}"
+    return (r.stdout + r.stderr).strip()
+
+
+def diagnose(n):
+    """cw diagnose NNN: one folder with what is needed to understand a stuck ticket. Reads only, apart from that folder;
+    the network is used by gh alone. Every text goes through L.mask, and no .env* or secrets/ file is opened."""
+    root = repo()
+    wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    sd, s = L.state_dir(root), L.load(root, n)
+    bundle = sd / "diagnose" / f"{n}-{time.strftime('%Y%m%d-%H%M%S')}"
+    bundle.mkdir(parents=True, exist_ok=True)
+    index = [f"# Evidence bundle: ticket {n}", ""]
+
+    def put(name, text, what):
+        if text is None:
+            index.append(f"- missing: {what}")
+        else:
+            (bundle / name).write_text(L.mask(text.rstrip("\n") + "\n"))
+            index.append(f"- {name}: {what}")
+
+    def read(f):
+        return f.read_text(errors="replace") if f.is_file() else None
+
+    put("state.json", json.dumps(s, indent=1) if s else None, "the state file")
+    tf = L.ticket_file(wt, n) if wt.is_dir() else None
+    put("ticket.md", read(tf) if tf else L.ticket_text(root, n), "the ticket file")
+    git = None
+    if wt.is_dir():
+        try:
+            base = L.review_base(wt, n)
+            stat = out_of(["git", "diff", "--stat", base], wt)
+        except L.NoBase as e:
+            base, stat = "?", str(e)
+        git = "\n\n".join([f"$ git status\n{out_of(['git', 'status'], wt)}", f"$ git log -5\n{out_of(['git', 'log', '-5', '--stat'], wt)}",
+                           f"$ git diff --stat {base}  (review base)\n{stat}"])
+    put("git.txt", git, "git status, log and diff stat of the worktree" if git else f"the worktree {wt}")
+
+    t = newest_transcript(s, wt)
+    lines, calls, hooks, secret = L.transcript_calls(t) if t else ([], [], [], set())
+    put("transcript.jsonl", "\n".join(lines[-200:]) if t else None, f"the last 200 lines of {t}" if t else "a transcript")
+    put("commands.txt", "\n\n".join(f"exit {c['exit']}: {c['command']}" for c in calls[-20:]) if calls else None,
+        "the last 20 Bash commands and their exit codes")
+    skip = {re.sub(r"\W", "", str(i)) for i in secret}  # hook.py names a command log after the call id
+    logs = sorted((f for f in sd.glob(f"{n}.*.log") if f.name.split(".")[1] not in skip), key=lambda f: f.stat().st_mtime)[-20:]
+    found = [f"state {k}: {s[k]}" for k in ("check", "first_fail", "outside") if s.get(k)] + hooks[-20:]
+    found += [f"== {f.name}\n" + "\n".join(f.read_text(errors="replace").splitlines()[-60:]) for f in logs]
+    put("hooks.txt", "\n\n".join(found) if found else None, "hook errors, check results and the newest 20 command logs")
+    put("pr.md", read(sd / f"{n}.pr.md"), "the PR body (NNN.pr.md)")
+    put("stop.md", read(sd / f"{n}.stop.md"), "the stop note (NNN.stop.md)")
+
+    pr = pr_of(root, n)
+    ci = f"PR #{pr['number']} {pr['state'].lower()}" if pr else "no PR found (or gh unavailable)"
+    log = None
+    if pr and pr["state"] == "OPEN":
+        try:  # not L.gh_json: gh pr checks exits non-zero for failed or pending checks, with the JSON still on stdout
+            checks = json.loads(L.sh(["gh", "pr", "checks", str(pr["number"]), "--json", "name,bucket,link"], root)[1])
+        except (OSError, ValueError):
+            checks = None
+        ci = f"PR #{pr['number']} " + ("checks unreadable" if checks is None else L.ci_verdict(checks) if checks else "has no checks")
+        log = out_of([sys.executable, str(Path(__file__).resolve()), "ci", n, "--log"], root, 200) or "no failed job"
+    put("ci.txt", log, f"cw ci {n} --log ({ci})" if log is not None else f"CI logs: {ci}")
+
+    codex = L.codex_companion()
+    versions = {tool: (out_of([tool, "--version"], root, 20).splitlines() or ["?"])[0] for tool in ("claude", "gh", "git")}
+    versions.update({"python": sys.version.split()[0], "codex plugin": codex.parent.parent.name if codex else "not installed",
+                     "coding-workflow plugin": L.running_version()})
+    env = [f"{k}: {v}" for k, v in versions.items()]
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for f in [Path("/etc/claude-code/managed-settings.json"), home / "settings.json",
+              *(d / ".claude" / x for d in (Path(root), wt) for x in ("settings.json", "settings.local.json"))]:
+        try:
+            j = json.loads(f.read_text())
+            env.append(f"\n== {f}\n" + json.dumps({k: j[k] for k in ("sandbox", "permissions") if k in j}, indent=1))  # never `env`: it can hold keys
+        except (OSError, ValueError, TypeError) as e:
+            env.append(f"\n== {f}: {'absent' if isinstance(e, FileNotFoundError) else 'unreadable'}")
+    put("env.txt", "\n".join(env), "versions, and the sandbox and permission settings of each settings file")
+    (bundle / "README.md").write_text(L.mask("\n".join(index) + "\n"))
+
+    last = calls[-1] if calls else None
+    failed = next((c for c in reversed(calls) if c["exit"] not in ("0", "?")), None)
+    cmd = failed or last
+    errors = [x.strip() for x in (failed["out"] if failed else "").splitlines() if L.CI_ERR.search(x) and not x.startswith("[exit ")]
+    error = errors[-1] if errors else s.get("first_fail") or "none found"
+
+    def one(x):  # masked before the cut, so a cut can never leave half a token
+        return " ".join(L.mask(str(x)).split())[:160]
+    print(bundle)
+    print(f"phase: {one(s.get('phase') or 'none (no state file)')}")
+    print("last command: " + (f"{one(cmd['command'])} ({'exit ' + cmd['exit'] if cmd['exit'].isdigit() else cmd['exit']})" if cmd else "none found"))
+    print(f"last error: {one(error)}")
+    print(f"CI: {ci}")
+    short = {k: (re.findall(r"\d+\.\d+[\w.+-]*", v) or [v])[0] for k, v in versions.items()}  # "gh version 2.1.0 (date)" -> 2.1.0
+    print("versions: " + one(", ".join(f"{k} {v}" for k, v in short.items())))
+
+
 def main():
     a = sys.argv[1:] or ["watch"]
     c = a[0]
@@ -1344,10 +1453,11 @@ def main():
     elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
         review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
     elif c == "run": run(a[1:])
+    elif c == "diagnose" and len(a) == 2: diagnose(pad(a[1]))
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":
