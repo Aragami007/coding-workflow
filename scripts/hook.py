@@ -13,10 +13,10 @@ LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.
 DEPDIRS = ("node_modules", ".venv", "venv", "site-packages", "dist", "__pycache__")
 # merge and push-to-main, at any command start, with or without the rtk prefix (rtk proxy runs the raw command)
 DENY = re.compile(r"(^|[;&|(\n])\s*(rtk\s+(proxy\s+)?)?(gh pr merge|git push\b[^;&|\n]*\bmain\b)")
-# a cw pr|review|issues|restack|ci call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
-CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues|restack|ci)\b([^;&|<>\n]*)""", re.I)
+# a cw pr|review|issues|restack|ci|sync call: python3 <...cw|$CW...> or a bare cw, at a command start (after rtk too)
+CW_CALL = re.compile(r"""(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:python3?\s+["']?[^\s"']*(?:/cw|\$\{?\w*CW\w*\}?|\bcw)["']?|cw)\s+(pr|review|issues|restack|ci|sync)\b([^;&|<>\n]*)""", re.I)
 # the one form the sandbox exclusion matches: nothing but the call itself
-CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack|ci)(?: [^;&|<>$`()\n]*)?$')
+CW_CANON = re.compile(r'^(?:rtk )?python3 "[^"$`]+/scripts/cw" (?:pr|review|issues|restack|ci|sync)(?: [^;&|<>$`()\n]*)?$')
 PIPE_TRIM = re.compile(r"(?<!\|)\|(?!\|)\s*(?:rtk\s+)?(?:head|tail)\b(?:[^|;&\n]|2>&1)*$")
 
 

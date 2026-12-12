@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|restack|next|review|ci|doctor|status|watch. Standard library only; safe to rerun."""
+"""cw start|clean|issues|pr|pr --docs|restack|sync|next|review|ci|doctor|status|watch. Standard library only; safe to rerun."""
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -97,10 +97,12 @@ def states(root):
             if not f.name.endswith(".cmd.log")] if d else []
 
 
+def live(s):
+    return bool(s.get("pid")) and Path(f"/proc/{s['pid']}").exists()
+
+
 def stalled(s):
-    pid = s.get("pid")
-    alive = bool(pid) and Path(f"/proc/{pid}").exists()
-    return not alive and L.now() - s.get("last_activity", 0) > 600 and s.get("phase") not in ("merged", "pr", "ci-pass") and not s.get("phase", "").startswith("blocked-")
+    return not live(s) and L.now() - s.get("last_activity", 0) > 600 and s.get("phase") not in ("merged", "pr", "ci-pass") and not s.get("phase", "").startswith("blocked-")
 
 
 def ago(t):
@@ -125,10 +127,40 @@ def title_of(root, n):
     return re.sub(r"^#\s*\d+:\s*", "", f.read_text().splitlines()[0]) if f else ""
 
 
-def watch(n=None, once=False):
+def sync_on_move(root):
+    """One poll of cw watch: record the origin/main tip, and the tickets at pr, ci or ci-pass, in the state dir. Run sync when the tip
+    moved, or when a ticket became eligible since the last poll (its PR was opened from a base that main has left). The sync lines,
+    or None when nothing ran. The first poll only records. A sync that cannot run (gh), or that skipped a ticket for now, records
+    nothing, so the next poll retries."""
+    try:
+        r = subprocess.run(["git", "ls-remote", "origin", "refs/heads/main"], cwd=root, capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    d = L.state_dir(root)
+    tip = r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() and d else ""
+    if not tip:
+        return None
+    f = d / "origin-main.tip"
+    last, *seen = f.read_text().split() if f.exists() else [""]
+    eligible = [x["ticket"] for x in states(root) if x.get("phase") in SYNC_PHASES]
+    lines, deferred = None, False
+    if last and (tip != last or set(eligible) - set(seen)):
+        try:
+            lines, _, deferred = sync_run(root)
+        except SystemExit as e:
+            return [f"sync: {e.code}"]
+    if not deferred:
+        f.write_text(" ".join([tip, *eligible]))
+    return lines
+
+
+def watch(n=None, once=False, auto_sync=True):
     root = repo()
-    tick, nxt = 0, ""
+    tick, nxt, synced = 0, "", []
     while True:
+        if auto_sync and tick % 6 == 0:
+            synced = sync_on_move(root) or synced  # the last sync's lines stay on screen until the next one
         ss = states(root)
         if tick % 6 == 0 and shutil.which("gh"):  # poll gh every ~30s
             for s in ss:
@@ -163,6 +195,8 @@ def watch(n=None, once=False):
                            + ("  worktree left behind" if s.get("merged") and Path(s.get("worktree", "/x")).exists() else ""))
         if tick % 6 == 0:
             nxt = L.next_step(root)
+        if synced:
+            out += ["\nlast sync (origin/main moved):"] + [f"  {x}" for x in "\n".join(synced).splitlines()]
         out.append("\n" + nxt)
         if once:
             print("\n".join(out)); return
@@ -354,6 +388,14 @@ def restack(n):
             sys.exit(f"cw: {branch} has merge commits above blocker {b}; a rebase would drop their edits. Rebase by hand, then rerun")
         L.update(root, n, restack_old=old, restack_remote=remote or "")
         r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "rebase", "--onto", m, base], cwd=wt, capture_output=True, text=True)
+        pj, mv = ".claude-plugin/plugin.json", git("show", f"origin/main:.claude-plugin/plugin.json")
+        for _ in range(50):  # a generated version commit (cw pr) may conflict with main's newer version: the version is set again below
+            if not r.returncode or git("diff", "--name-only", "--diff-filter=U")[1].splitlines() != [pj] or mv[0] \
+                    or not version_only_merge(wt, json.loads(mv[1])["version"].encode()):
+                break
+            git("add", "--", pj)
+            r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "rebase", "--continue"], cwd=wt, capture_output=True, text=True,
+                               env={**os.environ, "GIT_EDITOR": "true"})
         if r.returncode:
             files = git("diff", "--name-only", "--diff-filter=U")[1] or (r.stderr or r.stdout).strip()
             git("rebase", "--abort")
@@ -366,6 +408,16 @@ def restack(n):
     if already and remote == new:
         print(f"cw: {branch} is already on origin/main and pushed; nothing to do")
     else:
+        pj, v = ".claude-plugin/plugin.json", L.version_above(wt)  # one patch above main's, committed alone, as cw pr does
+        if v and (wt / pj).is_file():
+            txt = (wt / pj).read_bytes()
+            (wt / pj).write_bytes(L.set_version(txt, v.encode()))
+            if (wt / pj).read_bytes() != txt:
+                r = subprocess.run(["git", "commit", "-q", "-m", f"Version {v}", "--", pj], cwd=wt, capture_output=True, text=True)
+                if r.returncode:
+                    (wt / pj).write_bytes(txt)
+                    sys.exit(f"cw: version commit failed: {(r.stderr or r.stdout).strip()}\nold tip {old}, rebased tip {new}. To undo: git -C {wt} reset --hard {old}")
+                new = rev("HEAD")
         r = subprocess.run(["./check", "full"], cwd=wt, capture_output=True, text=True) if (wt / "check").exists() else None
         if r is None or r.returncode:
             print(((r.stdout + r.stderr).strip() if r else "no ./check in the worktree") + f"\ncw: ./check full failed after the restack; nothing pushed.\n"
@@ -392,6 +444,205 @@ def restack(n):
         if r.returncode:
             sys.exit(f"cw: gh pr edit --base main failed: {(r.stderr or r.stdout).strip()}")
     print(f"old tip {old}\nnew tip {new}\nPR: {prs[0].get('url', '') if prs else 'no open PR'}")
+
+
+SYNC_PHASES = ("pr", "ci", "ci-pass")
+
+
+def version_only_merge(wt, ver):
+    """Resolve an unmerged plugin.json whose only conflict is the version: merge the three stages with the version masked,
+    then write `ver` (bytes) as the version. True when the file was written (not staged); False when anything else
+    conflicts or a stage is missing."""
+    blobs = [subprocess.run(["git", "show", f":{i}:{L.PLUGIN_JSON}"], cwd=wt, capture_output=True) for i in (2, 1, 3)]  # ours, base, theirs
+    if any(b.returncode for b in blobs):
+        return False
+    with tempfile.TemporaryDirectory(prefix="cw-sync-") as tmp:
+        names = [str(Path(tmp) / x) for x in ("ours", "base", "theirs")]
+        for f, b in zip(names, blobs):
+            Path(f).write_bytes(L.set_version(b.stdout, b"V"))
+        r = subprocess.run(["git", "merge-file", "-p", *names], capture_output=True)
+    if r.returncode:
+        return False
+    (wt / L.PLUGIN_JSON).write_bytes(L.set_version(r.stdout, ver))
+    return True
+
+
+def sync_lock(root, n):
+    """The lock file of ticket n's sync, taken, so that cw watch and a manual run never work in one worktree at once;
+    None when a live sync holds it. A lock left by a dead process is taken over."""
+    f = L.state_dir(root) / f"{n}.sync.lock"
+    for _ in range(2):
+        try:
+            fd = os.open(f, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            return f
+        except FileExistsError:
+            pid = f.read_text().strip() if f.exists() else ""
+            if pid and Path(f"/proc/{pid}").exists():
+                return None
+            f.unlink(missing_ok=True)
+    return None
+
+
+def sync_ticket(root, n):
+    """cw sync for one ticket: (output lines, ok). ok: True = done or nothing to do, False = blocked or failed for good,
+    None = deferred (a live session, uncommitted work, a failed lookup): cw watch asks again at its next poll."""
+    out, branch, s = [], f"ticket/{n}", L.load(root, n)
+    wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    say = lambda m: out.append(f"{n}: {m}")
+    phase = s.get("phase") or "none"
+    if phase not in SYNC_PHASES:
+        say(f"skipped: phase is {phase}; sync handles {', '.join(SYNC_PHASES)}")
+        return out, True
+    lock = sync_lock(root, n)
+    if not lock:
+        say("skipped: another sync of this ticket is running")
+        return out, None
+    try:
+        s = L.load(root, n)
+        if live(s):
+            say(f"skipped: its session is live (pid {s['pid']})")
+        elif not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
+            say(f"skipped: no worktree with {branch} checked out")
+            return out, True
+        elif L.stray(wt) or L._rev(wt, "MERGE_HEAD"):
+            say(f"skipped: uncommitted changes or a merge in progress ({(L.stray(wt) or ['?? MERGE_HEAD'])[0][3:]})")
+        else:
+            return sync_merge(root, n, wt, phase, say, out)
+        return out, None
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def sync_merge(root, n, wt, phase, say, out):
+    branch, pj = f"ticket/{n}", L.PLUGIN_JSON
+    git = lambda *a: L.sh(["git", *a], wt)
+    anc = lambda x, y: L._is_ancestor(wt, x, y)
+    prs = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,baseRefName", "--limit", "1"], root, None)
+    if prs is None:
+        say("skipped: the PR lookup failed")
+        return out, None
+    if not prs:
+        say("skipped: no open PR")
+        return out, True
+    url = prs[0].get("url", "")
+    r = subprocess.run(["git", "fetch", "-q", "origin"], cwd=wt, capture_output=True, text=True)
+    if r.returncode:
+        say(f"skipped: git fetch origin failed: {(r.stderr or r.stdout).strip()}")
+        return out, None
+    old, m, remote = L._rev(wt, "HEAD"), L._rev(wt, "origin/main"), L._rev(wt, f"origin/{branch}")
+    if not m:
+        say("skipped: origin/main does not exist")
+        return out, True
+    if remote != old:  # the PR is the remote branch: sync never publishes commits that were not pushed, or merges into a branch that moved
+        say(f"skipped: {branch} ({old[:9]}) differs from origin/{branch} ({(remote or 'missing')[:9]}); push or reset it first")
+        return out, None
+    try:
+        base = L.base_branch(root, n)
+    except L.NoBase as e:
+        say(f"skipped: {e}")
+        return out, True
+    if base != "main":
+        say(f"skipped: stacked on {base}, whose PR has not merged")
+        return out, True
+    for b in (x.zfill(3) for x in L.blockers_of(wt, n)):  # a merged blocker: the branch still holds its commits, so Restack, never a merge
+        mg = L.gh_json(["pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "headRefOid,baseRefName", "--limit", "1"], root, None)
+        if mg is None:  # not "no merged PR": a merge now could leave the ticket unable to restack
+            say(f"skipped: the PR lookup of blocker #{b} failed")
+            return out, None
+        oid = mg[0].get("headRefOid") if mg else None
+        if mg and mg[0].get("baseRefName") == "main" and (prs[0].get("baseRefName") == f"ticket/{b}" or (oid and anc(oid, old) and not anc(oid, m))):
+            r = subprocess.run([sys.executable, os.path.realpath(__file__), "restack", n], cwd=root, capture_output=True, text=True)
+            say(f"stacked on merged blocker #{b}: cw restack {n} {'finished' if r.returncode == 0 else 'failed'}")
+            out += ["  " + x for x in (r.stdout + r.stderr).strip().splitlines()]
+            return out, r.returncode == 0
+    if anc(m, old):
+        say("up to date with origin/main")
+        return out, True
+    if L.stray(wt):  # edited since the first look: Git would refuse the merge, and nothing here may touch those edits
+        say(f"skipped: uncommitted changes ({L.stray(wt)[0][3:]})")
+        return out, None
+
+    state = {"merge": False, "commit": None}
+
+    def rollback():  # undo only what this sync made: an edit or a commit made meanwhile stays
+        if state["merge"]:
+            git("merge", "--abort")
+        elif state["commit"] and L._rev(wt, "HEAD") == state["commit"]:
+            git("reset", "--keep", old)
+
+    def block(why):  # the user decides
+        rollback()
+        L.update(root, n, phase="blocked-sync", last_activity=L.now())
+        now = L._rev(wt, "HEAD")
+        out.extend([f"{n}: blocked: {why}", f"{n}: PR: {url}",
+                    f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: cw status set {n} phase={phase}" if now == old
+                    else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog (git reset --hard {old} undoes the sync), then: cw status set {n} phase={phase}"])
+        return out, False
+
+    clash = [f for f in git("diff", "--name-only", "--no-renames", "--diff-filter=A", old, m)[1].splitlines() if (wt / f).exists()]
+    if clash:  # clean tree: a file there is ignored by git, and a merge would overwrite it
+        return block("the merge would overwrite local files, ignored by git, that main now tracks:\n" + "\n".join(clash))
+    v = L.version_above(wt)  # None when origin/main has no plugin.json: no version step
+    try:
+        r = subprocess.run(["git", "merge", "--no-commit", "--no-ff", "origin/main"], cwd=wt, capture_output=True, text=True)
+        state["merge"] = bool(L._rev(wt, "MERGE_HEAD"))
+        if r.returncode:
+            files = git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
+            if files != [pj] or not v or not version_only_merge(wt, v.encode()):
+                return block("merging origin/main conflicts" + (f" in:\n{chr(10).join(files)}" if files else f": {(r.stderr or r.stdout).strip()}"))
+        if v and (wt / pj).is_file():  # also a manifest that main brought in
+            txt = (wt / pj).read_bytes()
+            (wt / pj).write_bytes(L.set_version(txt, v.encode()))
+            try:
+                good = json.loads((wt / pj).read_bytes())["version"] == v
+            except (ValueError, KeyError, TypeError):
+                good = False
+            if not good:
+                return block(f"{pj} has no valid version after the merge")
+            git("add", "--", pj)
+        r = subprocess.run(["git", "commit", "-q", "-m", f"Merge origin/main into {branch}"], cwd=wt, capture_output=True, text=True)
+        if r.returncode:
+            return block(f"merge commit failed: {(r.stderr or r.stdout).strip()}")
+        state["merge"], state["commit"] = False, L._rev(wt, "HEAD")
+        try:
+            r, why = (subprocess.run(["./check", "full"], cwd=wt, capture_output=True, text=True), None) if (wt / "check").exists() else (None, None)
+        except OSError as e:  # not executable
+            r, why = None, f"./check cannot run: {e}"
+        if r is None or r.returncode:
+            tail = "\n".join(((r.stdout + r.stderr).strip() if r else why or "no ./check in the worktree").splitlines()[-30:])
+            return block(f"./check full failed after the merge; nothing pushed\n{tail}")
+        r = subprocess.run(["git", "push", "--no-follow-tags", "origin", f"{state['commit']}:refs/heads/{branch}"], cwd=wt, capture_output=True, text=True)  # the commit that passed
+        if r.returncode:
+            return block(f"push rejected; nothing pushed: {(r.stderr or r.stdout).strip()}")
+    except Exception as e:
+        return block(f"unexpected error: {e!r}")
+    except BaseException:  # Ctrl+C in the check: the branch goes back before cw stops
+        rollback()
+        raise
+    say(f"merged origin/main ({m[:9]}){f', version {v}' if v else ''}, pushed {state['commit'][:9]}; PR: {url}")
+    return out, True
+
+
+def sync_run(root, only=None):
+    """(lines, fine, deferred) of cw sync: ticket `only`, or every ticket with a state file. fine: no ticket blocked or failed;
+    deferred: some ticket was skipped for now and wants another try."""
+    L.need_gh(root)
+    nums = [only] if only else [s["ticket"] for s in states(root)]
+    lines, fine, deferred = [], True, False
+    for n in nums:
+        o, ok = sync_ticket(root, n)
+        lines += o
+        fine, deferred = fine and ok is not False, deferred or ok is None
+    return lines or ["no tickets"], fine, deferred
+
+
+def sync(n=None):
+    """Bring open ticket PRs that are behind main up to date (merge, no force). Runs outside the sandbox (fetch, push, gh)."""
+    lines, fine, _ = sync_run(repo(), n)
+    print("\n".join(lines))
+    sys.exit(0 if fine else 1)
 
 
 def ci(n, log=False):
@@ -759,7 +1010,7 @@ def status(args):
             adv = f" · adv {L.advisor_total(s)}" if s.get("advisor") else ""
             print(f"{t[0]} · {s.get('phase', '-')} · check {s.get('check', '-')}{adv}")
     else:
-        watch(args[0] if args[0] != "show" else None, once=True)
+        watch(args[0] if args[0] != "show" else None, once=True, auto_sync=False)  # a status query never pushes
 
 
 def main():
@@ -771,6 +1022,7 @@ def main():
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
     elif c == "pr" and len(a) == 2: pr(pad(a[1]))
     elif c == "restack" and len(a) == 2: restack(pad(a[1]))
+    elif c == "sync" and len(a) in (1, 2): sync(pad(a[1]) if len(a) == 2 else None)
     elif c == "issues": L.need_gh(repo()); print("\n".join(L.sync_issues(repo())))
     elif c == "next": print(L.next_step(repo()))
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
@@ -780,7 +1032,7 @@ def main():
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
+    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | doctor | status set NNN k=v.. | status line | watch [NNN]")
 
 
 if __name__ == "__main__":

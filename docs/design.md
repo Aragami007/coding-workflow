@@ -277,6 +277,7 @@ feature: rate-limiting        5/8 tickets merged  ██████████
 - **Status line:** each session's footer reads the same file, as in `006 · red · check fail`.
 - **Notifications:** the Stop hook calls `notify-send` only when you're needed: three check failures in a row, a decision needed, a PR ready.
 - **Stall detection:** no activity for 10 minutes and no live session marks the ticket `stalled`.
+- **Sync:** `cw watch` runs `cw sync` when the `origin/main` tip moves, or when a ticket reaches `pr`, `ci` or `ci-pass` after the last poll. Sync handles only those tickets, with a clean worktree and no live session. It merges `origin/main` (never a rebase, never a force push), sets the plugin version one patch above main's, runs `./check full` and pushes the commit that passed. A real conflict or a failing check leaves the branch as it was and sets `blocked-sync`. A stacked ticket whose blocker has merged goes to `cw restack` instead.
 
 ## Implementation plan
 
@@ -321,5 +322,7 @@ Deferred to version 1.1: `/code:hillclimb` (double baseline, Explain the Number)
 ## Known gaps
 
 - **A ticket stacks on one unmerged blocker at most.** With several blockers, `cw start` waits until all but one have merged; `cw restack` follows the blocker whose branch the PR targets.
+- **`cw sync` runs the ticket's own `./check full` outside the sandbox, with the user's credentials.** `cw restack` does the same. A ticket that changes a test or check script runs that code on the user's machine when `cw watch` syncs it.
+- **`cw sync` cannot always restore the old tip.** If a failed check left tracked files that stop `git reset --keep`, sync leaves the merge commit in place, sets `blocked-sync` and prints the `git reset --hard` command that undoes it.
 - **Stacked tickets assume the blocker merges with a merge commit.** After a squash or rebase merge, rebase the dependent ticket onto main before its next Stop, or the review base includes the blocker's commits.
 - **Codex runs outside the sandbox.** `codex-companion.mjs` is in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.

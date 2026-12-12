@@ -29,8 +29,8 @@ Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`).
      2. Otherwise check the base (below), reproduce the failure, fix it inside `May edit` (`phase=fixing`) and commit with the check evidence.
      3. Before the push: every fix gets step 6 again, a test-only fix too (any committed change makes the review stale, and the PR command refuses a stale review). A test-only fix also gets the line `CI fix: <one line>` added to `<state_dir>/NNN.pr.md`.
      4. Run the step 7 push command (it pushes, updates the PR body and adds no second PR), then step 8 again.
-   - Check the base: run `gh pr view <PR number> --json mergeable,mergeStateStatus` (read only). `CONFLICTING` or `BEHIND` means main moved under the PR: stop.
-   - To stop, run `cw status set NNN phase=blocked-ci`, then print: the failing check, its error lines, what you tried, the PR link and one suggested next step. Stop after 2 failed fix attempts, when the log cannot be read, when the fix needs edits outside `May edit`, or when main moved.
+   - Check the base: run `gh pr view <PR number> --json mergeable,mergeStateStatus` (read only). `CONFLICTING` means main moved under the PR: stop. `BEHIND` is neither a stop nor a failure to fix: do not rerun, fix or set `blocked-ci` for it. Leave `phase=ci`, end the build, and report that `cw sync` will merge main once this session has exited (`cw watch` or the user runs it; it skips a live session, so do not run it yourself).
+   - To stop, run `cw status set NNN phase=blocked-ci`, then print: the failing check, its error lines, what you tried, the PR link and one suggested next step. Stop after 2 failed fix attempts, when the log cannot be read, when the fix needs edits outside `May edit`, or when the PR is `CONFLICTING`.
 
 Reuse this worktree and branch for every later fix.
 
