@@ -257,6 +257,21 @@ o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a mod
 # only the root manifest is exempt: a manifest of the same name in another folder is code
 scfix; FP=$(scfp); mkdir -p "$T/sc/fixtures/.claude-plugin"; printf '{"version": "1"}\n' > "$T/sc/fixtures/.claude-plugin/plugin.json"; sg add -A; sg commit -qm "a fixture manifest"
 o=$(scx x "Spec compliance: pass $FP"); [ $? = 1 ] && ok "spec-compliance: a plugin.json in another folder is part of the fingerprint" || bad "spec-compliance other manifest: $o"
+# 040: check-spec-compliance.sh hashes the head ref it is given, not the checked-out HEAD; with no local ref of that name it uses origin/<head>
+scfix; FP=$(scfp); sg checkout -q main
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance hashes the head it is given, not HEAD" || bad "spec-compliance given head: $o"
+sg update-ref refs/remotes/origin/ticket/050 ticket/050; sg branch -q -D ticket/050
+o=$(scx x "Spec compliance: pass $FP"); [ $? = 0 ] && ok "spec-compliance falls back to origin/<head> when there is no local ref" || bad "spec-compliance origin head: $o"
+o=$(scx x "Spec compliance: pass $FP" ticket/999); [ $? = 1 ] && echo "$o" | grep -q 'ticket/999' && ok "spec-compliance names a head that does not exist" || bad "spec-compliance missing head: $o"
+# 040: the fingerprint splits patch records on LF only: an edit after a bare CR is never mistaken for a header
+scfix; printf 'a\r@@ one\n' >> "$T/sc/src/a.txt"; sg commit -qam cr1; F1=$(scfp); sed -i 's/@@ one/@@ two/' "$T/sc/src/a.txt"; sg commit -qam cr2; F2=$(scfp)
+[ -n "$F1" ] && [ "$F1" != "$F2" ] && ok "fingerprint: an edit after a bare CR is a change" || bad "bare CR: $F1 $F2"
+# 040: a mode-only change of plugin.json keeps its fingerprint across a version bump
+scfix; chmod +x "$T/sc/.claude-plugin/plugin.json"; sg commit -qam mode; F1=$(scfp); sed -i 's/0.2.12/0.2.13/' "$T/sc/.claude-plugin/plugin.json"; sg commit -qam "Version 0.2.13"; F2=$(scfp)
+[ -n "$F1" ] && [ "$F1" = "$F2" ] && ok "fingerprint: a mode-only manifest change keeps it across a version bump" || bad "mode and version: $F1 $F2"
+# 040: path quoting is pinned: a local core.quotePath=false does not change the fingerprint
+scfix; printf 'x\n' > "$T/sc/src/$(printf '\303\251').txt"; sg add -A; sg commit -qm nonascii; F1=$(scfp); sg config core.quotePath false; F2=$(scfp)
+[ -n "$F1" ] && [ "$F1" = "$F2" ] && ok "fingerprint: core.quotePath=false does not change it" || bad "quotePath: $F1 $F2"
 rm -rf "$T/sc" "$T/sc.body"
 # scripts/validate.sh (013 filter, run by CI): accepts the CLAUDE.md-at-root warning only (fixture repo, stub claude)
 cv() { printf '#!/bin/sh\ncat <<'"'"'J'"'"'\n%s\nJ\nexit %s\n' "$1" "$2" > "$T/vb/claude"; chmod +x "$T/vb/claude"; }
@@ -358,9 +373,10 @@ cwx() { (cd "$T" && PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" "
 expect "cw pr without a body file fails clearly" 1 cwx pr 012
 cwx pr 012 2>&1 | grep -q "012.pr.md" && ok "cw pr names the missing body file" || bad "cw pr missing-body message"
 printf '## Summary\nx\n' > "$SD/012.pr.md"
+git branch ticket/012 HEAD; S12=$(git rev-parse ticket/012)
 o=$(cwx pr 012); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q 'https://example.test/pull/7' && ok "cw pr prints the PR URL" || bad "cw pr: rc=$rc $o"
-grep -q '^git push origin ticket/012:ticket/012$' "$T/git.log" && ok "cw pr pushes ticket/012 without -u (sandbox protects .git/config)" || bad "push: $(cat "$T/git.log")"
+grep -q "^git push origin $S12:refs/heads/ticket/012$" "$T/git.log" && ok "cw pr pushes the validated commit to refs/heads/ticket/012 without -u (sandbox protects .git/config)" || bad "push: $(cat "$T/git.log")"
 grep -q "^gh pr create --base main --head ticket/012 --title 012: pr demo --body-file $SD/012.pr.md$" "$T/gh.log" && ok "cw pr create args: base, head, title, body-file" || bad "pr create: $(cat "$T/gh.log")"
 [ "$(grep -c 'Closes #12' "$SD/012.pr.md")" = 1 ] && ok "cw pr appends Closes #12" || bad "Closes line: $(cat "$SD/012.pr.md")"
 o=$(cwx pr 012); rc=$?
@@ -434,47 +450,86 @@ pvfix "$T/pvc" yes; rm -f "$T/gh.created"
 printf '{\r\n  "name": "x",\r\n  "version": "0.2.12"\r\n}\r\n' > "$T/pvc/.worktrees/ticket-040/.claude-plugin/plugin.json"; git -C "$T/pvc/.worktrees/ticket-040" commit -qam "crlf manifest"
 o=$(pvcw "$T/pvc"); rc=$?; git --git-dir="$T/pvc.git" show ticket/040:.claude-plugin/plugin.json > "$T/pvc.json"
 [ $rc = 0 ] && grep -q '"version": "0.2.15"' "$T/pvc.json" && [ "$(grep -c $'\r' "$T/pvc.json")" = 4 ] && ok "cw pr keeps CRLF line endings when it sets the version" || bad "crlf version: rc=$rc $o $(od -c "$T/pvc.json")"
+# 040: cw pr pushes the commit it validated; a commit that lands meanwhile makes it refuse (the shim commits right after the version fetch)
+mkdir -p "$T/lbin"; cp "$T/bin/gh" "$T/lbin/gh"
+printf '#!/bin/sh\n%s "$@"; rc=$?\nif [ "$1" = fetch ] && [ -n "${LATE:-}" ]; then %s -C "$LATE" commit -q --allow-empty -m late; fi\nexit $rc\n' "$REAL_GIT" "$REAL_GIT" > "$T/lbin/git"; chmod +x "$T/lbin/git"
+pvfix "$T/plate" yes; rm -f "$T/gh.created"
+o=$(cd "$T/plate" && LATE="$T/plate/.worktrees/ticket-040" PATH="$T/lbin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" pr 040 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'moved' && ! git --git-dir="$T/plate.git" rev-parse -q --verify ticket/040 >/dev/null && ok "cw pr refuses when a commit lands after it validated, and pushes nothing" || bad "late commit: rc=$rc $o"
+# 040: cw pr and cw review share a per-ticket lock; cw pr re-reads the recorded verdict under it
+pvfix "$T/pl" yes; rm -f "$T/gh.created" "$T/lock.held"; PBL="$T/pl/.git/coding-workflow/state/040.pr.md"; pvstate "$T/pl" spec_verdict=pass spec_fingerprint="$(pvfp "$T/pl")"
+python3 - "$T/pl/.git/coding-workflow/state" "$T/lock.held" <<'PY' &
+import fcntl, json, sys, time
+d, mark = sys.argv[1:]
+f = open(d + "/040.lock", "w"); fcntl.flock(f, fcntl.LOCK_EX); open(mark, "w").close()
+time.sleep(1.5)  # a review in progress: it records a fail, then lets go
+s = json.load(open(d + "/040.json")); s.update(spec_verdict="fail", spec_reasons="a concurrent review failed it"); json.dump(s, open(d + "/040.json", "w"))
+PY
+HP=$!; while [ ! -e "$T/lock.held" ]; do sleep 0.05; done
+o=$(pvcw "$T/pl"); rc=$?; wait $HP
+[ $rc = 0 ] && grep -qx 'Spec compliance: fail: a concurrent review failed it' "$PBL" && ! grep -q 'Spec compliance: pass' "$PBL" && ok "cw pr waits for a concurrent cw review and writes the verdict it recorded, never an older pass" || bad "lock: rc=$rc $o $(cat "$PBL")"
+# 040: a first verdict on a PR whose state predates pr_body_core replaces only the Spec compliance line of the live body
+pvfix "$T/pc" yes; touch "$T/gh.created"; PBC="$T/pc/.git/coding-workflow/state/040.pr.md"; printf '## Summary\nx\n\n' > "$PBC"; DC=$(sha256sum "$PBC" | cut -d' ' -f1)
+pvstate "$T/pc" pr=7 pr_body="$DC" spec_verdict=pass spec_fingerprint="$(pvfp "$T/pc")"; : > "$T/gh.log"; printf 'Summary\nA remote edit\n' > "$T/gh.live"; pvcw "$T/pc" >/dev/null
+LV="$T/pc/.git/coding-workflow/state/040.pr.live.md"
+grep -q "^gh pr edit 7 --body-file $LV$" "$T/gh.log" && grep -qx 'A remote edit' "$LV" && grep -q '^Spec compliance: pass ' "$LV" && ok "a first verdict on a PR without pr_body_core replaces only the Spec compliance line of the live body" || bad "no pr_body_core: $(cat "$T/gh.log") $(cat "$LV" 2>&1)"
+rm -f "$T/gh.live" "$T/gh.created"
 # cw review: stub node, fake companions (1.0.10 must beat 1.0.9)
 for v in 1.0.9 1.0.10; do mkdir -p "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts"; : > "$T/home/.claude/plugins/cache/openai-codex/codex/$v/scripts/codex-companion.mjs"; done
 cat > "$T/nodejson.py" <<'PYJ'
 import json, os
 so = os.environ.get("SPEC_OUT")  # the entries of next_steps, one per line, a "- " bullet optional; unset: a pass
 steps = ["spec: pass"] if so is None else [s[2:] if s.startswith("- ") else s for s in so.split("\n") if s]
-if os.environ.get("NODE_RAW"):
+LIMIT = "You've hit your usage limit. Upgrade to Pro, or try again at 4:15 PM."
+if os.environ.get("NODE_LIMIT_RAW"):
+    print(json.dumps({"review": "Adversarial Review", "result": None, "parseError": "bad json", "rawOutput": LIMIT}))
+elif os.environ.get("NODE_RAW"):
     print(json.dumps({"review": "Adversarial Review", "result": None, "parseError": "bad json", "rawOutput": "- spec: pass"}))
 else:
-    print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [], "next_steps": steps}}))
+    f = {"severity": "low", "title": "stub finding", "file": "src/x.py", "line_start": 3, "body": "stub body"}
+    print(json.dumps({"review": "Adversarial Review", "result": {"verdict": "approve", "summary": "stub", "findings": [f], "next_steps": steps}}))
 PYJ
 cat > "$T/bin/node" <<NODE
 #!/bin/sh
 echo "node \$*" >> "$T/node.log"
-case "\$*" in *adversarial-review*) [ -z "\${NODE_COMMIT:-}" ] || { echo moved > "\$NODE_COMMIT/src/moved2.py"; git -C "\$NODE_COMMIT" add src; git -C "\$NODE_COMMIT" commit -q -m moved2; }; python3 "$T/nodejson.py"; exit \${NODE_RC:-0};; esac
+case "\$*" in *adversarial-review*) [ -z "\${NODE_LIMIT:-}" ] || { echo "You've hit your usage limit. Upgrade to Pro, or try again at 4:15 PM." >&2; exit 1; }; [ -z "\${NODE_COMMIT:-}" ] || { echo moved > "\$NODE_COMMIT/src/moved2.py"; git -C "\$NODE_COMMIT" add src; git -C "\$NODE_COMMIT" commit -q -m moved2; }; python3 "$T/nodejson.py"; exit \${NODE_RC:-0};; esac
 echo "REVIEW OUT in \$(pwd)"
 exit \${NODE_RC:-0}
 NODE
 chmod +x "$T/bin/node"
+r1() { python3 -c "import json;print(json.load(open('$SD/001.json')).get('$1',''))"; }
 : > "$T/node.log"; want=$(git -C "$W" merge-base main HEAD); comp="$T/home/.claude/plugins/cache/openai-codex/codex/1.0.10/scripts/codex-companion.mjs"
 o=$(cwx review 001); rc=$?
-[ $rc = 0 ] && echo "$o" | grep -q "^REVIEW OUT in $W$" && ok "cw review prints stdout verbatim, runs in the worktree" || bad "cw review: rc=$rc $o"
-grep -qx "node $comp review --wait --base $want" "$T/node.log" && ok "cw review: newest companion, --wait --base <merge-base>" || bad "review args: $(cat "$T/node.log")"
+[ $rc = 0 ] && echo "$o" | grep -q 'stub finding' && echo "$o" | grep -q 'stub body' && ok "cw review prints the findings in readable form" || bad "cw review: rc=$rc $o"
+[ "$(grep -c '^node ' "$T/node.log")" = 1 ] && grep -q "^node $comp adversarial-review --json --wait --base $want " "$T/node.log" && ! grep -q "^node $comp review " "$T/node.log" && ok "cw review of a Claude build calls the companion once: adversarial-review, never review then adversarial-review" || bad "one call: $(cat "$T/node.log")"
+grep -q 'Code review' "$T/node.log" && grep -q 'GLOSSARY.md' "$T/node.log" && grep -q 'May edit' "$T/node.log" && grep -q 'Spec compliance' "$T/node.log" && ok "the one focus asks for the code review (correctness, naming, scope) and the spec verdict" || bad "one focus: $(cat "$T/node.log")"
+! grep -q -- '--effort' "$T/node.log" && ok "cw review never passes --effort: the companion's review commands take none (it would join the focus text)" || bad "effort passed: $(cat "$T/node.log")"
 : > "$T/node.log"; cwx review 001 --adversarial "auth flow" >/dev/null
-grep -qx "node $comp adversarial-review --wait --base $want auth flow" "$T/node.log" && ok "cw review --adversarial passes the focus" || bad "adversarial args: $(cat "$T/node.log")"
+[ "$(grep -c '^node ' "$T/node.log")" = 1 ] && grep -q "^node $comp adversarial-review --json --wait --base $want .*Spec compliance.*auth flow" "$T/node.log" && [ "$(r1 spec_verdict)" = pass ] && ok "cw review --adversarial adds the focus to the one call and still records the verdict" || bad "adversarial args: $(cat "$T/node.log") verdict=$(r1 spec_verdict)"
 (cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
 o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
-# 030: after the plain review, cw review runs a spec-compliance pass and records verdict, reasons and fingerprint
-r1() { python3 -c "import json;print(json.load(open('$SD/001.json')).get('$1',''))"; }
+# 030/040: the one review call records verdict, reasons and fingerprint
 wfp() { FPDIR="$W" fpl "$(git -C "$W" merge-base main HEAD)"; }
 wcommit() { echo "$1" > "$W/src/spec$1.py"; git -C "$W" add src; git -C "$W" commit -qm "spec$1"; }
 H0=$(git -C "$W" rev-parse HEAD); : > "$T/node.log"; o=$(cwx review 001); rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = pass ] && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && [ -n "$(wfp)" ] && ok "cw review records a pass with the fingerprint of the diff" || bad "spec pass: rc=$rc verdict=$(r1 spec_verdict) fp=$(r1 spec_fingerprint) want=$(wfp) $o"
-[ "$(wc -l < "$T/node.log")" = 2 ] && sed -n 1p "$T/node.log" | grep -qx "node $comp review --wait --base $want" && sed -n 2p "$T/node.log" | grep -q "^node $comp adversarial-review --json --wait --base $want .*docs/tickets/001-demo.md.*docs/specs/demo.md.*spec: fail: <reasons" && ok "cw review runs the plain review, then the focus pass naming the ticket, the spec and the final line" || bad "spec pass args: $(cat "$T/node.log")"
-echo "$o" | grep -q 'REVIEW OUT' && echo "$o" | grep -q 'spec compliance: pass' && ok "cw review prints the review and the verdict" || bad "spec pass output: $o"
+[ "$(grep -c '^node ' "$T/node.log")" = 1 ] && grep -q "^node $comp adversarial-review --json --wait --base $want .*docs/tickets/001-demo.md.*docs/specs/demo.md.*spec: fail: <reasons" "$T/node.log" && ok "the one call names the ticket, the spec and the final line" || bad "spec pass args: $(cat "$T/node.log")"
+echo "$o" | grep -q 'stub finding' && echo "$o" | grep -q 'spec compliance: pass' && ok "cw review prints the findings and the verdict" || bad "spec pass output: $o"
+# 040: the first review is full; a later one of the same ticket gets the previous findings and the diff since the last reviewed commit
+! grep -q 'Previous review findings' "$T/node.log" && ! grep -q 'since the last reviewed commit' "$T/node.log" && ok "the first review of a ticket is a full review" || bad "first review not full: $(cat "$T/node.log")"
+[ "$(r1 spec_tip)" = "$(git -C "$W" rev-parse HEAD)" ] && grep -q 'stub finding' <<<"$(r1 spec_findings)" && ok "a recorded review keeps its findings and reviewed commit in the state" || bad "spec_findings/spec_tip: $(r1 spec_tip) $(r1 spec_findings)"
+o=$(cd "$T" && python3 "$P/scripts/cw" status set 001 spec_findings=x 2>&1); rc=$?; [ $rc != 0 ] && echo "$o" | grep -q 'spec_findings' && ok "cw status set refuses spec_findings" || bad "status set spec_findings: rc=$rc $o"
+wcommit 41; : > "$T/node.log"; o=$(cwx review 001); rc=$?
+[ $rc = 0 ] && [ "$(grep -c '^node ' "$T/node.log")" = 1 ] && grep -q 'Previous review findings' "$T/node.log" && grep -q 'stub finding' "$T/node.log" && grep -q 'since the last reviewed commit' "$T/node.log" && grep -q 'src/spec41.py' "$T/node.log" && ok "the second review passes the previous findings and the diff since the last reviewed commit" || bad "second review: rc=$rc $(cat "$T/node.log")"
+grep -q 'spec: fail: <reasons' "$T/node.log" && [ "$(r1 spec_fingerprint)" = "$(wfp)" ] && ok "the second review still ends with the spec verdict and its fingerprint covers the whole ticket diff" || bad "second review verdict: $(r1 spec_fingerprint) $(wfp)"
+seed "$T" 001 spec_tip=0123456789abcdef0123456789abcdef01234567; : > "$T/node.log"; cwx review 001 >/dev/null
+! grep -q 'Previous review findings' "$T/node.log" && ok "a reviewed commit that is not an ancestor of HEAD (restack, rebase) gets a full review" || bad "non-ancestor tip: $(cat "$T/node.log")"
+git -C "$W" reset -q --hard "$H0"; seed "$T" 001 spec_tip= spec_findings=
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "no test for the empty case" ] && [ "$(r1 phase)" = fixing ] && ok "a fail verdict records the reasons, sets phase=fixing and exits 0" || bad "spec fail: rc=$rc $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "the same diff failing again is not a second fix attempt" || bad "same fp twice: $(r1 phase)"
-wcommit 1; SPEC_OUT='- spec: fail: still no test' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "fix attempt 1 fails: still fixing" || bad "fix 1: $(r1 phase)"
-wcommit 2; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && ok "2 failed fix attempts: phase=blocked-review, and cw review says so" || bad "fix 2: $(r1 phase) $o"
+wcommit 1; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && echo "$o" | grep -q '1 fix attempt' && ok "the second failing verdict (1 fix attempt) is phase=blocked-review, and cw review says so" || bad "fix 1: $(r1 phase) $o"
 HC=$(git -C "$W" rev-parse HEAD); BR=$(git -C "$W" branch --show-current); seed "$T" 001 phase=review spec_verdict=none spec_failed=; o=$(NODE_COMMIT=$W cwx review 001); rc=$?; git -C "$W" checkout -q -B "$BR" "$HC"
 [ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Codex spec pass runs records nothing" || bad "codex branch moved: rc=$rc $(r1 spec_verdict) $o"
 seed "$T" 001 phase=review spec_failed=
@@ -484,8 +539,8 @@ SPEC_OUT=$'- spec: fail: gaps\n- spec: pass' cwx review 001 >/dev/null; [ "$(r1 
 seed "$T" 001 phase=review spec_failed=; NODE_RAW=1 cwx review 001 >/dev/null
 [ "$(r1 spec_verdict)" = fail ] && ok "a pass line in Codex's raw fallback (no structured Verdict header) is not a verdict" || bad "pass quoted in raw output: $(r1 spec_verdict)"
 seed "$T" 001 phase=review spec_failed=; export SPEC_OUT='- spec: fail: x'; HA=$(git -C "$W" rev-parse HEAD); cwx review 001 >/dev/null
-wcommit 7; cwx review 001 >/dev/null; git -C "$W" reset -q --hard "$HA"; cwx review 001 >/dev/null; unset SPEC_OUT
-[ "$(r1 phase)" = blocked-review ] && ok "going back to an older failing diff still counts as a fix attempt" || bad "revisited diff: $(r1 phase)"
+unset SPEC_OUT; wcommit 7; cwx review 001 >/dev/null; git -C "$W" reset -q --hard "$HA"; SPEC_OUT='- spec: fail: x' cwx review 001 >/dev/null
+[ "$(r1 phase)" = fixing ] && ok "going back to the failing diff after a pass on another one is not a second attempt" || bad "revisited diff: $(r1 phase)"
 seed "$T" 001 phase=review spec_failed=
 seed "$T" 001 phase=review spec_failed=; SPEC_OUT=$'- spec: pass\n- spec: maybe' cwx review 001 >/dev/null
 [ "$(r1 spec_verdict)" = fail ] && ok "a malformed last spec line is a fail, whatever pass line came before it" || bad "malformed last line: $(r1 spec_verdict)"
@@ -494,9 +549,23 @@ seed "$T" 001 phase=review spec_failed=
 : > "$T/node.log"; echo x > "$W/src/dirty.py"; o=$(cwx review 001); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree with uncommitted files and calls nobody" || bad "dirty review: rc=$rc $o $(cat "$T/node.log")"
 rm "$W/src/dirty.py"; git -C "$W" reset -q --hard "$H0"; git -C "$W" clean -qfd src
+# 040: cw review refuses unless the worktree has ticket/001 checked out
+BR=$(git -C "$W" branch --show-current); git -C "$W" checkout -q --detach; : > "$T/node.log"; o=$(cwx review 001); rc=$?; git -C "$W" checkout -q "$BR"
+[ $rc != 0 ] && echo "$o" | grep -q 'ticket/001 checked out' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree that has not ticket/001 checked out, and calls nobody" || bad "detached review: rc=$rc $o $(cat "$T/node.log")"
+seed "$T" 001 phase=review spec_failed=
+# 040: a fallback fail reason of a ticket without Spec: says the review used the ticket alone
+sed -i '/^Spec:/d' "$W/docs/tickets/001-demo.md"; git -C "$W" commit -qam "no spec"; SPEC_OUT= cwx review 001 >/dev/null
+[ "$(r1 spec_verdict)" = fail ] && r1 spec_reasons | grep -q 'ticket alone' && ok "a fallback fail reason names that the review used the ticket alone (no Spec: line)" || bad "no-spec reason: $(r1 spec_reasons)"
+git -C "$W" reset -q --hard "$H0"; seed "$T" 001 phase=review spec_failed=
 # cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
 mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; [ -z "${CLAUDE_SPEC:-}" ] || echo "$CLAUDE_SPEC"; [ -z "${CLAUDE_COMMIT:-}" ] || { echo moved > "$CLAUDE_COMMIT/src/moved.py"; git -C "$CLAUDE_COMMIT" add src; git -C "$CLAUDE_COMMIT" commit -q -m moved; }; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
 cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
+# 040: a Codex usage limit records no verdict, leaves the fix counter alone, names the retry time, exits non-zero and never falls back to Claude
+for lim in NODE_LIMIT NODE_LIMIT_RAW; do
+  seed "$T" 001 phase=review spec_verdict=none; (cd "$T" && python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;L.update('.', '001', spec_failed=['f1'])"); : > "$T/claude.log"
+  o=$(export $lim=1; cwr 001); rc=$?
+  [ $rc != 0 ] && echo "$o" | grep -q 'cw: Codex usage limit; retry after 4:15 PM' && [ "$(r1 spec_verdict)" = none ] && [ "$(r1 spec_failed)" = "['f1']" ] && [ "$(r1 phase)" = review ] && [ ! -s "$T/claude.log" ] && ok "$lim: usage limit records nothing, keeps spec_failed, prints the retry time, no same-vendor fallback" || bad "$lim: rc=$rc verdict=$(r1 spec_verdict) failed=$(r1 spec_failed) phase=$(r1 phase) $o"
+done
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^CLAUDE REVIEW$' && [ ! -s "$T/node.log" ] && ok "cw review of a Codex-built ticket runs Claude, not Codex" || bad "codex-built review: rc=$rc $o $(cat "$T/node.log")"
@@ -526,6 +595,15 @@ PY
 )
 git -C "$W" checkout -q -B "$BR" "$CT"
 grep -q '^diff --git' "$T/claude.log" && ! grep -q 'spec8.py' "$T/claude.log" && grep -q "git diff ${CB:0:9} ${CT:0:9}" "$T/claude.log" && ok "the Claude review reads the diff up to the captured tip, not HEAD" || bad "claude diff endpoint: $(grep -n 'spec8\|git diff' "$T/claude.log")"
+# 040: a later review gets the previous findings and the diff since the last reviewed commit on the Claude path too; the first review is full
+LASTF=$(git -C "$W" diff --name-only HEAD~1 HEAD); seed "$T" 001 spec_findings="old finding text" spec_tip="$(git -C "$W" rev-parse HEAD~1)"; : > "$T/claude.log"; cwr 001 >/dev/null
+grep -q 'Previous review findings' "$T/claude.log" && grep -q 'old finding text' "$T/claude.log" && grep -q 'since the last reviewed commit' "$T/claude.log" && grep -q "$LASTF" "$T/claude.log" && ok "the Claude review of a later round gets the previous findings and the diff since the last reviewed commit" || bad "claude targeted: $(head -20 "$T/claude.log")"
+seed "$T" 001 spec_findings= spec_tip=; : > "$T/claude.log"; cwr 001 >/dev/null; ! grep -q 'Previous review findings' "$T/claude.log" && ok "the first Claude review is a full review" || bad "claude first review not full"
+[ -n "$(r1 spec_tip)" ] && ok "a recorded Claude review keeps its reviewed commit" || bad "claude spec_tip empty"
+# 040: the Claude review prompt uses binary-safe patch output: a PNG shows as 'Binary files differ' and no longer crashes it
+printf '\211PNG\r\n\032\n\000\000\377' > "$W/src/pic.png"; git -C "$W" add src/pic.png; git -C "$W" commit -qm png; : > "$T/claude.log"; o=$(cwr 001); rc=$?
+[ $rc = 0 ] && grep -q 'Binary files' "$T/claude.log" && ok "a binary file in the diff shows as 'Binary files differ' in the Claude review prompt" || bad "claude binary diff: rc=$rc $o"
+git -C "$W" reset -q --hard "$CT"
 # 030: a fail verdict replaces the Spec compliance line of the open PR's body, so an old pass cannot stay live
 SDR="$T/.git/coding-workflow/state"; cwr 001 >/dev/null; : > "$T/gh.log"; touch "$T/gh.created"
 printf 'Summary\nA remote edit\n\nSpec compliance: pass %s\n' "$(wfp)" > "$T/gh.live"

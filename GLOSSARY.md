@@ -80,8 +80,12 @@ A hash of a ticket's own diff against its Review base (three lines of context, n
 _Avoid_: hash, checksum, patch id
 
 **Spec compliance**:
-The cross-vendor reviewer's verdict that a ticket's diff does what its Delivers, May edit and Check, and its spec, say. It ends the review as one line, `spec: pass` or `spec: fail: <reasons>`; `cw review` records it with the fingerprint, and `cw pr` puts `Spec compliance: pass <fingerprint>` or `Spec compliance: fail: <reasons>` in the PR body. A fail goes to `fixing` and, after 2 fix attempts, to `blocked-review`.
+The cross-vendor reviewer's verdict that a ticket's diff does what its Delivers, May edit and Check, and its spec, say. It ends the review as one line, `spec: pass` or `spec: fail: <reasons>`; `cw review` records it with the fingerprint, and `cw pr` puts `Spec compliance: pass <fingerprint>` or `Spec compliance: fail: <reasons>` in the PR body. A fail goes to `fixing` and, after 1 fix attempt, to `blocked-review`.
 _Avoid_: approval, sign-off
+
+**Targeted re-review**:
+Every `cw review` of a ticket after its first: it gets the previous review's findings and the diff since the last reviewed commit, and asks whether those findings are fixed and whether anything new broke in the changed lines. The spec verdict and the Fingerprint still cover the whole ticket diff. The first review, and one after a rebase, are full.
+_Avoid_: incremental review, delta review
 
 ### Build
 

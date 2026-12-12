@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import hashlib, json, sys, os, re, subprocess, tempfile, time
+import contextlib, fcntl, hashlib, json, sys, os, re, subprocess, tempfile, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -97,6 +97,16 @@ def update(cwd, n, **kw):
     tmp = d / f".{n}.tmp"
     tmp.write_text(json.dumps(s, indent=1))
     os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+
+
+@contextlib.contextmanager
+def ticket_lock(cwd, n):
+    """The per-ticket lock (<state dir>/NNN.lock), held for the block: cw pr and cw review record and read the verdict under it.
+    Not re-entrant: take it once, at the outermost step. Blocks until the other holder lets go."""
+    d = state_dir(cwd)
+    with open(d / f"{n}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def ticket_file(root, n):
@@ -329,7 +339,8 @@ PLUGIN_JSON = ".claude-plugin/plugin.json"
 CONTEXT = 3  # lines of context in a fingerprint: where a hunk sits is told by its neighbours
 DIFF_FLAGS = ["--diff-algorithm=myers", "--no-indent-heuristic", "--no-color", "--no-ext-diff", "--no-textconv", "--text"]  # the same hunks on any machine; --text: never "Binary files differ"
 GIT_PINS = ["-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false",
-            "-c", "core.bigFileThreshold=512m"]  # a user's layout settings, and big files read as binary
+            "-c", "core.bigFileThreshold=512m", "-c", "core.quotePath=true"]  # a user's layout settings, big files read as binary, and path quoting (a repo's own core.quotePath)
+REVIEW_FLAGS = [f for f in DIFF_FLAGS if f != "--text"]  # the patch a reviewer reads: binary files show as "Binary files differ"; the fingerprint keeps --text
 GIT_ENV_DROP = ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
 
 
@@ -379,6 +390,11 @@ def fingerprint_base(root, n):
     return out if rc == 0 and out else review_base(root, n)
 
 
+def lf_lines(b):
+    """Lines of a patch, split on LF only (bytes.splitlines also splits on a bare CR, which a changed line may contain)."""
+    return re.findall(rb"[^\n]*\n|[^\n]+", b)
+
+
 def _normal(f):
     """One file of a diff, without what depends on the surrounding code and not on the change: the blob ids of its index
     line (binary files keep the new one, as they have no hunks) and the numbers of its hunk headers. What is left is the
@@ -412,7 +428,7 @@ def _manifest_diff(cwd, base, tip):
         r = subprocess.run(["git", *GIT_PINS, "diff", "--no-index", f"-U{CONTEXT}", *DIFF_FLAGS, "a", "b"], cwd=tmp, capture_output=True, env=git_env())
     if r.returncode not in (0, 1):
         raise RuntimeError(f"git diff --no-index failed: {r.stderr.decode(errors='replace').strip()}")
-    lines = r.stdout.splitlines(keepends=True)
+    lines = lf_lines(r.stdout)
     return lines[next((i for i, ln in enumerate(lines) if ln.startswith(b"@@")), len(lines)):]
 
 
@@ -427,7 +443,7 @@ def fingerprint(cwd, base, tip="HEAD"):
     if r.returncode or not r.stdout:
         return ""
     files, cur = [], None
-    for line in r.stdout.splitlines(keepends=True):
+    for line in lf_lines(r.stdout):
         if line.startswith(b"diff --git "):
             cur = [line]
             files.append(cur)
@@ -444,7 +460,8 @@ def fingerprint(cwd, base, tip="HEAD"):
         elif hunks:  # a version-only change leaves none and the file drops out; modes stay in the header
             out += _normal(f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))] + hunks)
         elif any(ln.startswith((b"old mode", b"new mode")) for ln in f):
-            out += _normal(f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))])
+            out += _normal([ln for ln in f[:next((i for i, ln in enumerate(f) if ln.startswith(b"@@")), len(f))]
+                            if not ln.startswith((b"--- ", b"+++ "))])  # the same header with and without a version bump
     return hashlib.sha256(b"".join(out)).hexdigest()[:40] if out else ""
 
 
@@ -543,9 +560,11 @@ def need_gh(root):
         sys.exit("cw: " + GH_AUTH_HELP + ("\n" + out.splitlines()[-1] if out else ""))
 
 
-def push(root, branch):
-    """git push without -u: setting upstream writes .git/config, which the sandbox write-protects."""
-    return subprocess.run(["git", "push", "origin", f"{branch}:{branch}"], cwd=root).returncode
+def push(root, branch, sha=None):
+    """git push without -u: setting upstream writes .git/config, which the sandbox write-protects.
+    With `sha`, that exact commit goes to refs/heads/<branch>, whatever the branch ref is by then."""
+    src = sha or branch
+    return subprocess.run(["git", "push", "origin", f"{src}:refs/heads/{branch}" if sha else f"{src}:{branch}"], cwd=root).returncode
 
 
 def gh_json(args, root, default):
