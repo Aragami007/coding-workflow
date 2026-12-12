@@ -345,6 +345,7 @@ qbuild 006 alpha; qbuild 007 beta; qbuild 008 gamma
 prst() { python3 -c "import json,sys;print(' '.join(p['state'] for p in json.load(open(sys.argv[1] + '/prs')) if p['headRefName'] == sys.argv[2]))" "$GHSTUB" "ticket/$1"; }
 pjv() { git --git-dir="$REMOTE" show main:.claude-plugin/plugin.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])'; }
 eq "queue: 006, 007 and 008 each have an open PR" "$(prst 006) $(prst 007) $(prst 008)" "OPEN OPEN OPEN"
+git -C "$W4" fetch -q origin; git -C "$W4" merge -q -X theirs -m "004: main in" origin/main >/dev/null; git -C "$W4" push -q origin HEAD:refs/heads/ticket/004   # 004 is up to date, so only its gate can stop it
 cw hold 005 >/dev/null
 eq "hold 005: the PR carries the hold label" "$(python3 -c "import json,sys;print([l['name'] for p in json.load(open(sys.argv[1] + '/prs')) if p['headRefName'] == 'ticket/005' for l in p['labels']])" "$GHSTUB")" "['hold']"
 cw status show | grep -qE '^ 005 .* HOLD ' && ok "hold 005: cw watch shows it as HOLD" || bad "hold 005: no HOLD row: $(cw status show)"
@@ -361,9 +362,7 @@ assert all(L.ver_key(b) > L.ver_key(a) for a, b in zip(seen, seen[1:])), seen
 PY
 eq "queue: the merges are merge commits" "$(git --git-dir="$REMOTE" log --merges --format=%s main | grep -c '^Merge pull request #')" 3
 eq "queue: a held PR is still open, and so is the PR whose review said spec: fail" "$(prst 005) $(prst 004)" "OPEN OPEN"
-n4=$(python3 -c "import json,sys;print([p['number'] for p in json.load(open(sys.argv[1] + '/prs')) if p['headRefName'] == 'ticket/004'][0])" "$GHSTUB")   # it is never up to date (cw sync skips blocked-review), so the gate itself is run on it here
-out=$(cd "$R" && bash .code/check-spec-compliance.sh ticket/004 origin/main - < "$GHSTUB/body$n4" 2>&1); rc=$?
-[ $rc != 0 ] && echo "$out" | grep -q 'the review failed' && ok "queue: the spec-compliance gate fails the spec: fail PR" || bad "queue: 004 gate (rc=$rc): $out"
+grep -q '^ticket/004: check-spec-compliance.sh failed: spec-compliance: the review failed' "$GHSTUB/gates.log" && ok "queue: the spec-compliance gate stopped the spec: fail PR" || bad "queue: 004 gates: $(cat "$GHSTUB/gates.log" 2>/dev/null)"
 cw hold 005 --off >/dev/null; queue
 eq "hold 005 --off: the PR rejoins the queue and merges" "$(prst 005) $(prst 004) $(prst 002)" "MERGED OPEN OPEN"
 git -C "$R" fetch -q origin; git -C "$R" merge -q --ff-only origin/main   # section 8 commits on main again

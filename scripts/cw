@@ -1083,7 +1083,8 @@ def doctor_fix(root):
         return
     who = lambda x: {"users": [u["login"] for u in x.get("users") or []], "teams": [t["slug"] for t in x.get("teams") or []], "apps": [a["slug"] for a in x.get("apps") or []]}
     rev = prot.get("required_pull_request_reviews")
-    body = {"required_status_checks": {"strict": True, "contexts": want}, "enforce_admins": True, "allow_force_pushes": False, "allow_deletions": False,
+    apps = {c.get("context"): c.get("app_id", -1) for c in (prot.get("required_status_checks") or {}).get("checks") or []}  # a check pinned to an app stays pinned
+    body = {"required_status_checks": {"strict": True, "checks": [{"context": c, "app_id": apps.get(c, -1)} for c in want]}, "enforce_admins": True, "allow_force_pushes": False, "allow_deletions": False,
             "restrictions": who(prot["restrictions"]) if prot.get("restrictions") else None,
             "required_pull_request_reviews": {**{k: rev[k] for k in ("dismiss_stale_reviews", "require_code_owner_reviews", "required_approving_review_count", "require_last_push_approval") if k in rev},
                                               **{k: who(rev[k]) for k in ("dismissal_restrictions", "bypass_pull_request_allowances") if rev.get(k) is not None}} if rev else None,

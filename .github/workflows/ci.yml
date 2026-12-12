@@ -1,6 +1,7 @@
 name: ci
 # Each gate job checks out the PR for its files and the base branch into trusted/, and runs the gate script from trusted/:
-# a PR cannot loosen its own gate before auto-merge trusts it.
+# a PR cannot loosen the gate scripts. (GitHub runs a pull_request workflow file from the PR itself, so a PR that edits
+# a workflow file is for a person to read.)
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled]

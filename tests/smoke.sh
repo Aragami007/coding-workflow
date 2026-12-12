@@ -1543,7 +1543,8 @@ mv "$T/pj.bak" "$DH/.claude-plugin/plugin.json"
 jobs_ok() { python3 - "$HD/put" "$1" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1])); want = set(sys.argv[2].split(","))
-assert set(p["required_status_checks"]["contexts"]) == want, p["required_status_checks"]
+assert {c["context"] for c in p["required_status_checks"]["checks"]} == want, p["required_status_checks"]
+assert "contexts" not in p["required_status_checks"]
 assert p["required_status_checks"]["strict"] is True and p["enforce_admins"] is True
 assert p["allow_force_pushes"] is False and p["allow_deletions"] is False
 PY
@@ -1562,6 +1563,12 @@ import json, sys
 p = json.load(open(sys.argv[1]))
 assert p["required_pull_request_reviews"]["required_approving_review_count"] == 1 and p["required_pull_request_reviews"]["dismiss_stale_reviews"] is True
 assert p["restrictions"] == {"users": ["me"], "teams": [], "apps": []}, p["restrictions"]
+PY
+rm -f "$HD/put" "$HD/patch"; repo_json true; echo '{"required_status_checks":{"strict":true,"contexts":["extra"],"checks":[{"context":"extra","app_id":15368}]},"enforce_admins":{"enabled":true},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false}}' > "$HD/prot"; o=$(hdoc --fix)
+python3 - "$HD/put" <<'PY' && ok "cw doctor --fix keeps the app a required check is pinned to" || bad "fix keeps app_id: $o"
+import json, sys
+c = {x["context"]: x["app_id"] for x in json.load(open(sys.argv[1]))["required_status_checks"]["checks"]}
+assert c["extra"] == 15368 and c["version"] == -1, c
 PY
 rm -f "$HD/put" "$HD/patch" "$HD/prot"; repo_json true; o=$(hdoc --fix)
 jobs_ok "blockers,checks,fresh-repo,spec-compliance,validate,version" && ok "cw doctor --fix protects a branch that had no protection" || bad "fix unprotected: $o"
