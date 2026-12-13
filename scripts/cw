@@ -1610,7 +1610,7 @@ def run_summary(root, nums):
               f"{(pr.get('url') or '#%s' % pr['number']) if pr else '-'}" + (f"  {why}" if why else ""))
 
 
-RUN_USE = "usage: cw run NNN [NNN ...] [--max N] [--once] [--dry-run] [--cross-vendor-review]"
+RUN_USE = "usage: cw run NNN [NNN ...] [--max N] [--once] [--dry-run] [--cross-vendor-review] [--no-watch]"
 
 
 def run_window_cmd(root, n, flags):
@@ -1626,13 +1626,14 @@ def run(args):
     """cw run NNN [NNN ...] [--max N] [--once] [--dry-run] [--cross-vendor-review]: open a tmux window per ready ticket,
     wave by wave. Outside tmux, from a terminal, the loop itself runs in the session's first window and cw attaches you
     to it; inside tmux, the ticket windows open in your current session and the loop runs where you typed it."""
-    root, nums, maxn, once, dry, flags, here = repo(), [], 3, False, False, [], False
+    root, nums, maxn, once, dry, flags, here, watch_win = repo(), [], 3, False, False, [], False, True
     use = RUN_USE
     it = iter(args)
     for a in it:
         if a == "--once": once = True
         elif a == "--dry-run": dry = True
         elif a == "--cross-vendor-review": flags = [a]
+        elif a == "--no-watch": watch_win = False
         elif a == "--in-session": here = True  # internal: the loop's own window
         elif a == "--max":
             v = next(it, "")
@@ -1668,7 +1669,8 @@ def run(args):
     attach = not inside and not here and not once and sys.stdin.isatty() and sys.stdout.isatty()
     if attach:  # the loop goes into the session, so it outlives this terminal; you are attached to watch it
         lockf.close()  # the loop in the session takes the lock
-        loop = shlex.join([sys.executable, str(Path(__file__).resolve()), "run", *nums, "--max", str(maxn), *flags, "--in-session"])
+        loop = shlex.join([sys.executable, str(Path(__file__).resolve()), "run", *nums, "--max", str(maxn), *flags,
+                           *([] if watch_win else ["--no-watch"]), "--in-session"])
         loop += '; echo; echo "cw run ended. Press Enter to close this window."; read _'
         r = (tmux("new-window", "-t", f"{session}:", "-n", "cw-run", "-c", root, loop) if not tmux("has-session", "-t", session).returncode
              else tmux("new-session", "-d", "-s", session, "-n", "cw-run", "-c", root, loop))
@@ -1684,6 +1686,13 @@ def run(args):
 
     def failed(n):
         return (L.state_dir(root) / f"{n}.runfail").exists()
+    names = [w.split(" ", 1)[-1] for w in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines()]
+    if watch_win and not once and "watch" not in names:  # cw watch runs cw sync: a PR behind main is merged up to date
+        w = shlex.join([sys.executable, str(Path(__file__).resolve()), "watch"])
+        r = tmux("new-window", "-d", "-t", f"{session}:", "-n", "watch", "-c", root,
+                 f'{w}; echo; echo "cw watch ended. Press Enter to close this window."; read _')
+        print("cw run: window watch runs cw watch, which keeps the PRs up to date with main" if not r.returncode
+              else f"cw run: could not open the watch window ({(r.stderr or r.stdout).strip()}); run cw watch yourself")
 
     def moves(n):  # will n reach merged without cw run starting anything new?
         s = L.load(root, n); ph = s.get("phase", "")
@@ -1927,7 +1936,7 @@ def main():
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] [--cross-vendor-review] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--cross-vendor] | ci NNN [--log] | hold NNN [--off] | doctor [--fix | --sandbox] | run NNN.. [--max N] [--once] [--dry-run] [--cross-vendor-review] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
+    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] [--cross-vendor-review] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--cross-vendor] | ci NNN [--log] | hold NNN [--off] | doctor [--fix | --sandbox] | run NNN.. [--max N] [--once] [--dry-run] [--cross-vendor-review] [--no-watch] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":

@@ -1712,6 +1712,13 @@ rr; git -C "$RN" worktree add -q "$RN/.worktrees/ticket-002" ticket/002; o=$(rn 
 [ "$(nw)" = 0 ] && ok "a ticket that already has a worktree is not started again" || bad "run worktree: $o"
 o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 2>&1); rc=$?
 [ $rc = 1 ] && ok "a worktree ticket with no window is not movable: cw run exits 1 without --once" || bad "run worktree loop (rc=$rc): $o"
+# cw run keeps PRs up to date: it opens one window running cw watch (which runs cw sync), never two, never with --once
+grep -q '^new-window -d -t cw-rn: -n watch .*cw watch' "$TM/log" && ok "cw run opens a watch window running cw watch" || bad "no watch window: $(cat "$TM/log")"
+: > "$TM/log"; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 2>&1)
+! grep -q -- '-n watch' "$TM/log" && ok "a second cw run reuses the watch window" || bad "second watch window: $(cat "$TM/log")"
+rr; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 --no-watch 2>&1)
+! grep -q -- '-n watch' "$TM/log" && ok "--no-watch opens no watch window" || bad "--no-watch: $(cat "$TM/log")"
+rr; o=$(rn 001 --once); ! grep -q -- '-n watch' "$TM/log" && ok "--once opens no watch window" || bad "--once watch: $(cat "$TM/log")"
 git -C "$RN" worktree remove --force "$RN/.worktrees/ticket-002"
 rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
