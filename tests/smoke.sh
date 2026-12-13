@@ -1375,6 +1375,12 @@ sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE
 [ $rc = 0 ] && echo "$o" | grep -q '001: skipped: phase is green' && [ ! -s "$RSD/pushes" ] && ok "sync skips a phase before pr and says why" || bad "sync phase: rc=$rc $o"
 (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null); echo '[]' > "$RSD/open"; o=$(sy 001)
 echo "$o" | grep -q '001: skipped: no open PR' && [ ! -s "$RSD/pushes" ] && ok "sync skips a ticket with no open PR" || bad "sync no PR: $o"
+# a session that finished its build (ci-pass) but was left open holds nothing: sync goes ahead (the pilot stalled on two such PRs)
+mksy "$T/sy6b" 0 clean; : > "$RSD/pushes"; (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci-pass >/dev/null)
+sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null); o=$(sy); rc=$?; kill $LIVE; wait $LIVE 2>/dev/null
+[ $rc = 0 ] && pushed001 && [ "$(syst phase)" = ci-pass ] && ok "sync merges main into a ci-pass ticket whose finished session is still open" || bad "sync done session: rc=$rc $o"
+(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=merged >/dev/null); o=$(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci-pass check=pass 2>&1)
+[ "$(syst phase)" = merged ] && [ "$(syst check)" = pass ] && echo "$o" | grep -q 'merged' && ok "status set keeps a merged ticket merged and writes the rest" || bad "merged flipped: $(syst phase) $o"
 # no plugin.json: no version step
 mksy "$T/sy7" 0 clean nopj; : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ ! -e "$W1/.claude-plugin/plugin.json" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync in a repo with no plugin.json merges and pushes without a version step" || bad "sync no plugin.json: rc=$rc $o"

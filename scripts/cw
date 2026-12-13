@@ -573,7 +573,7 @@ def sync_ticket(root, n):
         return out, None
     try:
         s = L.load(root, n)
-        if live(s):
+        if live(s) and phase != "ci-pass":  # at ci-pass the build is done; a session left open only waits for input
             say(f"skipped: its session is live (pid {s['pid']})")
         elif not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
             say(f"skipped: no worktree with {branch} checked out")
@@ -1541,6 +1541,8 @@ def status(args):
             sys.exit(f"cw: status set refuses {', '.join(held)}: the limits are lifted only by cw start --extend. Nothing was written.")
         if kv.get("phase") == "blocked-build":  # it lets the Stop hook pass with a failing check
             sys.exit("cw: status set refuses phase=blocked-build: only cw codex writes it. Nothing was written.")
+        if "phase" in kv and kv["phase"] != "merged" and L.load(root, args[1]).get("phase") == "merged":  # a late write after the merge
+            print(f"cw: ticket {args[1]} is merged; phase={kv.pop('phase')} not written", file=sys.stderr)
         L.update(root, args[1], last_activity=L.now(), **kv)
     elif args[0] == "base":  # cw status base NNN: the review base, derived
         try:
