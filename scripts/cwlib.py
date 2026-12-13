@@ -186,7 +186,8 @@ def _mark_window(message, tmux, pane, window):
     # only tmux's own socket folder, which the sandbox cannot write: the value comes from the state file, which it can, and
     # a tmux server can make its client run a command
     home = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
-    if os.path.dirname(os.path.realpath(socket)) != os.path.realpath(home):
+    socket = os.path.realpath(socket)  # once: tmux gets the path that was checked, not a link that can change
+    if os.path.dirname(socket) != os.path.realpath(home):
         return False
     base = ["tmux", "-S", socket]
     if _quiet([*base, "display-message", "-p", "#{pid}"])[1] != pid:
@@ -197,7 +198,10 @@ def _mark_window(message, tmux, pane, window):
     tty = _quiet([*base, "display-message", "-p", "-t", pane, "#{pane_tty}"])[1]
     try:  # tmux has no command for the alert flag; a bell on the pane's tty sets it
         fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-        os.write(fd, b"\a")
+        if not os.isatty(fd):
+            ok = False
+        else:
+            os.write(fd, b"\a")
         os.close(fd)
     except OSError:
         return False

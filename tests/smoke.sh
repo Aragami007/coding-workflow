@@ -2097,7 +2097,13 @@ cp "$T/docs/tickets/001-demo.md" "$NR/docs/tickets/"; git -C "$NR" add -A; git -
 git -C "$NR" worktree add -q -b ticket/001 "$NR/.worktrees/ticket-001" main; NW="$NR/.worktrees/ticket-001"
 printf '#!/bin/sh\necho "curl $*" >> "%s"\nexit ${CURLRC:-0}\n' "$NL" > "$NB/curl"
 printf '#!/bin/sh\necho "notify-send $*" >> "%s"\n' "$NL" > "$NB/notify-send"
-printf '#!/bin/sh\necho "tmux $*" >> "%s"\ncase "$*" in *"#{pid}"*) echo "${TMUXPID:-4242}";; *"#{pane_tty}"*) echo "%s";; esac\nexit 0\n' "$NL" "$NTTY" > "$NB/tmux"
+# the pane's tty: a real pty, whose output lands in $NTTY
+: > "$NTTY"; python3 -c 'import os,sys
+m,s=os.openpty(); open(sys.argv[1],"w").write(os.ttyname(s)); out=open(sys.argv[2],"ab",0)
+while True: out.write(os.read(m,100))' "$T/nypts" "$NTTY" & NPTY=$!
+trap 'kill $NPTY 2>/dev/null; rm -rf "$T"' EXIT
+for i in $(seq 50); do [ -s "$T/nypts" ] && break; sleep 0.1; done
+printf '#!/bin/sh\necho "tmux $*" >> "%s"\ncase "$*" in *"#{pid}"*) echo "${TMUXPID:-4242}";; *"#{pane_tty}"*) echo "${PANETTY:-%s}";; esac\nexit 0\n' "$NL" "$(cat "$T/nypts")" > "$NB/tmux"
 chmod +x "$NB"/*
 ny()  { (cd "$NR" && PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 python3 "$P/scripts/cw" "$@" 2>&1); }
 nyh() { echo "{\"cwd\":\"$NW\",\"tool_input\":{\"command\":\"ls\"}}" | PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 $H "$1"; }
@@ -2115,7 +2121,7 @@ nyr; ny status set 001 phase=pr pr_url=https://example.test/pull/7 >/dev/null
 o=$(nyh pre-bash)
 [ "$(nyc curl)" = 1 ] && [ "$(nyc notify-send)" = 1 ] && [ "$(nyrename)" = 1 ] && ok "a change to pr sends one message per set-up channel" || bad "notify pr: $(cat "$NL")"
 grep -qx "curl -fsS -m 10 -H Title: 001 pr --data-raw 001 pr https://ntfy.sh/$TOPIC" "$NL" && grep -qx 'notify-send 001 pr' "$NL" && ok "the message is the ticket and the phase only" || bad "notify message: $(cat "$NL")"
-grep -qx "tmux -S $NS rename-window -t %7 001!" "$NL" && grep -qx "tmux -S $NS set-option -w -t %7 monitor-bell on" "$NL" && [ "$(od -An -c "$NTTY" | tr -d ' ')" = '\a' ] && ok "the session's tmux window, on its own tmux socket, is renamed 001! and gets a bell" || bad "notify tmux: $(cat "$NL")"
+grep -qx "tmux -S $NS rename-window -t %7 001!" "$NL" && grep -qx "tmux -S $NS set-option -w -t %7 monitor-bell on" "$NL" && { for i in $(seq 50); do [ -s "$NTTY" ] && break; sleep 0.1; done; [ "$(od -An -c "$NTTY" | tr -d ' ')" = '\a' ]; } && ok "the session's tmux window, on its own tmux socket, is renamed 001! and gets a bell" || bad "notify tmux: $(cat "$NL")"
 echo "$o" | python3 -c 'import json,sys;json.load(sys.stdin)' && ok "notifying leaves the hook's JSON output intact" || bad "hook output: $o"
 nyr; ny status set 001 phase=pr >/dev/null; nyh pre-bash >/dev/null; nyh post-edit >/dev/null 2>&1
 [ ! -s "$NL" ] && ok "an unchanged phase sends nothing" || bad "notify repeated: $(cat "$NL")"
@@ -2130,7 +2136,7 @@ chmod 000 "$SD/001.stop.md"
 nyr; ny status set 001 phase=pr >/dev/null; ny status set 001 phase=ci >/dev/null; ny status set 001 phase=blocked-ci >/dev/null; ny status set 001 phase=fixing >/dev/null; nyh pre-bash >/dev/null
 [ "$(nyc notify-send)" = 2 ] && grep -qx 'notify-send 001 pr' "$NL" && grep -qx 'notify-send 001 blocked-ci' "$NL" && ok "phase changes before the next hook are each sent once, whatever NNN.stop.md is" || bad "notify lost: $(cat "$NL")"
 rm -f "$SD/001.stop.md"
-nyr; ny status set 001 phase=pr >/dev/null; for i in 1 2 3 4 5 6; do nyh pre-bash >/dev/null & done; wait
+nyr; ny status set 001 phase=pr >/dev/null; HS=""; for i in 1 2 3 4 5 6; do nyh pre-bash >/dev/null & HS="$HS $!"; done; wait $HS
 [ "$(nyc notify-send)" = 1 ] && ok "hooks that run at once send one message" || bad "notify duplicated: $(cat "$NL")"
 nyr; ny status set 001 phase=blocked-rebase >/dev/null; TMUXPID=999 nyh pre-bash >/dev/null
 [ "$(nyrename)" = 0 ] && [ ! -s "$NTTY" ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
@@ -2141,6 +2147,11 @@ nyr; nyset "{\"tmux\":\"$T/own.sock,4242,0\",\"phase\":\"pr\"}"; nyh pre-bash >/
 [ "$(grep -c '^tmux' "$NL")" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux socket outside the user's socket folder is never contacted" || bad "notify foreign socket: $(cat "$NL")"
 nyr; nyset '{"notify_pending":"pr","phase":"fixing"}'; nyset '{"phase":"blocked-ci"}'; nyh pre-bash >/dev/null
 [ "$(nyc notify-send)" = 1 ] && grep -qx 'notify-send 001 blocked-ci' "$NL" && ok "a queue that is not a list is replaced, not a crash" || bad "notify bad queue: $(cat "$NL")"
+nyset "{\"tmux\":\"$NS,4242,0\"}"
+ln -s "$NS" "$T/ny.link"; nyr; nyset "{\"tmux\":\"$T/ny.link,4242,0\"}"; nyset '{"phase":"blocked-sync"}'; nyh pre-bash >/dev/null
+grep -q "^tmux -S $(realpath -m "$NS") rename-window" "$NL" && ! grep -q 'ny\.link' "$NL" && ok "tmux gets the resolved socket, so a link switched after the check changes nothing" || bad "notify socket link: $(cat "$NL")"
+printf 'keep\n' > "$T/victim"; nyr; nyset '{"phase":"blocked-rebase"}'; PANETTY="$T/victim" nyh pre-bash >/dev/null
+[ "$(cat "$T/victim")" = keep ] && ok "the bell is written to a terminal only, never to a file" || bad "notify wrote a file: $(od -c "$T/victim")"
 nyset "{\"tmux\":\"$NS,4242,0\"}"
 held=""; for k in tmux=x tmux_pane=%1 notify_pending=pr; do o=$(ny status set 001 "$k") && held="$held $k"; echo "$o" | grep -q 'Nothing was written' || held="$held $k"; done
 [ -z "$held" ] && ok "cw status set refuses the keys the unsandboxed hook sends with" || bad "status set took:$held"
