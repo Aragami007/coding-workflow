@@ -345,7 +345,7 @@ def pr_locked(root, n, tf, body):
             sys.exit(f"cw: {wt} must have {branch} checked out")
         if L.sh(["git", "status", "--porcelain", "--", pj], wt)[1]:
             sys.exit(f"cw: {pj} has uncommitted changes; commit or discard them, then rerun")
-        if subprocess.run(["git", "fetch", "-q", "origin", "main"], cwd=wt).returncode:
+        if L.fetch(wt, "main").returncode:
             sys.exit("cw: git fetch origin main failed; the version is set from origin/main")
         v, txt = L.version_above(wt), (wt / pj).read_bytes()  # bytes: line endings stay as committed
         new = L.set_version(txt, v.encode()) if v else txt  # the top-level version, wherever it sits
@@ -438,7 +438,7 @@ def restack(n):
     merged = L.gh_json(["pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "number,headRefOid,baseRefName", "--limit", "1"], root, [])
     if not merged or merged[0].get("baseRefName") != "main":
         sys.exit(f"cw: the PR of blocker ticket {b} is not merged into main (or gh cannot say); restack after it merges")
-    if subprocess.run(["git", "fetch", "-q", "origin"], cwd=wt).returncode:
+    if L.fetch(wt).returncode:
         sys.exit("cw: git fetch origin failed")
     rev = lambda ref: L._rev(wt, f"{ref}^{{commit}}")
     old, m, remote = rev("HEAD"), rev("origin/main"), rev(f"origin/{branch}")
@@ -573,7 +573,7 @@ def sync_ticket(root, n):
         return out, None
     try:
         s = L.load(root, n)
-        if live(s):
+        if live(s) and phase != "ci-pass":  # at ci-pass the build is done; a session left open only waits for input
             say(f"skipped: its session is live (pid {s['pid']})")
         elif not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
             say(f"skipped: no worktree with {branch} checked out")
@@ -599,7 +599,7 @@ def sync_merge(root, n, wt, phase, say, out):
         say("skipped: no open PR")
         return out, True
     url = prs[0].get("url", "")
-    r = subprocess.run(["git", "fetch", "-q", "origin"], cwd=wt, capture_output=True, text=True)
+    r = L.fetch(wt)
     if r.returncode:
         say(f"skipped: git fetch origin failed: {(r.stderr or r.stdout).strip()}")
         return out, None
@@ -1541,6 +1541,8 @@ def status(args):
             sys.exit(f"cw: status set refuses {', '.join(held)}: the limits are lifted only by cw start --extend. Nothing was written.")
         if kv.get("phase") == "blocked-build":  # it lets the Stop hook pass with a failing check
             sys.exit("cw: status set refuses phase=blocked-build: only cw codex writes it. Nothing was written.")
+        if "phase" in kv and kv["phase"] != "merged" and L.load(root, args[1]).get("phase") == "merged":  # a late write after the merge
+            print(f"cw: ticket {args[1]} is merged; phase={kv.pop('phase')} not written", file=sys.stderr)
         L.update(root, args[1], last_activity=L.now(), **kv)
     elif args[0] == "base":  # cw status base NNN: the review base, derived
         try:
@@ -1661,17 +1663,24 @@ def run(args):
     lockf = open(L.state_dir(root) / "run.lock", "w")
     try:
         fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print(f"cw: cw run is already running for this repo; its windows are in tmux session {session}")
+    except OSError:  # one loop per repo: hand it these tickets
+        with open(L.state_dir(root) / "run.add", "a") as f:
+            f.write(" ".join(nums) + "\n")
+        msg = f"cw run: already running for this repo; added {' '.join(nums)} to it (window cw-run of tmux session {session})"
+        print(msg)
         if not inside and sys.stdin.isatty() and sys.stdout.isatty() and not tmux("has-session", "-t", session).returncode:
+            tmux("display-message", "-d", "4000", msg)  # shown in the status line, after the attach clears the screen
             os.execvp("tmux", ["tmux", "attach", "-t", session])
-        sys.exit(1)
+        sys.exit(0)
     attach = not inside and not here and not once and sys.stdin.isatty() and sys.stdout.isatty()
     if attach:  # the loop goes into the session, so it outlives this terminal; you are attached to watch it
         lockf.close()  # the loop in the session takes the lock
         loop = shlex.join([sys.executable, str(Path(__file__).resolve()), "run", *nums, "--max", str(maxn), *flags,
                            *([] if watch_win else ["--no-watch"]), "--in-session"])
         loop += '; echo; echo "cw run ended. Press Enter to close this window."; read _'
+        for line in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines():
+            if line.split(" ", 1)[-1] == "cw-run":  # an ended loop waiting for Enter: the lock was free, so no loop runs there
+                tmux("kill-window", "-t", line.split(" ", 1)[0])
         r = (tmux("new-window", "-t", f"{session}:", "-n", "cw-run", "-c", root, loop) if not tmux("has-session", "-t", session).returncode
              else tmux("new-session", "-d", "-s", session, "-n", "cw-run", "-c", root, loop))
         if r.returncode:
@@ -1680,9 +1689,8 @@ def run(args):
         os.execvp("tmux", ["tmux", "attach", "-t", session])
     if not inside and tmux("has-session", "-t", session).returncode and (r := tmux("new-session", "-d", "-s", session, "-n", "cw", "-c", root)).returncode:
         sys.exit(f"cw: tmux new-session failed: {(r.stderr or r.stdout).strip()}")
-    for n in nums:  # a failed start of an earlier run, whose window is gone, may be started again
-        (L.state_dir(root) / f"{n}.runfail").unlink(missing_ok=True) if not any(
-            w.split(" ", 1)[-1] in (n, n + "!") for w in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines()) else None
+
+    (L.state_dir(root) / "run.add").unlink(missing_ok=True)  # left by a cw run whose loop had already ended
 
     def failed(n):
         return (L.state_dir(root) / f"{n}.runfail").exists()
@@ -1710,6 +1718,17 @@ def run(args):
         for line in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines():
             wid, _, name = line.partition(" ")
             wins[name] = wid
+        add = L.state_dir(root) / "run.add"
+        if add.exists():  # tickets a later cw run handed to this loop
+            new = [pad(x) for x in add.read_text().split() if x.isdigit()]
+            add.unlink(missing_ok=True)
+            for x in new:
+                if x not in nums and L.ticket_text(root, x) is not None:
+                    nums.append(x); named.add(x); print(f"cw run: added {x}")
+        for n in nums:  # a failed start whose window you closed is started again
+            if n not in wins and n + "!" not in wins and failed(n):
+                (L.state_dir(root) / f"{n}.runfail").unlink(missing_ok=True)
+                started.pop(n, None)
         todo = [n for n in nums if run_unmerged(root, n, True)]
         for n in todo:
             s, ph = L.load(root, n), L.load(root, n).get("phase", "")
@@ -1745,7 +1764,7 @@ def run(args):
         if not todo or not moving or once:
             run_summary(root, nums)
             sys.exit(0 if not todo or moving else 1)
-        time.sleep(30)
+        time.sleep(float(os.environ.get("CW_RUN_POLL", 30)))
 
 
 def transcripts(s, wt):

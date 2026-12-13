@@ -1375,6 +1375,12 @@ sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE
 [ $rc = 0 ] && echo "$o" | grep -q '001: skipped: phase is green' && [ ! -s "$RSD/pushes" ] && ok "sync skips a phase before pr and says why" || bad "sync phase: rc=$rc $o"
 (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null); echo '[]' > "$RSD/open"; o=$(sy 001)
 echo "$o" | grep -q '001: skipped: no open PR' && [ ! -s "$RSD/pushes" ] && ok "sync skips a ticket with no open PR" || bad "sync no PR: $o"
+# a session that finished its build (ci-pass) but was left open holds nothing: sync goes ahead (the pilot stalled on two such PRs)
+mksy "$T/sy6b" 0 clean; : > "$RSD/pushes"; (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci-pass >/dev/null)
+sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null); o=$(sy); rc=$?; kill $LIVE; wait $LIVE 2>/dev/null
+[ $rc = 0 ] && pushed001 && [ "$(syst phase)" = ci-pass ] && ok "sync merges main into a ci-pass ticket whose finished session is still open" || bad "sync done session: rc=$rc $o"
+(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=merged >/dev/null); o=$(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci-pass check=pass 2>&1)
+[ "$(syst phase)" = merged ] && [ "$(syst check)" = pass ] && echo "$o" | grep -q 'merged' && ok "status set keeps a merged ticket merged and writes the rest" || bad "merged flipped: $(syst phase) $o"
 # no plugin.json: no version step
 mksy "$T/sy7" 0 clean nopj; : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ ! -e "$W1/.claude-plugin/plugin.json" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync in a repo with no plugin.json merges and pushes without a version step" || bad "sync no plugin.json: rc=$rc $o"
@@ -1672,6 +1678,7 @@ elif a[0] == "list-windows": print("".join(f"{i} {n}\n" for i, n in wins()), end
 elif a[0] == "new-window": save(wins() + [[f"@{len(wins()) + 1}", opt("-n")]])
 elif a[0] == "rename-window": save([[i, a[-1] if i == opt("-t") else n] for i, n in wins()])
 elif a[0] == "display-message": print(os.environ.get("TMS", ""))
+elif a[0] == "kill-window": save([[i, n] for i, n in wins() if i != opt("-t")])
 PY
 chmod +x "$T/tmbin/tmux"; ln -sf "$(command -v python3)" "$T/nt/python3"; ln -sf "$(command -v git)" "$T/nt/git"
 TM=$T/tm
@@ -1744,7 +1751,13 @@ rr; o=$(rn 001 --once --cross-vendor-review); grep -q 'start 001 --cross-vendor-
 # two loops never run at once
 rr; mkdir -p "$RN/.git/coding-workflow/state"; python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(8)' "$RN/.git/coding-workflow/state/run.lock" "$T/locked" & LP=$!
 for _ in $(seq 50); do [ -e "$T/locked" ] && break; sleep 0.1; done; o=$(rn 001 --once); rc=$?; kill $LP 2>/dev/null; wait $LP 2>/dev/null; rm -f "$T/locked"
-[ $rc = 1 ] && echo "$o" | grep -q 'already running' && [ "$(nw)" = 0 ] && ok "a second cw run while one runs starts nothing and says so" || bad "second loop (rc=$rc): $o"
+[ $rc = 0 ] && echo "$o" | grep -q 'already running for this repo; added 001' && [ "$(nw)" = 0 ] && grep -qx 001 "$RN/.git/coding-workflow/state/run.add" \
+  && ok "a second cw run while one runs starts nothing itself and hands its tickets to the running loop" || bad "second loop (rc=$rc): $o"
+# the running loop picks them up on its next pass (the pilot: cw run 004 005 while 001-003 ran)
+rr; (cd "$RN" && TMD="$TM" CW_RUN_POLL=1 PYTHONUNBUFFERED=1 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 60 python3 "$P/scripts/cw" run 001 --no-watch > "$T/loop.out" 2>&1) & LP=$!
+for _ in $(seq 150); do grep -q '^new-window.* -n 001 ' "$TM/log" 2>/dev/null && break; sleep 0.2; done; o=$(rn 002 --once)   # the loop holds the lock once it opened 001
+for _ in $(seq 150); do grep -q '^new-window.* -n 002 ' "$TM/log" && grep -q 'cw run: added 002' "$T/loop.out" && break; sleep 0.2; done; kill $LP 2>/dev/null; wait $LP 2>/dev/null
+grep -q '^new-window.* -n 002 ' "$TM/log" && grep -q 'cw run: added 002' "$T/loop.out" && ok "the running loop starts tickets a later cw run added" || bad "added ticket not started: $o $(cat "$T/loop.out")"
 # inside tmux: the windows open in your session, and no cw-<repo> session is made
 rr; o=$(cd "$RN" && TMD="$TM" TMS=mine TMUX=/tmp/x,1,0 PATH="$T/tmbin:$T/failgh:$PATH" python3 "$P/scripts/cw" run 001 --once 2>&1)
 grep -q '^new-window -d -t mine: -n 001 ' "$TM/log" && ! grep -q '^new-session' "$TM/log" && ok "inside tmux, cw run opens ticket windows in the current session" || bad "inside tmux: $(cat "$TM/log") $o"
@@ -1752,6 +1765,14 @@ grep -q '^new-window -d -t mine: -n 001 ' "$TM/log" && ! grep -q '^new-session' 
 rr; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 -c 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' python3 "$P/scripts/cw" run 001 2>&1)
 grep -q '^new-session -d -s cw-rn -n cw-run .*run 001 --max 3 --in-session' "$TM/log" && grep -q '^attach -t cw-rn' "$TM/log" && [ "$(nw)" = 0 ] \
   && ok "from a terminal, cw run puts its loop in the session and attaches" || bad "attach: $(cat "$TM/log") $o"
+rr; printf '@0 cw\n@7 cw-run\n' > "$TM/windows"; : > "$TM/session"; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 -c 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' python3 "$P/scripts/cw" run 001 2>&1)
+grep -q '^kill-window -t @7' "$TM/log" && grep -q '^new-window -t cw-rn: -n cw-run ' "$TM/log" && ok "an ended loop's cw-run window is closed before the new loop opens its own" || bad "dead cw-run kept: $(cat "$TM/log")"
+# cw start and sync fetch while other tickets fetch: a held ref lock is waited out, not a failed start (pilot: 005 start-failed)
+FR=$T/fr; git init -q --bare "$FR.git"; git init -q -b main "$FR"; git -C "$FR" config user.email t@t; git -C "$FR" config user.name t; git -C "$FR" remote add origin "$FR.git"
+git -C "$FR" commit -q --allow-empty -m a; git -C "$FR" push -q origin main; git -C "$FR" commit -q --allow-empty -m b; git -C "$FR" push -q origin HEAD:refs/heads/main; git -C "$FR" update-ref refs/remotes/origin/main HEAD~1
+touch "$FR/.git/refs/remotes/origin/main.lock"; (sleep 1.5; rm -f "$FR/.git/refs/remotes/origin/main.lock") &
+o=$(python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;r=L.fetch('$FR');print(r.returncode, r.stderr)" 2>&1); wait
+[ "${o%% *}" = 0 ] && [ "$(git -C "$FR" rev-parse origin/main)" = "$(git -C "$FR" rev-parse HEAD)" ] && ok "a fetch that meets another fetch's ref lock retries and succeeds" || bad "fetch lock: $o"
 # 035: per-ticket time limit and token budget
 mkdir -p "$T/ltr/docs/specs"; : > "$T/ltr/docs/specs/demo.md"
 lt35() { printf '# %s: t\nBlocked by: none\nBuilder: claude\n%b\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" > "$LT/$1-x.md"; }
