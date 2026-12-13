@@ -1327,6 +1327,9 @@ def status(args):
         owned = [k for k in kv if k.strip().lower().startswith("spec_")]
         if owned:  # the spec compliance record is the reviewer's: only cw review writes it, never a session
             sys.exit(f"cw: status set refuses {', '.join(owned)}: the spec_* keys belong to cw review. Nothing was written.")
+        sender = [k for k in kv if k in L.SENDER_KEYS]
+        if sender:
+            sys.exit(f"cw: status set refuses {', '.join(sender)}: the notification hook owns them. Nothing was written.")
         held = [k for k in kv if k in L.LIMIT_KEYS or (k == "phase" and L.load(root, args[1]).get("phase") in L.LIMIT_PHASES)]
         if held:  # a session cannot lift its own time limit or token budget
             sys.exit(f"cw: status set refuses {', '.join(held)}: the limits are lifted only by cw start --extend. Nothing was written.")

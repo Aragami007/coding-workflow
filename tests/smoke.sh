@@ -1147,7 +1147,7 @@ o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "second failin
 git -C "$CW1" commit -q --allow-empty -m "fix 2"; o=$(cic ci 001)
 [ "$o" = fail ] && [ "$(cis phase)" = blocked-ci ] && grep -q 'blocked' "$CIS/err" && [ "$(cis notify_pending)" = "[]" ] && ok "2 failed fix attempts: phase=blocked-ci, notified, fail printed, reason on stderr" || bad "ci blocked: '$o' phase=$(cis phase) $(cat "$CIS/err")"
 cic ci 001 >/dev/null; cic ci 001 >/dev/null
-[ "$(grep -c blocked-ci "$T/cinotes")" = 1 ] && [ "$(cis phase)" = blocked-ci ] && ok "polling the same failed commit again sends no second alert" || bad "ci repeat alerts: $(cat "$T/cinotes")"
+[ "$(grep -c blocked-ci "$T/cinotes")" = 1 ] && [ "$(cis phase)" = blocked-ci ] && ok "polling the same failed commit again sends no second notification" || bad "ci repeat notifications: $(cat "$T/cinotes")"
 o=$(cd "$CI" && python3 "$P/scripts/cw" status show); echo "$o" | grep -E '^ 001 ' | grep -q 'BLOCKED-CI' && ok "cw status shows blocked-ci prominently" || bad "status blocked-ci: $o"
 # cw start with phase=ci resumes at step 8; any other phase starts over
 (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null)
@@ -2131,8 +2131,15 @@ nyr; ny status set 001 phase=pr >/dev/null; ny status set 001 phase=ci >/dev/nul
 rm -f "$SD/001.stop.md"
 nyr; ny status set 001 phase=pr >/dev/null; for i in 1 2 3 4 5 6; do nyh pre-bash >/dev/null & done; wait
 [ "$(nyc notify-send)" = 1 ] && ok "hooks that run at once send one message" || bad "notify duplicated: $(cat "$NL")"
-nyr; ny status set 001 phase=blocked-build2 >/dev/null; TMUXPID=999 nyh pre-bash >/dev/null
+nyr; ny status set 001 phase=blocked-rebase >/dev/null; TMUXPID=999 nyh pre-bash >/dev/null
 [ "$(nyrename)" = 0 ] && [ ! -s "$NTTY" ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
+nyr; ny status set 001 phase=blocked-SELECT-secret >/dev/null; nyh pre-bash >/dev/null
+[ ! -s "$NL" ] && ok "a made-up blocked- phase sends nothing: no session text reaches ntfy" || bad "notify made-up phase: $(cat "$NL")"
+held=""; for k in tmux=x tmux_pane=%1 notify_pending=pr; do o=$(ny status set 001 "$k") && held="$held $k"; echo "$o" | grep -q 'Nothing was written' || held="$held $k"; done
+[ -z "$held" ] && ok "cw status set refuses the keys the unsandboxed hook sends with" || bad "status set took:$held"
+python3 -c 'import re,sys,pathlib; sys.path.insert(0, sys.argv[1]+"/scripts"); import cwlib as L
+found={m for d in ("scripts","skills","hooks") for f in pathlib.Path(sys.argv[1],d).rglob("*") if f.is_file() and f.suffix!=".pyc" for m in re.findall(r"blocked-[a-z]+", f.read_text(errors="ignore"))}
+sys.exit(f"not notified: {found-set(L.BLOCKED_PHASES)}" if found-set(L.BLOCKED_PHASES) else 0)' "$P" && ok "every Blocked phase named in scripts, skills and hooks is notified" || bad "a Blocked phase is missing from BLOCKED_PHASES"
 nyr; ny status set 001 phase=fixing >/dev/null
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", timeout=1, limit_start=0)' "$P/scripts" "$NR"
 nyh limit >/dev/null 2>&1

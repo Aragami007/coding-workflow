@@ -123,9 +123,14 @@ def _state_lock(d, n):
         yield
 
 
+# every Blocked phase (smoke.sh asserts none is missing). A closed list: the phase goes to ntfy, and a session sets phases
+BLOCKED_PHASES = tuple(f"blocked-{x}" for x in ("budget", "build", "ci", "rebase", "review", "sync", "timeout"))
+SENDER_KEYS = ("tmux", "tmux_pane", "notify_pending")  # the unsandboxed hook sends with these; cw status set refuses them
+
+
 def needs_user(phase):
     """A change to this phase is one the user is told about."""
-    return phase == "pr" or str(phase).startswith("blocked-")
+    return phase == "pr" or phase in BLOCKED_PHASES
 
 
 def topic_file():
@@ -200,7 +205,8 @@ def notify(cwd, n):
             fcntl.flock(lock, fcntl.LOCK_EX)
             while pending := (s := load(cwd, n)).get("notify_pending"):
                 try:
-                    send(f"{n} " + " ".join(str(pending[0]).split())[:40], s.get("tmux"), s.get("tmux_pane"), f"{n}!")
+                    if needs_user(pending[0]):  # again here: the state file is writable from the sandbox
+                        send(f"{n} {pending[0]}", s.get("tmux"), s.get("tmux_pane"), f"{n}!")
                 finally:  # dropped after its one try; the rest stay queued until theirs
                     with _state_lock(d, n):
                         s = load(cwd, n)
