@@ -118,6 +118,10 @@ def clean(closed):
             print(f"keep {wt.name}: PR {pr['state'] if pr else 'none'}")
         elif L.sh(["git", "status", "--porcelain"], wt)[1]:
             print(f"keep {wt.name}: uncommitted changes")
+        # non-zero is "not an ancestor" or an unknown commit: keep either way
+        elif any(L.sh(["git", "merge-base", "--is-ancestor", c, pr.get("headRefOid") or ""], wt)[0]
+                 for c in (f"ticket/{n}", "HEAD")):
+            print(f"keep {wt.name}: commits not in PR #{pr['number']}")
         else:
             subprocess.run(["git", "worktree", "remove", str(wt)], cwd=root)
             subprocess.run(["git", "branch", "-D", f"ticket/{n}"], cwd=root, capture_output=True)
