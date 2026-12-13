@@ -16,7 +16,7 @@ from pathlib import Path
 SIM = Path(os.environ["SIM_DIR"])
 STATE = Path(os.environ.get("SIM_GH", SIM / "gh.json"))
 ORIGIN = os.environ["SIM_ORIGIN"]
-DELAY = float(os.environ.get("SIM_CI_DELAY", 3))
+DELAY = float(os.environ.get("SIM_CI_DELAY", 3))  # read by the daemon and every gh call alike (setup exports it)
 URL = "https://github.com/sim/cw-pilot"
 
 
@@ -91,11 +91,19 @@ def tick(s):
         main = tip("main")
         if pr["armed"] and pr["base"] == "main" and "hold" not in pr["labels"] and ci_bucket(run) == "pass" and ancestor(main, sha):
             rc, tree = git("rev-parse", f"{sha}^{{tree}}")
-            rc2, new = git("commit-tree", tree, "-p", main, "-p", sha, "-m", f"Merge pull request #{pr['number']} from {pr['head']}")
+            squash = (SIM / "squash").exists()  # server settings are files: every gh caller, in or out of tmux, sees them
+            parents = ["-p", main] + ([] if squash else ["-p", sha])
+            rc2, new = git("commit-tree", tree, *parents, "-m", f"{'Squash' if squash else 'Merge'} pull request #{pr['number']} from {pr['head']}")
             if rc or rc2 or git("update-ref", "refs/heads/main", new, main)[0]:
                 continue
             pr.update(state="MERGED", merged_at=time.time())
-            event(s, f"merged #{pr['number']} ({pr['head']}) as {new[:7]}")
+            event(s, f"merged #{pr['number']} ({pr['head']}) as {new[:7]}{' (squash)' if squash else ''}")
+            if (SIM / "delete-branches").exists():  # "automatically delete head branches": GitHub retargets the PRs based on it
+                git("update-ref", "-d", f"refs/heads/{pr['head']}")
+                for o in s["prs"]:
+                    if o["state"] == "OPEN" and o["base"] == pr["head"]:
+                        o["base"], o["armed"] = "main", "hold" not in o["labels"]  # the edited event arms it
+                        event(s, f"retarget #{o['number']} -> main (branch {pr['head']} deleted) armed={o['armed']}")
 
 
 def merge_state(s, pr):
@@ -105,7 +113,7 @@ def merge_state(s, pr):
     if not sha or not base:
         return "UNKNOWN"
     if not ancestor(base, sha):
-        return "BEHIND"
+        return "DIRTY" if git("merge-tree", "--write-tree", base, sha)[0] == 1 else "BEHIND"
     return "CLEAN" if ci_bucket(ci_run(s, pr, sha)) == "pass" else "BLOCKED"
 
 
@@ -113,7 +121,8 @@ def view(s, pr):
     sha = tip(pr["head"]) or pr["head_oid"]
     return {"number": pr["number"], "state": pr["state"], "reviewDecision": "", "labels": [{"name": x} for x in pr["labels"]],
             "url": f"{URL}/pull/{pr['number']}", "headRefOid": sha, "headRefName": pr["head"], "baseRefName": pr["base"],
-            "title": pr["title"], "body": pr["body"], "mergeable": "MERGEABLE", "mergeStateStatus": merge_state(s, pr),
+            "title": pr["title"], "body": pr["body"], "mergeable": "CONFLICTING" if merge_state(s, pr) == "DIRTY" else "MERGEABLE",
+            "mergeStateStatus": merge_state(s, pr),
             "autoMergeRequest": {"mergeMethod": "MERGE"} if pr["armed"] else None}
 
 
@@ -138,6 +147,9 @@ def find(s, num):
 
 def gh(args):
     a = args
+    if (SIM / "gh-down").exists():  # an outage of the GitHub API: every call fails, as gh does on a 5xx
+        print("HTTP 502: Bad Gateway (https://api.github.com/graphql)", file=sys.stderr)
+        return 1
     with locked() as s:
         tick(s)
         if a[:2] == ["auth", "status"]:

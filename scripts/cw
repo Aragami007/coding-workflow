@@ -429,11 +429,19 @@ def restack(n):
         sys.exit(f"cw: {wt} has uncommitted or untracked files ({stray[0][3:]}); commit or discard them, then rerun")
     L.need_gh(root)
     b = blockers[0]
-    if len(blockers) > 1:  # stacked on one of them: the one whose branch the ticket's PR targets
+    if len(blockers) > 1:  # stacked on one of them: the one whose branch the ticket's PR targets, else the merged one the branch sits on
         base_ref = next(iter(L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName", "--limit", "1"], root, [])), {}).get("baseRefName", "")
         b = next((x for x in blockers if base_ref == f"ticket/{x}"), None)
+        if not b:  # a PR opened after its blocker merged targets main from the start (sim-run): find the blocker in the history
+            head, m0 = git("rev-parse", "HEAD")[1], L._rev(wt, "origin/main")
+            for x in blockers:
+                mg = L.gh_json(["pr", "list", "--head", f"ticket/{x}", "--state", "merged", "--json", "headRefOid,baseRefName", "--limit", "1"], root, [])
+                oid = mg[0].get("headRefOid") if mg and mg[0].get("baseRefName") == "main" else None
+                if oid and L._rev(wt, oid) and anc(oid, head) and not (m0 and anc(oid, m0)):
+                    b = x
+                    break
         if not b:
-            sys.exit(f"cw: ticket {n} has several blockers ({', '.join('#' + x for x in blockers)}) and its PR does not target one of their branches; "
+            sys.exit(f"cw: ticket {n} has several blockers ({', '.join('#' + x for x in blockers)}) and sits on no merged one that main lacks; "
                      "nothing to restack (a PR that targets main needs none)")
     merged = L.gh_json(["pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "number,headRefOid,baseRefName", "--limit", "1"], root, [])
     if not merged or merged[0].get("baseRefName") != "main":
@@ -577,7 +585,9 @@ def sync_ticket(root, n):
         return out, None
     try:
         s = L.load(root, n)
-        if live(s) and phase != "ci-pass":  # at ci-pass the build is done; a session left open only waits for input
+        if live(s) and phase != "ci-pass" and not s.get("idle_at") and s.get("phase") not in L.LIMIT_PHASES:
+            # at ci-pass the build is done; a session idle at the prompt, or blocked on a limit (its hooks deny every tool),
+            # touches nothing: a session left open there held its PR behind main for good (sim-run)
             say(f"skipped: its session is live (pid {s['pid']})")
         elif not wt.is_dir() or L.sh(["git", "branch", "--show-current"], wt)[1] != branch:
             say(f"skipped: no worktree with {branch} checked out")
@@ -632,6 +642,10 @@ def sync_merge(root, n, wt, phase, say, out):
             r = subprocess.run([sys.executable, os.path.realpath(__file__), "restack", n], cwd=root, capture_output=True, text=True)
             say(f"stacked on merged blocker #{b}: cw restack {n} {'finished' if r.returncode == 0 else 'failed'}")
             out += ["  " + x for x in (r.stdout + r.stderr).strip().splitlines()]
+            if r.returncode and not L.load(root, n).get("phase", "").startswith("blocked-"):  # never retried silently on every poll
+                L.update(root, n, phase="blocked-sync", last_activity=L.now())
+                L.notify(root, n)
+                out.append(f"{n}: blocked: cw restack {n} cannot finish (above); fix it by hand, then: cw status set {n} phase={phase}")
             return out, r.returncode == 0
     if anc(m, old):
         say("up to date with origin/main")
@@ -788,7 +802,7 @@ def ci(n, log=False):
     waited = float(s.get("ci_waited") or 0)
     left = min(per_call, max(0.0, total - waited))
     rerun = s.get("ci_rerun") == "wait"  # a rerun was just requested: the old attempt's fail may still show for a moment
-    start, errors, first = time.monotonic(), 0, True
+    start, errors, first, err_since = time.monotonic(), 0, True, None
     try:
         while True:
             gone = time.monotonic() - start
@@ -805,8 +819,11 @@ def ci(n, log=False):
                 L.update(root, n, last_activity=L.now(), **({} if same else {"phase": "ci"}))
                 first = False
             errors = errors + 1 if verdict is None else 0
-            if errors >= 3:
+            err_since = (err_since if errors > 1 else time.monotonic()) if errors else None
+            if errors >= 3 and not L.transient(note):
                 sys.exit(f"cw: gh pr checks failed: {note}")
+            if errors and L.transient(note) and time.monotonic() - err_since >= L.gh_wait():  # an outage is waited out first
+                sys.exit(f"cw: GitHub is unreachable ({note}) for {L.gh_wait():g} s; run cw ci {n} again later")
             gone = time.monotonic() - start
             if rerun and verdict == "fail" and gone < 45:
                 verdict = "pending"
@@ -1727,8 +1744,10 @@ def run(args):
         s = L.load(root, n); ph = s.get("phase", "")
         if failed(n):
             return False
-        if n in running or L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):
+        if n in running:
             return True
+        if L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):  # a PR merges once its blockers have: stacked on a stuck one, it waits too
+            return all(moves(b) for b in run_ready(root, n, named)[2])
         if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or foreign(n, s):
             return False
         ok, _, open_ = run_ready(root, n, named)
@@ -1816,6 +1835,18 @@ def run(args):
             running.append(n)
             say(f"cw run: started {n}")
         moving = any(moves(n) for n in todo)
+        needs = [] if moving or once else [  # waiting on you: the loop waits too, so your fix goes on without a new cw run
+            f"{n} ({x})" for n in todo for st in [L.load(root, n)] for x in [
+                "start failed" if failed(n) else st.get("phase") if st.get("phase", "").startswith("blocked-")
+                else "waiting" if st.get("waiting") else "session ended twice" if told.get(n) == "ended" else None] if x]
+        if needs:
+            if told.get("_needs") != needs:
+                told["_needs"] = needs
+                say(f"cw run: waiting for you: {', '.join(needs)}")
+                L.send(f"cw run: {len(nums) - len(todo)}/{len(nums)} merged, waiting for you")
+            time.sleep(float(os.environ.get("CW_RUN_POLL", 30)))
+            continue
+        told.pop("_needs", None)
         if not todo or not moving or once:
             run_summary(root, nums)
             if not once:  # to your phone and desktop: counts only (ntfy is public)

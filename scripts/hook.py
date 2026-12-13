@@ -74,10 +74,12 @@ def waiting(cwd, n, ev, d):
     send '<n> waiting' once; the next tool call (after) or prompt clears it. The message text never leaves: ntfy is public."""
     s = L.load(cwd, n)
     if ev != "notification":
-        if s.get("waiting"):
-            L.update(cwd, n, waiting=None)
+        if s.get("waiting") or s.get("idle_at"):
+            L.update(cwd, n, waiting=None, idle_at=None)
         return
     kind, ph = d.get("notification_type") or "", L.build_phase(s) or ""
+    if kind == "idle_prompt" and not s.get("idle_at"):  # idle at any phase: cw sync may merge into its worktree
+        L.update(cwd, n, idle_at=L.now())
     if s.get("waiting") or ph == "merged" or s.get("phase", "").startswith("blocked-"):
         return  # told once; a blocked or merged ticket has had its own message
     if kind in WAIT_TYPES or (kind == "idle_prompt" and ph not in L.PR_LATE):  # idle with a PR open: the build is done

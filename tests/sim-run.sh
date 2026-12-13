@@ -46,6 +46,7 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   printf 'on: pull_request\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps: [{run: ./check}]\n' > .github/workflows/check.yml
   ticket 001 none "one"; ticket 002 none "two"; ticket 003 none "three"
   ticket 004 "#001" "four, stacked on 001"; ticket 005 "#002, #003" "five, blocked by 002 and 003"; ticket 006 none "six, added mid-run"
+  [ -n "${SIM_PJ:-}" ] && { mkdir -p .claude-plugin; printf '{\n  "name": "pilot",\n  "version": "0.1.0"\n}\n' > .claude-plugin/plugin.json; }   # a repo with a plugin version
   git add -A && git commit -qm "pilot tickets" && git remote add origin "$SIM_ORIGIN" && git push -q origin main && git fetch -q origin
   SESS=cw-cw-pilot
   python3 "$P/tests/sim/ghsim.py" daemon & DAEMON=$!
@@ -176,6 +177,104 @@ sc_reboot() { # the machine reboots mid-run (tmux server killed: every session, 
   teardown reboot
 }
 
+state() { python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]) or '')" "$SIM_REPO/.git/coding-workflow/state/$1.json" "$2" 2>/dev/null; }
+pinged() { grep -qx "$1" "$SIM/notes" 2>/dev/null; }
+blocked_any() { probe phases | grep -q '"blocked-'; }
+
+sc_conflict() { # 002 and 003 edit the same file: the second to merge conflicts with main (blocked-sync). You fix it by hand as the
+                # message says; nothing else is needed: 005 (blocked by both) still starts and everything merges
+  setup
+  export SIM_SHARED="002 003"
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  local why="" x ph
+  if until_ 180 blocked_any; then
+    x=$(probe phases | python3 -c 'import json,sys; print(next(k for k,v in json.load(sys.stdin).items() if v and v.startswith("blocked-")))')
+    until_ 10 pinged "$x $(state "$x" phase)" || why="$why no '$x $(state "$x" phase)' ping;"
+    [ "$(state "$x" phase)" = blocked-sync ] || why="$why $x is $(state "$x" phase), not blocked-sync;"
+    tmux list-windows -t "$SESS" -F '#{window_id} #W' | awk -v x="$x" '$2 == x || $2 == x"!" {print $1}' | xargs -r -n1 tmux kill-window -t   # you closed its session
+    until_ 180 said "waiting for you: $x (blocked-sync)" || why="$why the loop did not wait for you;"   # you are away: the rest finishes first
+    pinged "cw run: 3/5 merged, waiting for you" || why="$why no 'waiting for you' ping ($(tr '\n' ';' < "$SIM/notes"));"
+    ph=$(tmux capture-pane -p -J -t "$SESS:watch" | grep -o "cw status set $x phase=[a-z-]*" | tail -1 | sed 's/.*phase=//'); ph=${ph:-ci-pass}
+    local W=$SIM_REPO/.worktrees/ticket-$x   # the fix by hand
+    git -C "$W" fetch -q origin && git -C "$W" merge -q origin/main >/dev/null 2>&1; printf "OWNER = 'both'\n" > "$W/src/shared.py"
+    git -C "$W" add -A && git -C "$W" commit -qm "resolve" && git -C "$W" push -q origin "HEAD:ticket/$x"
+    (cd "$SIM_REPO" && python3 "$P/scripts/cw" status set "$x" "phase=$ph")
+  else why="$why no ticket blocked on the conflict;"; fi
+  if until_ 240 merged_all "001 002 003 004 005"; then
+    summary_check conflict "001 002 003 004 005"
+    [ -z "$why" ] && ok "10: a conflict blocked $x (blocked-sync, pinged); its session closed, the loop waited for you; fixed by hand as told, the same loop finished 5/5" || bad "10: conflict:$why"
+  else bad "10: conflict: merged only '$(probe merged)';$why phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  unset SIM_SHARED
+  teardown conflict
+}
+
+sc_squash() { # squash merges and "automatically delete head branches": 004 (stacked on 001) is retargeted by GitHub
+  setup
+  : > "$SIM/squash"; : > "$SIM/delete-branches"; export SIM_SLOW=005   # 005's blockers both merge before its PR opens
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check squash "001 002 003 004 005"
+    local why=""
+    [ "$(git --git-dir="$SIM_ORIGIN" rev-list --merges --count main)" = 0 ] || why="$why main has merge commits;"
+    python3 -c 'import json,sys; e=[x[1] for x in json.load(open(sys.argv[1]))["events"]]; sys.exit(not any("ticket/005 -> main" in x for x in e))' "$SIM_GH" || why="$why 005's PR did not open on main;"
+    [ "$(git --git-dir="$SIM_ORIGIN" show --stat --format= "$(git --git-dir="$SIM_ORIGIN" log --format=%H --grep='ticket/005' -1 main)" | grep -c '|')" = 1 ] || why="$why 005's squash carries more than its own file;"
+    [ -z "$why" ] && ok "11: squash merges with deleted head branches: 004 retargeted by GitHub; 005's blockers merged before its PR opened, restacked; 5/5, each squash only its own change" || bad "11: squash:$why"
+  else bad "11: squash: merged only '$(probe merged)'; open $(probe open-prs); phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  unset SIM_SLOW
+  teardown squash
+}
+
+sc_plugin() { # a repo with .claude-plugin/plugin.json: every PR sets main's version plus one; syncs resolve the version line
+  export SIM_PJ=1; setup
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check plugin "001 002 003 004 005"
+    local v; v=$(git --git-dir="$SIM_ORIGIN" show main:.claude-plugin/plugin.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+    [ "$v" != 0.1.0 ] && ok "12: plugin.json repo: version lines resolved on every sync; 5/5 merged, main at $v" || bad "12: plugin: version stayed $v"
+  else bad "12: plugin: merged only '$(probe merged)'; phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  unset SIM_PJ
+  teardown plugin
+}
+
+sc_outage() { # the GitHub API is down for 25 s mid-run (every gh call fails): nothing is blocked for good
+  setup
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  until_ 120 any_pr; : > "$SIM/gh-down"; sleep 25; rm -f "$SIM/gh-down"
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check outage "001 002 003 004 005"
+    ok "13: a 25 s GitHub API outage mid-run: nothing blocked, 5/5 merged"
+  else bad "13: outage: merged only '$(probe merged)'; phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  teardown outage
+}
+
+sc_ci() { # 002's first CI run is flaky (rerun passes); 003's CI fails on every commit: blocked-ci after 2 fixes, pinged,
+          # while the rest merges; 005 (blocked by 003) waits
+  setup
+  echo "002 003 003 003" > "$SIM/ci-fail"; export SIM_FLAKY=002
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  local why=""
+  if until_ 300 merged_all "001 002 004" && until_ 60 pinged "003 blocked-ci"; then
+    grep -q "flaky: reran" "$SIM/claude-002.log" || why="$why 002 did not rerun;"
+    [ "$(git --git-dir="$SIM_ORIGIN" log main --format=%s -- src/t002.py | grep -c 'CI fix')" = 0 ] || why="$why 002 was fixed, not rerun;"
+    [ "$(state 003 phase)" = blocked-ci ] || why="$why 003 is $(state 003 phase);"
+    [ -z "$why" ] && ok "14: flaky CI (002) passed on a rerun; 003 failing on 3 commits stopped at blocked-ci and pinged; 001 002 004 merged" || bad "14: ci:$why"
+  else bad "14: ci: merged '$(probe merged)'; phases $(probe phases); notes $(tr '\n' ';' < "$SIM/notes" 2>/dev/null)"; fi
+  unset SIM_FLAKY
+  teardown ci
+}
+
+sc_limit() { # 002 hits its time limit while CI runs (blocked-timeout, after the PR): its PR still merges with no one there
+  setup
+  export SIM_LIMIT=002
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check limit "001 002 003 004 005"
+    pinged "002 blocked-timeout" && ok "15: a time limit hit after the PR (blocked-timeout, pinged) did not stop its PR: 5/5 merged" || bad "15: limit: no '002 blocked-timeout' ping: $(tr '\n' ';' < "$SIM/notes")"
+  else bad "15: limit: merged only '$(probe merged)'; phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  unset SIM_LIMIT
+  teardown limit
+}
+
 sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the others go on, and 002 starts again
   setup
   export SIM_FAIL_WT=002
@@ -194,11 +293,11 @@ sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the
   teardown failstart
 }
 
-for s in "${@:-max2 full failstart afk reboot}"; do
+for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit}"; do
   for x in $s; do
     case $x in
-      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;;
-      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot ...]"; exit 2 ;;
+      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
+      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit ...]"; exit 2 ;;
     esac
   done
 done

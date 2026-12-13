@@ -898,11 +898,35 @@ def gh_auth(root):
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
+TRANSIENT = re.compile(r"HTTP 5\d\d|\b50[234]\b|timed? ?out|timeout|connection (?:reset|refused)|could not resolve|"
+                       r"temporarily unavailable|unexpected EOF|TLS handshake|no such host|network is unreachable", re.I)
+
+
+def transient(text):
+    """Does this gh error look like GitHub or the network being down for a while (not a token or usage problem)?"""
+    return bool(TRANSIENT.search(text or ""))
+
+
+def gh_wait():
+    """Seconds a passing GitHub or network error is waited out before cw gives up (CW_GH_WAIT; default 120)."""
+    return float(os.environ.get("CW_GH_WAIT", 120))
+
+
 def need_gh(root):
-    """Exit with GH_AUTH_HELP when gh cannot authenticate (before anything is pushed or created)."""
-    ok, out = gh_auth(root)
-    if not ok:
-        sys.exit("cw: " + GH_AUTH_HELP + ("\n" + out.splitlines()[-1] if out else ""))
+    """Exit with GH_AUTH_HELP when gh cannot authenticate (before anything is pushed or created). A passing GitHub or network
+    error is retried for gh_wait() seconds, then reported as such: it is not a missing token (sim-run)."""
+    end, delay = time.time() + gh_wait(), 1.0
+    while True:
+        ok, out = gh_auth(root)
+        if ok:
+            return
+        last = out.splitlines()[-1] if out else ""
+        if not transient(out):
+            sys.exit("cw: " + GH_AUTH_HELP + ("\n" + last if last else ""))
+        if time.time() >= end:
+            sys.exit(f"cw: GitHub is unreachable ({last}); nothing was pushed or created. Retry later.")
+        time.sleep(min(delay, max(0.0, end - time.time())))
+        delay = min(delay * 2, 15)
 
 
 def push(root, branch, sha=None):

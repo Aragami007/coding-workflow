@@ -43,7 +43,7 @@ def main():
 
     def phase(p):
         cw("status", "set", n, f"phase={p}")
-        time.sleep(STEP)
+        time.sleep(STEP * (8 if n in os.environ.get("SIM_SLOW", "").split() else 1))  # a slow build: its blockers merge first
 
     def git(*a):
         r = subprocess.run(["git", *a], capture_output=True, text=True)
@@ -94,6 +94,8 @@ def main():
         say("prompt answered")
     Path("src").mkdir(exist_ok=True)
     Path(f"src/t{n}.py").write_text(f"VALUE_{n} = 1\n")
+    if n in os.environ.get("SIM_SHARED", "").split():  # these tickets all edit one file: their PRs conflict
+        Path("src/shared.py").write_text(f"OWNER = '{n}'\n")
     phase("green")
     if n == os.environ.get("SIM_CRASH") and not (sim / f"crashed-{n}").exists():  # the session dies mid-build, once
         (sim / f"crashed-{n}").touch()
@@ -103,15 +105,29 @@ def main():
     git("commit", "-q", "-m", f"{n}: sim change")
     phase("checks")
     ok = review_and_pr()
-    fixes = 0
+    fixes, reran = 0, False
     while ok:
         cw("status", "set", n, "phase=ci")
+        if n == os.environ.get("SIM_LIMIT"):  # the time limit runs out while CI runs: the limit hook blocks the session
+            sys.path.insert(0, str(P / "scripts"))
+            import cwlib as L
+            L.update(str(wt), n, timeout=1, limit_start=L.now() - 120)
+            hook("limit", {"tool_input": {"command": "ls"}})
+            say(f"limit hit: phase {L.load(str(wt), n).get('phase')}")
+            break
         r = cw("ci", n)
         verdict = (r.stdout.strip().splitlines() or [""])[-1]
         if verdict == "pass":
             break
         if verdict == "fail":
-            cw("ci", n, "--log")
+            log_ = cw("ci", n, "--log").stdout
+            if n in os.environ.get("SIM_FLAKY", "").split() and not reran:  # skill step 8.1: ./check passes, so rerun once
+                run_id = re.search(r"== run (\d+)", log_)
+                cw("status", "set", n, "ci_rerun=wait")
+                subprocess.run(["gh", "run", "rerun", run_id[1] if run_id else "0", "--failed"], capture_output=True)
+                say("flaky: reran the failed job")
+                reran = True
+                continue
             if fixes >= 2:
                 cw("status", "set", n, "phase=blocked-ci")
                 break
@@ -125,6 +141,8 @@ def main():
             say(f"cw ci gave '{verdict}'; stopping")
             break
     say("build finished; waiting at the prompt")
+    time.sleep(float(os.environ.get("SIM_IDLE", 2)))  # Claude Code sends idle_prompt about 60 s after its last response
+    hook("notification", {"hook_event_name": "Notification", "message": "Claude is waiting for your input", "notification_type": "idle_prompt"})
     hook("stop") if os.environ.get("SIM_STOP_HOOK") else None
     while True:  # a session left open: the process stays, like claude at its prompt
         if not sys.stdin.readline():

@@ -1101,6 +1101,9 @@ elif a[:2] == ["pr", "list"]:
     print("[]" if has("nopr") else json.dumps([{"number": 9, "state": st, "headRefOid": head}]))
 elif a[:2] == ["pr", "checks"]:
     if has("ciauth"): print("HTTP 401: Bad credentials", file=sys.stderr); sys.exit(4)
+    if has("ci502"):
+        k = int(open(D + "/ci502").read())
+        if k > 0: open(D + "/ci502", "w").write(str(k - 1)); print("HTTP 502: Bad Gateway", file=sys.stderr); sys.exit(1)
     if has("slow"): import time; time.sleep(30)
     q = open(D + "/checks.q").read().splitlines()
     if len(q) > 1: open(D + "/checks.q", "w").write("\n".join(q[1:]) + "\n")
@@ -1138,6 +1141,10 @@ echo MERGED > "$CIS/prstate"; (cd "$CI" && python3 "$P/scripts/cw" status set 00
 [ $rc = 0 ] && [ "$o" = pass ] && grep -q 'merged' "$CIS/err" && [ "$(cis phase)" = ci ] && ok "merged PR: pass, exit 0, says merged, phase left to cw watch" || bad "ci merged PR: rc=$rc '$o' phase=$(cis phase) $(cat "$CIS/err")"
 rm "$CIS/prstate"; touch "$CIS/ciauth"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 401 "$CIS/err" && ok "gh errors three times in a row: exit 1 with the error" || bad "ci gh error: rc=$rc '$o' $(cat "$CIS/err")"
 rm "$CIS/ciauth"
+echo 5 > "$CIS/ci502"; cq pass; o=$(CW_GH_WAIT=30 cic ci 001); rc=$?; rm -f "$CIS/ci502"
+[ $rc = 0 ] && [ "$o" = pass ] && ok "cw ci waits out a GitHub outage (5 errors in a row) instead of failing" || bad "ci 502 streak: rc=$rc '$o' $(cat "$CIS/err")"
+echo 999 > "$CIS/ci502"; cq pass; o=$(CW_GH_WAIT=1 cic ci 001); rc=$?; rm -f "$CIS/ci502"
+[ $rc != 0 ] && grep -qi 'unreachable' "$CIS/err" && ok "an outage longer than CW_GH_WAIT stops cw ci and says GitHub is unreachable" || bad "ci long outage: rc=$rc $(cat "$CIS/err")"
 # --log: only the failed job's error lines
 printf 'test\tSet up job\t2026-12-11T10:00:00.1Z ##[group]Run actions/checkout\ntest\tRun tests\t2026-12-11T10:00:01.0Z shell: /usr/bin/bash -e {0}\ntest\tRun tests\t2026-12-11T10:00:02.0Z collected 3 items\ntest\tRun tests\t2026-12-11T10:00:03.0Z FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\ntest\tRun tests\t2026-12-11T10:00:04.0Z ##[error]Process completed with exit code 1.\n' > "$CIS/runlog"
 cq fail; o=$(cic ci 001 --log)
@@ -1274,7 +1281,11 @@ OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
 # several blockers: restack follows the blocker whose branch the PR targets
 mkrs "$T/rs9" 0; sed -i 's/^Blocked by: #001$/Blocked by: #003, #001/' "$W2/docs/tickets/002-beta.md"; git -C "$W2" commit -qam "002 also blocked by 003"; git -C "$W2" push -q origin ticket/002
 o=$(rs 002); rc=$?
-[ $rc != 0 ] && echo "$o" | grep -q '#003, #001' && [ ! -s "$RSD/pushes" ] && ok "restack with several blockers and no PR on a blocker branch refuses, names them" || bad "restack several, no PR: rc=$rc $o"
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD | sort | tr '\n' ' ')" = "002 also blocked by 003 b " ] && ok "restack with several blockers and no PR on a blocker branch follows the merged one the branch sits on" || bad "restack several, no PR: rc=$rc $o"
+mkrs "$T/rs9x" 0; sed -i 's/^Blocked by: #001$/Blocked by: #003, #001/' "$W2/docs/tickets/002-beta.md"; git -C "$W2" commit -qam "002 also blocked by 003"; git -C "$W2" push -q origin ticket/002
+echo '[{"number":9,"url":"u","baseRefName":"main"}]' > "$RSD/open"; o=$(rs 002); rc=$?   # sim-run 2: the blocker merged before the PR opened, so it targets main
+[ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD | sort | tr '\n' ' ')" = "002 also blocked by 003 b " ] && ok "restack with several blockers and a PR on main follows the merged blocker the branch sits on" || bad "restack several, PR on main: rc=$rc $o"
+mkrs "$T/rs9y" 0; sed -i 's/^Blocked by: #001$/Blocked by: #003, #001/' "$W2/docs/tickets/002-beta.md"; git -C "$W2" commit -qam "002 also blocked by 003"; git -C "$W2" push -q origin ticket/002
 echo '[{"number":9,"url":"u","baseRefName":"ticket/001"}]' > "$RSD/open"; o=$(rs 002); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD | sort | tr '\n' ' ')" = "002 also blocked by 003 b " ] && grep -qx 'pr edit 9 --base main' "$RSD/log" && ok "restack with several blockers follows the one the PR targets" || bad "restack several via PR base: rc=$rc $o"
 # refusals change nothing
@@ -1384,6 +1395,14 @@ sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE
 [ $rc = 0 ] && pushed001 && [ "$(syst phase)" = ci-pass ] && ok "sync merges main into a ci-pass ticket whose finished session is still open" || bad "sync done session: rc=$rc $o"
 (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=merged >/dev/null); o=$(cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci-pass check=pass 2>&1)
 [ "$(syst phase)" = merged ] && [ "$(syst check)" = pass ] && echo "$o" | grep -q 'merged' && ok "status set keeps a merged ticket merged and writes the rest" || bad "merged flipped: $(syst phase) $o"
+# sim-run 2: a live session idle at the prompt (idle_prompt) or blocked on a limit holds nothing either: its PR stayed behind main
+syu() { python3 -c 'import sys,json; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", **json.loads(sys.argv[3]))' "$P/scripts" "$S" "$1"; }
+mksy "$T/sy6c" 0 clean; : > "$RSD/pushes"; (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null); syu "{\"idle_at\": $(date +%s)}"
+sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null); o=$(sy); rc=$?; kill $LIVE; wait $LIVE 2>/dev/null
+[ $rc = 0 ] && pushed001 && ok "sync merges main into a ticket whose live session is idle at the prompt" || bad "sync idle session: rc=$rc $o"
+mksy "$T/sy6d" 0 clean; : > "$RSD/pushes"; (cd "$S" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null); syu '{"phase": "blocked-timeout"}'
+sleep 60 & LIVE=$!; (cd "$S" && python3 "$P/scripts/cw" status set 001 pid=$LIVE >/dev/null 2>&1); syu "{\"pid\": $LIVE}"; o=$(sy); rc=$?; kill $LIVE; wait $LIVE 2>/dev/null
+[ $rc = 0 ] && pushed001 && [ "$(syst phase)" = blocked-timeout ] && ok "sync merges main into a ticket whose live session is blocked on its time limit" || bad "sync limit session: rc=$rc phase=$(syst phase) $o"
 # no plugin.json: no version step
 mksy "$T/sy7" 0 clean nopj; : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc = 0 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ ! -e "$W1/.claude-plugin/plugin.json" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ok "sync in a repo with no plugin.json merges and pushes without a version step" || bad "sync no plugin.json: rc=$rc $o"
@@ -1391,6 +1410,11 @@ mksy "$T/sy7" 0 clean nopj; : > "$RSD/pushes"; o=$(sy); rc=$?
 mkrs "$T/sy8" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
 OLDH=$(git -C "$W2" rev-parse HEAD); o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); rc=$?
 [ $rc = 0 ] && [ "$(git -C "$W2" log --format=%s origin/main..HEAD)" = b ] && [ "$(git -C "$W2" rev-list --merges origin/main..HEAD | wc -l)" = 0 ] && grep -q -- '--force-with-lease' "$RSD/pushes" && echo "$o" | grep -q 'cw restack 002' && ok "sync sends a stacked ticket with a merged blocker to restack, not a merge" || bad "sync restack: rc=$rc $o"
+# sim-run 2: a restack that sync cannot finish blocks the ticket and tells you; it was retried silently on every poll
+mkrs "$T/sy8b" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"; (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
+git -C "$W2" switch -qc side; echo s > "$W2/s"; git -C "$W2" add s; git -C "$W2" commit -qm side; git -C "$W2" switch -q ticket/002; git -C "$W2" merge -q --no-ff -m "merge side" side; git -C "$W2" push -q origin ticket/002
+o=$(cd "$S" && PATH="$RSB:$PATH" RSD="$RSD" python3 "$P/scripts/cw" sync 2 2>&1); rc=$?
+[ $rc != 0 ] && [ "$(python3 -c "import json;print(json.load(open('$S/.git/coding-workflow/state/002.json'))['phase'])")" = blocked-sync ] && echo "$o" | grep -q 'merge commits' && ok "a restack that sync cannot finish sets blocked-sync with restack's reason" || bad "sync restack fail: rc=$rc $o"
 # the restack version step: a plugin ticket rebased onto a main with a higher version is set to main's plus one patch
 mkrs "$T/sy9" 0; echo '[{"number":9,"url":"https://example.test/pull/9","baseRefName":"ticket/001"}]' > "$RSD/open"
 (cd "$S" && mkdir -p .claude-plugin && printf '{\n  "name": "x",\n  "version": "0.2.20"\n}\n' > .claude-plugin/plugin.json && git add .claude-plugin && git commit -qm "plugin.json" && git push -q origin main && git fetch -q origin)
@@ -1700,6 +1724,13 @@ rr; o=$(rn 001 002 --once); rc=$?
   && ok "two ready tickets: one detached session, one new-window each running cw start" || bad "run two ready (rc=$rc, windows $(nw)): $o"
 grep -q 'send-keys' "$TM/log" && bad "cw run sent keys into a window" || ok "cw run never sends keys"
 grep -q '^[0-9:]* cw run: started 001$' "$RN/.git/coding-workflow/state/run.log" && ok "the loop's lines also go to <state dir>/run.log, with the time" || bad "run.log: $(cat "$RN/.git/coding-workflow/state/run.log" 2>&1)"
+# sim-run 2: gh auth status during a GitHub outage: wait it out, and never call a 5xx a missing token
+GW=$T/gwbin; mkdir -p "$GW"
+printf '#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then c=$(cat "%s/gwc" 2>/dev/null || echo 0); echo $((c+1)) > "%s/gwc"; [ "$c" -ge "${GWN:-2}" ] && exit 0; echo "HTTP 502: Bad Gateway (https://api.github.com/)" >&2; exit 1; fi\necho "[]"\n' "$T" "$T" > "$GW/gh"; chmod +x "$GW/gh"
+rm -f "$T/gwc"; o=$(cd "$RN" && CW_GH_WAIT=20 PATH="$GW:$PATH" python3 "$P/scripts/cw" issues 2>&1); rc=$?
+[ $rc = 0 ] && [ "$(cat "$T/gwc")" = 3 ] && ok "need_gh waits out a passing GitHub error, then goes on" || bad "need_gh transient (rc=$rc): $o"
+rm -f "$T/gwc"; o=$(cd "$RN" && GWN=99 CW_GH_WAIT=1 PATH="$GW:$PATH" python3 "$P/scripts/cw" issues 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi 'unreachable' && ! echo "$o" | grep -q 'insecure-storage' && ok "a GitHub outage is reported as unreachable, not as a missing token" || bad "need_gh outage (rc=$rc): $o"
 # sim-run 2: a stacked branch with no commit yet points at its blocker's tip; once a merge commit brings that tip into main,
 # the stacked ticket is still unmerged (it was counted merged and dropped from the loop)
 RM=$T/rnm; git clone -q "$RN" "$RM"; git -C "$RM" config user.email t@t; git -C "$RM" config user.name t
@@ -1717,14 +1748,21 @@ rmdir "$RN/.worktrees/ticket-001" "$RN/.worktrees" 2>/dev/null
 # a session that ends mid-build (its window closes) is started again once; a second end is left for you, with a message
 rr; : > "$TM/session"; printf '@0 cw\n' > "$TM/windows"
 ( for i in $(seq 40); do sleep 0.15; sed -i '/ 001$/d' "$TM/windows"; done ) & KW=$!
-o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.3 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); rc=$?; wait $KW
-[ $rc = 1 ] && [ "$(grep -c '^new-window.* -n 001 ' "$TM/log")" = 2 ] && echo "$o" | grep -q '001.*ended.*starting it again' && echo "$o" | grep -q '001.*ended again' \
-  && ok "a session that ends before its PR is started again once; a second end stops and says so" || bad "session ended (rc=$rc): $o $(grep new-window "$TM/log")"
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.3 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 9 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); rc=$?; wait $KW
+[ $rc = 124 ] && [ "$(grep -c '^new-window.* -n 001 ' "$TM/log")" = 2 ] && echo "$o" | grep -q '001.*ended.*starting it again' && echo "$o" | grep -q '001.*ended again' && echo "$o" | grep -q 'waiting for you: 001 (session ended twice)' \
+  && ok "a session that ends before its PR is started again once; a second end waits for you and says so" || bad "session ended (rc=$rc): $(echo "$o" | tr '\n' '|') $(grep new-window "$TM/log")"
 # the loop's end is sent to your phone and desktop: counts only
 printf '#!/bin/sh\necho "notify-send $*" >> "%s/notes"\n' "$TM" > "$T/tmbin/notify-send"; chmod +x "$T/tmbin/notify-send"
 rr; st 001 phase=merged merged=true; o=$(rn 001 --no-watch); grep -qx 'notify-send cw run: 1/1 merged' "$TM/notes" && ok "an ended loop sends 'cw run: N/M merged'" || bad "loop end notify: $(cat "$TM/notes" 2>/dev/null) $o"
 rr; o=$(rn 005 --no-watch); grep -qx 'notify-send cw run: 0/1 merged, needs you' "$TM/notes" && ok "a loop that ends with work left says it needs you" || bad "loop stuck notify: $(cat "$TM/notes" 2>/dev/null) $o"
 rm -f "$T/tmbin/notify-send"
+# sim-run 2: a ticket that waits on you (blocked, with no session left) keeps the loop waiting, said once; it never exits on it
+rr; : > "$TM/session"; printf '@0 cw\n' > "$TM/windows"; st 001 phase=ci; st 001 phase=blocked-sync
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 3 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); rc=$?
+[ $rc = 124 ] && [ "$(echo "$o" | grep -c 'waiting for you: 001 (blocked-sync)')" = 1 ] && ok "a loop whose tickets wait on you keeps waiting and says so once" || bad "loop waits on you (rc=$rc): $o"
+rr; : > "$TM/session"; printf '@0 cw\n' > "$TM/windows"; st 001 phase=ci; st 001 phase=blocked-sync; st 003 phase=ci-pass
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 3 python3 "$P/scripts/cw" run 001 003 --no-watch 2>&1); rc=$?
+[ $rc = 124 ] && echo "$o" | grep -q 'waiting for you: 001 (blocked-sync)' && ok "a PR stacked on a blocked ticket does not count as moving: the loop says it waits for you" || bad "stacked on blocked (rc=$rc): $o"
 # sim-run: a loop that ends with every ticket merged closes its own cw-run window (no dead window); one that needs you keeps it
 rr; st 001 phase=merged merged=true; o=$(cd "$RN" && TMD="$TM" TMUX_PANE=%5 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 "$P/scripts/cw" run 001 --in-session --no-watch 2>&1); rc=$?
 [ $rc = 0 ] && grep -q '^kill-window -t %5' "$TM/log" && grep -q '^display-message .*merged' "$TM/log" && ok "an all-merged loop closes its own window and says so" || bad "all-merged loop window (rc=$rc): $(cat "$TM/log") $o"
@@ -2308,6 +2346,8 @@ nyh after >/dev/null; [ -z "$(nys waiting)" ] && ok "the next tool call clears t
 nyr; nyn idle_prompt; [ "$(nys waiting)" = idle_prompt ] && ok "a turn ended before the PR (idle at the prompt) is waiting too" || bad "idle before pr: $(nys waiting)"
 nyh prompt >/dev/null; [ -z "$(nys waiting)" ] && ok "your prompt clears the wait" || bad "prompt: waiting=$(nys waiting)"
 nyr; nyset '{"phase":"ci"}'; nyn idle_prompt; [ -z "$(nys waiting)" ] && [ ! -s "$NL" ] && ok "a session idle once its PR is open is done, not waiting" || bad "idle at ci: $(nys waiting) $(cat "$NL")"
+nyset '{"phase":"ci"}'; nyn idle_prompt; [ -n "$(nys idle_at)" ] && [ -z "$(nys waiting)" ] && ok "idle at the prompt is recorded at any phase (cw sync may go ahead)" || bad "idle_at: $(nys idle_at)"
+nyh after >/dev/null; [ -z "$(nys idle_at)" ] && ok "the next tool call clears idle" || bad "idle_at kept: $(nys idle_at)"
 nyr; nyset '{"phase":"red"}'; nyn auth_success; [ -z "$(nys waiting)" ] && [ ! -s "$NL" ] && ok "other notification types are not a wait" || bad "auth_success: $(nys waiting)"
 python3 - "$P/hooks/hooks.json" <<'PY' && ok "hooks.json runs the waiting hooks: Notification, every PostToolUse, UserPromptSubmit" || bad "hooks.json lacks the waiting hooks"
 import json, sys
