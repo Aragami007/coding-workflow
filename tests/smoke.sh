@@ -9,6 +9,8 @@ T=$(mktemp -d) && [ -d "$T" ] && cd "$T" || { echo "FAIL no temp dir (mktemp: TM
 trap 'rm -rf "$T"' EXIT; fails=0
 export CW_PLUGIN_CACHE="$T/nocache"   # cw and the shim never read the real plugin cache
 mkdir "$T/nocl"; printf '#!/bin/sh\nexit 1\n' > "$T/nocl/claude"; chmod +x "$T/nocl/claude"; PATH="$T/nocl:$PATH"   # setup.py runs `claude plugin list`; never reach the real CLI from a check
+printf '#!/bin/sh\nexit 0\n' > "$T/nocl/notify-send"; chmod +x "$T/nocl/notify-send"   # 036: hooks notify; a check never reaches the real desktop,
+export CW_CONFIG_DIR="$T/cfg"; unset TMUX TMUX_PANE   # the user's ntfy topic or their tmux window
 ok()   { echo "ok   $1"; }
 bad()  { echo "FAIL $1"; fails=1; }
 expect() { # name expected-rc cmd...
@@ -529,7 +531,7 @@ git -C "$W" reset -q --hard "$H0"; seed "$T" 001 spec_tip= spec_findings=
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; rc=$?
 [ $rc = 0 ] && [ "$(r1 spec_verdict)" = fail ] && [ "$(r1 spec_reasons)" = "no test for the empty case" ] && [ "$(r1 phase)" = fixing ] && ok "a fail verdict records the reasons, sets phase=fixing and exits 0" || bad "spec fail: rc=$rc $(r1 spec_verdict) '$(r1 spec_reasons)' $(r1 phase)"
 SPEC_OUT='- spec: fail: no test for the empty case' cwx review 001 >/dev/null; [ "$(r1 phase)" = fixing ] && ok "the same diff failing again is not a second fix attempt" || bad "same fp twice: $(r1 phase)"
-wcommit 1; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && echo "$o" | grep -q '1 fix attempt' && ok "the second failing verdict (1 fix attempt) is phase=blocked-review, and cw review says so" || bad "fix 1: $(r1 phase) $o"
+wcommit 1; o=$(SPEC_OUT='- spec: fail: still no test' cwx review 001); [ "$(r1 phase)" = blocked-review ] && echo "$o" | grep -q 'blocked' && echo "$o" | grep -q '1 fix attempt' && [ "$(r1 notify_pending)" = "[]" ] && ok "the second failing verdict (1 fix attempt) is phase=blocked-review, notified, and cw review says so" || bad "fix 1: $(r1 phase) $o"
 HC=$(git -C "$W" rev-parse HEAD); BR=$(git -C "$W" branch --show-current); seed "$T" 001 phase=review spec_verdict=none spec_failed=; o=$(NODE_COMMIT=$W cwx review 001); rc=$?; git -C "$W" checkout -q -B "$BR" "$HC"
 [ $rc != 0 ] && echo "$o" | grep -q 'moved' && [ "$(r1 spec_verdict)" = none ] && ok "a commit while the Codex spec pass runs records nothing" || bad "codex branch moved: rc=$rc $(r1 spec_verdict) $o"
 seed "$T" 001 phase=review spec_failed=
@@ -1096,6 +1098,7 @@ elif a[:2] == ["run", "view"] and "--log-failed" in a: sys.stdout.write(open(D +
 else: sys.exit(1)
 PY
 chmod +x "$T/cibin/gh"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/cinotes" > "$T/cibin/notify-send"; chmod +x "$T/cibin/notify-send"; : > "$T/cinotes"
 J='{"name":"test","bucket":"%s","link":"https://github.com/o/r/actions/runs/555/job/777"},{"name":"lint","bucket":"pass","link":"https://github.com/o/r/actions/runs/555/job/778"}'
 cq() { : > "$CIS/checks.q"; for b in "$@"; do if [ "$b" = NONE ]; then echo NONE >> "$CIS/checks.q"; else printf "[$J]\n" "$b" >> "$CIS/checks.q"; fi; done; }
 cic() { (cd "$CI" && CIS="$CIS" CW_CI_POLL=0.05 PATH="$T/cibin:$PATH" python3 "$P/scripts/cw" "$@" 2>"$CIS/err"); }   # stdout only; stderr in $CIS/err
@@ -1142,7 +1145,9 @@ rm "$CIS/head"; o=$(cic ci 001); [ "$o" = pass ] && [ "$(cis phase)" = ci-pass ]
 (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null); cq fail
 o=$(cic ci 001); [ "$o" = fail ] && [ "$(cis phase)" = ci ] && ok "second failing commit: still ci" || bad "ci 2nd failing commit: '$o' phase=$(cis phase)"
 git -C "$CW1" commit -q --allow-empty -m "fix 2"; o=$(cic ci 001)
-[ "$o" = fail ] && [ "$(cis phase)" = blocked-ci ] && grep -q 'blocked' "$CIS/err" && ok "2 failed fix attempts: phase=blocked-ci, fail printed, reason on stderr" || bad "ci blocked: '$o' phase=$(cis phase) $(cat "$CIS/err")"
+[ "$o" = fail ] && [ "$(cis phase)" = blocked-ci ] && grep -q 'blocked' "$CIS/err" && [ "$(cis notify_pending)" = "[]" ] && ok "2 failed fix attempts: phase=blocked-ci, notified, fail printed, reason on stderr" || bad "ci blocked: '$o' phase=$(cis phase) $(cat "$CIS/err")"
+cic ci 001 >/dev/null; cic ci 001 >/dev/null
+[ "$(grep -c blocked-ci "$T/cinotes")" = 1 ] && [ "$(cis phase)" = blocked-ci ] && ok "polling the same failed commit again sends no second notification" || bad "ci repeat notifications: $(cat "$T/cinotes")"
 o=$(cd "$CI" && python3 "$P/scripts/cw" status show); echo "$o" | grep -E '^ 001 ' | grep -q 'BLOCKED-CI' && ok "cw status shows blocked-ci prominently" || bad "status blocked-ci: $o"
 # cw start with phase=ci resumes at step 8; any other phase starts over
 (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null)
@@ -2084,4 +2089,92 @@ o=$(dg 006); B=$(echo "$o" | head -n 1)
 grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q blk.txt && ok "diagnose: after a squash merge the review base is main" || bad "diagnose squash base: $(cat "$B/git.txt")"
 o=$(dg 004); B=$(echo "$o" | head -n 1)
 grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q a.txt && ok "diagnose: a stacked ticket keeps its blocker's branch as review base" || bad "diagnose stacked base: $(cat "$B/git.txt")"
+# 036: notify on pr and blocked-*. Stub curl, notify-send and tmux log their arguments; the pane tty is a file.
+NR=$T/ny; NB=$T/nybin; NL=$T/ny.log; NC=$T/nycfg; NTTY=$T/nytty; NS=$T/nytmux/tmux-$(id -u)/default; mkdir -p "$NB" "$NR/docs/tickets" "${NS%/*}"
+export TMUX_TMPDIR=$T/nytmux   # where this user's tmux sockets are
+git init -q -b main "$NR"; git -C "$NR" config user.email t@t; git -C "$NR" config user.name t
+cp "$T/docs/tickets/001-demo.md" "$NR/docs/tickets/"; git -C "$NR" add -A; git -C "$NR" commit -qm ticket
+git -C "$NR" worktree add -q -b ticket/001 "$NR/.worktrees/ticket-001" main; NW="$NR/.worktrees/ticket-001"
+printf '#!/bin/sh\necho "curl $*" >> "%s"\nexit ${CURLRC:-0}\n' "$NL" > "$NB/curl"
+printf '#!/bin/sh\necho "notify-send $*" >> "%s"\n' "$NL" > "$NB/notify-send"
+# the pane's tty: a real pty, whose output lands in $NTTY
+: > "$NTTY"; python3 -c 'import os,sys
+m,s=os.openpty(); open(sys.argv[1],"w").write(os.ttyname(s)); out=open(sys.argv[2],"ab",0)
+while True: out.write(os.read(m,100))' "$T/nypts" "$NTTY" & NPTY=$!
+trap 'kill $NPTY 2>/dev/null; rm -rf "$T"' EXIT
+for i in $(seq 50); do [ -s "$T/nypts" ] && break; sleep 0.1; done
+printf '#!/bin/sh\necho "tmux $*" >> "%s"\ncase "$*" in *"#{pid}"*) echo "${TMUXPID:-4242}";; *"#{pane_tty}"*) echo "${PANETTY:-%s}";; *"#{pane_current_path}"*) echo "${PANEDIR:-%s}";; esac\nexit 0\n' "$NL" "$(cat "$T/nypts")" "$NW" > "$NB/tmux"
+chmod +x "$NB"/*
+ny()  { (cd "$NR" && PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 python3 "$P/scripts/cw" "$@" 2>&1); }
+nyh() { echo "{\"cwd\":\"$NW\",\"tool_input\":{\"command\":\"ls\"}}" | PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 $H "$1"; }
+nyc() { grep -c "^$1" "$NL"; true; }
+nyr() { : > "$NL"; : > "$NTTY"; }
+nyrename() { grep -c '^tmux .*rename-window' "$NL"; true; }
+nyr; o=$(ny notify setup); rc=$?; TOPIC=$(cat "$NC/ntfy-topic" 2>/dev/null)
+[ $rc = 0 ] && [ "$(stat -c %a "$NC/ntfy-topic" 2>/dev/null)" = 600 ] && [ ${#TOPIC} -ge 32 ] && echo "$o" | grep -qF "$TOPIC" && echo "$o" | grep -qi subscribe && ok "cw notify setup writes a mode-600 random topic and prints it with the steps" || bad "notify setup (rc=$rc): $o"
+ny notify setup >/dev/null; [ "$(cat "$NC/ntfy-topic" 2>/dev/null)" = "$TOPIC" ] && ok "cw notify setup keeps an existing topic" || bad "notify setup rotated the topic"
+nyr; o=$(ny notify test); rc=$?
+[ $rc = 0 ] && [ "$(nyc curl)" = 1 ] && [ "$(nyc notify-send)" = 1 ] && grep -q "^tmux -S $NS display-message -t %7 " "$NL" && [ "$(nyrename)" = 0 ] && ok "cw notify test sends one message on every set-up channel and renames no window" || bad "notify test (rc=$rc): $o / $(cat "$NL")"
+nyh session-start >/dev/null
+nyr; ny status set 001 phase=pr pr_url=https://example.test/pull/7 >/dev/null
+[ ! -s "$NL" ] && ok "cw status set sends nothing itself (it runs in the sandbox; a hook sends)" || bad "status set sent: $(cat "$NL")"
+o=$(nyh pre-bash)
+[ "$(nyc curl)" = 1 ] && [ "$(nyc notify-send)" = 1 ] && [ "$(nyrename)" = 1 ] && ok "a change to pr sends one message per set-up channel" || bad "notify pr: $(cat "$NL")"
+grep -qx "curl -fsS -m 10 -H Title: 001 pr --data-raw 001 pr https://ntfy.sh/$TOPIC" "$NL" && grep -qx 'notify-send 001 pr' "$NL" && ok "the message is the ticket and the phase only" || bad "notify message: $(cat "$NL")"
+grep -qx "tmux -S $NS rename-window -t %7 001!" "$NL" && grep -qx "tmux -S $NS set-option -w -t %7 monitor-bell on" "$NL" && { for i in $(seq 50); do [ -s "$NTTY" ] && break; sleep 0.1; done; [ "$(od -An -c "$NTTY" | tr -d ' ')" = '\a' ]; } && ok "the session's tmux window, on its own tmux socket, is renamed 001! and gets a bell" || bad "notify tmux: $(cat "$NL")"
+echo "$o" | python3 -c 'import json,sys;json.load(sys.stdin)' && ok "notifying leaves the hook's JSON output intact" || bad "hook output: $o"
+nyr; ny status set 001 phase=pr >/dev/null; nyh pre-bash >/dev/null; nyh post-edit >/dev/null 2>&1
+[ ! -s "$NL" ] && ok "an unchanged phase sends nothing" || bad "notify repeated: $(cat "$NL")"
+nyr; ny status set 001 phase=ci >/dev/null; nyh pre-bash >/dev/null
+[ ! -s "$NL" ] && ok "a change to a phase that needs nobody sends nothing" || bad "notify on ci: $(cat "$NL")"
+SD="$NR/.git/coding-workflow/state"
+printf 'SELECT customer_id FROM accounts\n' > "$SD/001.stop.md"
+nyr; ny status set 001 phase=blocked-review >/dev/null; CURLRC=22 nyh pre-bash >/dev/null; rc=$?
+[ $rc = 0 ] && [ "$(nyc curl)" = 1 ] && [ "$(nyc notify-send)" = 1 ] && [ "$(nyrename)" = 1 ] && ok "a failing curl does not block the hook or the other channels" || bad "notify curl fail (rc=$rc): $(cat "$NL")"
+! grep -qE 'SELECT|example\.test' "$NL" && ok "nothing from NNN.stop.md or the PR reaches a channel" || bad "notify leaked: $(cat "$NL")"
+chmod 000 "$SD/001.stop.md"
+nyr; ny status set 001 phase=pr >/dev/null; ny status set 001 phase=ci >/dev/null; ny status set 001 phase=blocked-ci >/dev/null; ny status set 001 phase=fixing >/dev/null; nyh pre-bash >/dev/null
+[ "$(nyc notify-send)" = 2 ] && grep -qx 'notify-send 001 pr' "$NL" && grep -qx 'notify-send 001 blocked-ci' "$NL" && ok "phase changes before the next hook are each sent once, whatever NNN.stop.md is" || bad "notify lost: $(cat "$NL")"
+rm -f "$SD/001.stop.md"
+nyr; ny status set 001 phase=pr >/dev/null; HS=""; for i in 1 2 3 4 5 6; do nyh pre-bash >/dev/null & HS="$HS $!"; done; wait $HS
+[ "$(nyc notify-send)" = 1 ] && ok "hooks that run at once send one message" || bad "notify duplicated: $(cat "$NL")"
+nyr; ny status set 001 phase=blocked-rebase >/dev/null; TMUXPID=999 nyh pre-bash >/dev/null
+printf x > "$(cat "$T/nypts")"; for i in $(seq 50); do [ -s "$NTTY" ] && break; sleep 0.1; done   # what was written before x has arrived
+[ "$(nyrename)" = 0 ] && [ "$(od -An -c "$NTTY" | tr -d ' ')" = x ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
+nyr; ny status set 001 phase=blocked-SELECT-secret >/dev/null; nyh pre-bash >/dev/null
+[ ! -s "$NL" ] && ok "a made-up blocked- phase sends nothing: no session text reaches ntfy" || bad "notify made-up phase: $(cat "$NL")"
+nyset() { python3 -c 'import sys,json; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", **json.loads(sys.argv[3]))' "$P/scripts" "$NR" "$1"; }   # a session writing the state file itself
+nyr; nyset "{\"tmux\":\"$T/own.sock,4242,0\",\"phase\":\"pr\"}"; nyh pre-bash >/dev/null
+[ "$(grep -c '^tmux' "$NL")" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux socket outside the user's socket folder is never contacted" || bad "notify foreign socket: $(cat "$NL")"
+nyr; nyset '{"notify_pending":"pr","phase":"fixing"}'; nyset '{"phase":"blocked-ci"}'; nyh pre-bash >/dev/null
+[ "$(nyc notify-send)" = 1 ] && grep -qx 'notify-send 001 blocked-ci' "$NL" && ok "a queue that is not a list is replaced, not a crash" || bad "notify bad queue: $(cat "$NL")"
+nyset "{\"tmux\":\"$NS,4242,0\"}"
+nyr; nyset '{"phase":"blocked-build"}'; PANEDIR="$NR" nyh pre-bash >/dev/null
+[ "$(nyrename)" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ok "a pane outside the ticket's worktree is not marked" || bad "notify foreign pane: $(cat "$NL")"
+ln -s "$NS" "$T/ny.link"; nyr; nyset "{\"tmux\":\"$T/ny.link,4242,0\"}"; nyset '{"phase":"blocked-sync"}'; nyh pre-bash >/dev/null
+grep -q "^tmux -S $(realpath -m "$NS") rename-window" "$NL" && ! grep -q 'ny\.link' "$NL" && ok "tmux gets the resolved socket, so a link switched after the check changes nothing" || bad "notify socket link: $(cat "$NL")"
+printf 'keep\n' > "$T/victim"; nyr; nyset '{"phase":"blocked-rebase"}'; PANETTY="$T/victim" nyh pre-bash >/dev/null
+[ "$(cat "$T/victim")" = keep ] && ok "the bell is written to a terminal only, never to a file" || bad "notify wrote a file: $(od -c "$T/victim")"
+nyset "{\"tmux\":\"$NS,4242,0\"}"
+held=""; for k in tmux=x tmux_pane=%1 notify_pending=pr; do o=$(ny status set 001 "$k") && held="$held $k"; echo "$o" | grep -q 'Nothing was written' || held="$held $k"; done
+[ -z "$held" ] && ok "cw status set refuses the keys the unsandboxed hook sends with" || bad "status set took:$held"
+python3 -c 'import re,sys,pathlib; sys.path.insert(0, sys.argv[1]+"/scripts"); import cwlib as L
+found={m for d in ("scripts","skills","hooks") for f in pathlib.Path(sys.argv[1],d).rglob("*") if f.is_file() and f.suffix!=".pyc" for m in re.findall(r"blocked-[a-z]+", f.read_text(errors="ignore"))}
+sys.exit(f"not notified: {found-set(L.BLOCKED_PHASES)}" if found-set(L.BLOCKED_PHASES) else 0)' "$P" && ok "every Blocked phase named in scripts, skills and hooks is notified" || bad "a Blocked phase is missing from BLOCKED_PHASES"
+nyr; ny status set 001 phase=fixing >/dev/null
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", timeout=1, limit_start=0)' "$P/scripts" "$NR"
+nyh limit >/dev/null 2>&1
+grep -qx 'notify-send 001 blocked-timeout' "$NL" && ok "the limit gate sends its own block at once" || bad "notify limit: $(cat "$NL")"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", phase="fixing", blocked_from="fixing", timeout=0)' "$P/scripts" "$NR"
+mv "$NC/ntfy-topic" "$T/topic.bak"
+nyr; ny status set 001 phase=blocked-ci >/dev/null; o=$(nyh pre-bash 2>&1 >/dev/null); rc=$?
+[ $rc = 0 ] && [ "$(nyc curl)" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ! echo "$o" | grep -qiE 'ntfy|error' && ok "with no topic file ntfy is skipped without error" || bad "notify no topic (rc=$rc): $o / $(cat "$NL")"
+o=$(cd "$RF" && PATH="$NB:$T/ghbin:$PATH" GHSTUB="$GH" CW_PLUGIN_CACHE="$T/none" CW_CONFIG_DIR="$NC" python3 "$P/scripts/cw" doctor 2>&1)
+echo "$o" | grep -q '^--   notify ntfy: not set up.*cw notify setup' && echo "$o" | grep -q '^ok   notify desktop' && echo "$o" | grep -q '^ok   notify tmux' && ok "cw doctor lists the three channels; one not set up is not a FAIL" || bad "doctor notify: $o"
+mv "$T/topic.bak" "$NC/ntfy-topic"
+# cw sync, restack and ci set their blocked phase with no session hook after them: they notify themselves
+[ "$(grep -cE 'phase="blocked-[a-z]+"\)|phase="blocked-(sync|rebase)"' "$P/scripts/cw")" = "$(grep -A1 -E 'phase="blocked-[a-z]+"\)|phase="blocked-(sync|rebase)"' "$P/scripts/cw" | grep -c 'L\.notify(')" ] && ok "every blocked phase set by cw sync and cw restack is followed by a notification" || bad "cw sync/restack set a blocked phase without notifying"
+# 036: cw run leaves the ! of a ticket at pr
+rr; st 001 phase=pr; printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 --once)
+! grep -q '^rename-window' "$TM/log" && ok "cw run keeps the 001! mark while the ticket is at pr" || bad "run unmarked pr: $(cat "$TM/log")"
 exit $fails

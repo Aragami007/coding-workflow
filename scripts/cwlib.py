@@ -1,5 +1,5 @@
 """Shared helpers for hooks and cw. Standard library only."""
-import contextlib, fcntl, hashlib, json, sys, os, re, subprocess, tempfile, time
+import contextlib, fcntl, hashlib, json, sys, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -91,8 +91,7 @@ def update(cwd, n, **kw):
     d = state_dir(cwd)
     if not d:
         return
-    with open(d / f"{n}.state.lock", "w") as lock:  # not ticket_lock: cw pr and cw review call this while holding it
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _state_lock(d, n):
         s = load(cwd, n)
         phase = kw.get("phase")
         if s.get("phase") in LIMIT_PHASES:  # only cw start (which passes blocked_from) and a merge lift a limit block
@@ -102,11 +101,137 @@ def update(cwd, n, **kw):
                     kw["blocked_from"] = phase
         elif phase in LIMIT_PHASES:
             kw["blocked_from"] = s.get("phase")  # read under the lock: a phase written during a Usage recount counts
+        # after the limit block: a phase it drops is no change
+        if "phase" in kw and kw["phase"] != s.get("phase") and needs_user(kw["phase"]):
+            s["notify_pending"] = _queue(s) + [kw["phase"]]  # notify() sends these, from outside the sandbox
         s.update(kw)
         s["ticket"] = n
-        tmp = d / f".{n}.tmp"
-        tmp.write_text(json.dumps(s, indent=1))
-        os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+        _write(d, n, s)
+
+
+def _queue(s):
+    q = s.get("notify_pending")
+    return q if isinstance(q, list) else []
+
+
+def _write(d, n, s):
+    tmp = d / f".{n}.tmp"
+    tmp.write_text(json.dumps(s, indent=1))
+    os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+
+
+@contextlib.contextmanager
+def _state_lock(d, n):
+    """Held for one read and write of the state file. Not ticket_lock: cw pr and cw review write while holding that."""
+    with open(d / f"{n}.state.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+# every Blocked phase (smoke.sh asserts none is missing). A closed list: the phase goes to ntfy, and a session sets phases
+BLOCKED_PHASES = tuple(f"blocked-{x}" for x in ("budget", "build", "ci", "rebase", "review", "sync", "timeout"))
+SENDER_KEYS = ("tmux", "tmux_pane", "notify_pending")  # the unsandboxed hook sends with these; cw status set refuses them
+
+
+def needs_user(phase):
+    """A change to this phase is one the user is told about."""
+    return phase == "pr" or phase in BLOCKED_PHASES
+
+
+def topic_file():
+    """The ntfy topic, the user's secret. CW_CONFIG_DIR overrides the folder for tests."""
+    return Path(os.environ.get("CW_CONFIG_DIR") or Path.home() / ".config/coding-workflow") / "ntfy-topic"
+
+
+def ntfy_topic():
+    try:
+        t = topic_file().read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return t if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", t) else None
+
+
+def channels(pane):
+    """{channel: (set up, how to set it up)}. pane: the session's tmux pane, or any true value to ask about tmux itself."""
+    return {"ntfy": (bool(ntfy_topic() and shutil.which("curl")), "run: cw notify setup (needs curl)"),
+            "desktop": (bool(shutil.which("notify-send")), "install notify-send (package libnotify or libnotify-bin)"),
+            "tmux": (bool(pane and shutil.which("tmux")), "install tmux and start sessions inside it (cw run does)")}
+
+
+def _quiet(args):
+    """(ok, stdout) of a notification command. Its output stays off the hook's; a hang or a missing program is a failure."""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False, ""
+    return r.returncode == 0, r.stdout.strip()
+
+
+def send(message, tmux=None, pane=None, window=None, worktree=None):
+    """Send `message` to every set-up channel: {channel: sent}. tmux: the session's $TMUX and pane, so the call reaches its
+    server and no other; rename the pane's window to `window` (when given, and only for a pane inside `worktree`) and ring its bell."""
+    ready, sent = {k for k, (ok, _) in channels(tmux and pane).items() if ok}, {}
+    if "ntfy" in ready:  # a public server: the caller passes the ticket and phase only
+        sent["ntfy"] = _quiet(["curl", "-fsS", "-m", "10", "-H", f"Title: {message}", "--data-raw", message,
+                               f"https://ntfy.sh/{ntfy_topic()}"])[0]
+    if "desktop" in ready:
+        sent["desktop"] = _quiet(["notify-send", message])[0]
+    if "tmux" in ready:
+        sent["tmux"] = _mark_window(message, tmux, pane, window, worktree)
+    return sent
+
+
+def _mark_window(message, tmux, pane, window, worktree):
+    socket, pid = (tmux.split(",") + [""])[:2]  # $TMUX is socket,server pid,session
+    # only tmux's own socket folder, which the sandbox cannot write: the value comes from the state file, which it can, and
+    # a tmux server can make its client run a command
+    home = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+    socket = os.path.realpath(socket)  # once: tmux gets the path that was checked, not a link that can change
+    if os.path.dirname(socket) != os.path.realpath(home):
+        return False
+    base = ["tmux", "-S", socket]
+    if _quiet([*base, "display-message", "-p", "#{pid}"])[1] != pid:
+        return False  # the session's server is gone; a new one on the socket reuses pane ids
+    if window:  # the pane id comes from the state file too: mark it only when it sits in this ticket's worktree
+        at = _quiet([*base, "display-message", "-p", "-t", pane, "#{pane_current_path}"])[1]
+        if not at or not Path(os.path.realpath(at)).is_relative_to(os.path.realpath(worktree)):
+            return False
+    ok = _quiet([*base, "rename-window", "-t", pane, window] if window else [*base, "display-message", "-t", pane, message])[0]
+    if window:
+        _quiet([*base, "set-option", "-w", "-t", pane, "monitor-bell", "on"])  # off would drop the bell
+    tty = _quiet([*base, "display-message", "-p", "-t", pane, "#{pane_tty}"])[1]
+    try:  # tmux has no command for the alert flag; a bell on the pane's tty sets it
+        fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        if not os.isatty(fd):
+            ok = False
+        else:
+            os.write(fd, b"\a")
+        os.close(fd)
+    except OSError:
+        return False
+    return ok
+
+
+def notify(cwd, n):
+    """Send ticket n's pending notifications, once each; never raises. Call it only outside the sandbox (hooks, cw ci,
+    review, sync, restack): inside, no channel is reachable and the pending mark would be lost."""
+    try:
+        if not _queue(load(cwd, n)):
+            return
+        d = state_dir(cwd)
+        with open(d / f"{n}.notify.lock", "w") as lock:  # one sender at a time; update() does not wait for it
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            while pending := _queue(s := load(cwd, n)):
+                try:
+                    if needs_user(pending[0]):  # again here: the state file is writable from the sandbox
+                        send(f"{n} {pending[0]}", s.get("tmux"), s.get("tmux_pane"), f"{n}!",
+                             d.parents[2] / ".worktrees" / f"ticket-{n}")  # d: <main>/.git/coding-workflow/state
+                finally:  # dropped after its one try; the rest stay queued until theirs
+                    with _state_lock(d, n):
+                        s = load(cwd, n)
+                        _write(d, n, {**s, "notify_pending": _queue(s)[1:]})
+    except Exception as e:  # a notification never stops a session
+        print(f"cw: notify failed: {e}", file=sys.stderr)
 
 
 @contextlib.contextmanager

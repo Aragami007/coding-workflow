@@ -108,6 +108,10 @@ How `cw status` shows a ticket whose session is gone and whose state has not cha
 A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-build`, `blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`, `blocked-timeout`, `blocked-budget`).
 _Avoid_: failed, error state
 
+**Notification**:
+The one message per phase change that tells the user a ticket needs them (`pr` or a Blocked phase), on each set-up channel: ntfy, desktop (`notify-send`) and tmux (window `NNN!` with a bell).
+_Avoid_: alert, ping
+
 **Hold**:
 The `hold` label on a ticket PR. While it is there, the `automerge` workflow keeps auto-merge disarmed, so the queue skips that PR. `cw hold NNN` adds it (and creates the label when the repo lacks it); `cw hold NNN --off` removes it. `cw watch` shows a held PR as HOLD.
 _Avoid_: pause, block

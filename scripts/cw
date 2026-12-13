@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""cw start|clean|issues|pr|pr --docs|restack|sync|next|codex|review|ci|hold|doctor|run|status|watch|diagnose. Standard library only; safe to rerun."""
-import fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+"""cw start|clean|issues|pr|pr --docs|restack|sync|next|codex|review|ci|hold|doctor|run|notify|status|watch|diagnose. Standard library only; safe to rerun."""
+import fcntl, hashlib, json, os, re, secrets, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
@@ -458,6 +458,7 @@ def restack(n):
             files = git("diff", "--name-only", "--diff-filter=U")[1] or (r.stderr or r.stdout).strip()
             git("rebase", "--abort")
             L.update(root, n, phase="blocked-rebase", last_activity=L.now())
+            L.notify(root, n)
             print(f"cw: rebase of {branch} onto origin/main conflicts; aborted, branch left at {old}"
                   f"{'' if rev('HEAD') == old else ' (WARNING: tip differs, check git reflog)'}.\nconflicting files:\n{files}\n"
                   f"PR: {pr_url()}\nnext: in {wt} run `git rebase --onto origin/main {base[:9]}`, resolve the conflicts, then `cw restack {n}`.", file=sys.stderr)
@@ -630,6 +631,7 @@ def sync_merge(root, n, wt, phase, say, out):
     def block(why):  # the user decides
         rollback()
         L.update(root, n, phase="blocked-sync", last_activity=L.now())
+        L.notify(root, n)
         now = L._rev(wt, "HEAD")
         limited = L.load(root, n).get("phase") in L.LIMIT_PHASES  # status set cannot change that phase
         nxt = f"cw start {n} --extend <minutes|tokens>" if limited else f"cw status set {n} phase={phase}"
@@ -771,7 +773,9 @@ def ci(n, log=False):
                 break
             verdict, checks, note = look(min(60.0, max(5.0, left - gone)))
             if first:  # look() exits when there is no open PR, so a missing PR never leaves phase=ci behind
-                L.update(root, n, phase="ci", last_activity=L.now())
+                tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
+                same = s.get("phase") == "blocked-ci" and tip in (s.get("ci_failed") or [])  # a re-poll is no new stop
+                L.update(root, n, last_activity=L.now(), **({} if same else {"phase": "ci"}))
                 first = False
             errors = errors + 1 if verdict is None else 0
             if errors >= 3:
@@ -797,6 +801,7 @@ def ci(n, log=False):
         L.update(root, n, ci_failed=failed)
         if len(failed) >= 3:  # the first failure plus 2 fix attempts
             L.update(root, n, phase="blocked-ci")
+            L.notify(root, n)
             print(f"cw: blocked: CI failed on {len(failed)} commits (2 fix attempts). Stop and tell the user.", file=sys.stderr)
     print(verdict)
 
@@ -869,6 +874,7 @@ def record_verdict(root, wt, n, text, tip, source, base, findings=""):
     L.update(root, n, **kw, spec_findings=cap(findings, CAP_FINDINGS, "findings"), spec_tip=tip)
     print(f"cw: spec compliance: {'pass ' + fp if verdict == 'pass' else 'fail: ' + reasons}", file=sys.stderr)
     if kw.get("phase") == "blocked-review":
+        L.notify(root, n)
         print(f"cw: blocked: the spec compliance review failed on {len(failed)} diffs ({REVIEW_FIXES} fix attempt{'s' * (REVIEW_FIXES != 1)}). Stop and tell the user.", file=sys.stderr)
     if verdict == "fail":
         fail_line_to_pr(root, n)
@@ -1267,7 +1273,28 @@ def doctor(fix=False):
                                           else f"lack {miss} template entries; in {root} run: python3 <plugin dir>/scripts/setup.py --refresh")))
     for ok, text in rows:
         print(("ok   " if ok else "FAIL ") + text)
+    for name, (ready, how) in L.channels(True).items():  # optional: never a FAIL
+        print(f"ok   notify {name}: set up" if ready else f"--   notify {name}: not set up; {how}")
     sys.exit(0 if all(ok for ok, _ in rows) else 1)
+
+
+def notify_cmd(what):
+    """cw notify setup: create the ntfy topic (kept if it exists). cw notify test: one message on every set-up channel."""
+    if what == "setup":
+        f = L.topic_file()
+        if not L.ntfy_topic():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+                out.write("cw-" + secrets.token_urlsafe(24) + "\n")
+        f.chmod(0o600)
+        print(f"topic: {L.ntfy_topic()} (in {f}; keep it private: anyone who knows it can read your messages)\n"
+              "1. Install the ntfy app on your phone.\n2. In the app, subscribe to that topic on ntfy.sh.\n3. Run: cw notify test")
+        return
+    pane = os.environ.get("TMUX_PANE")
+    sent = L.send("cw notify test", os.environ.get("TMUX"), pane)
+    for name, (ready, how) in L.channels(pane).items():
+        print(f"{name}: " + ("sent" if sent.get(name) else "send failed" if ready else f"not set up; {how}"))
+    sys.exit(0 if all(sent.values()) else 1)
 
 
 def pr_docs(branch):
@@ -1300,6 +1327,9 @@ def status(args):
         owned = [k for k in kv if k.strip().lower().startswith("spec_")]
         if owned:  # the spec compliance record is the reviewer's: only cw review writes it, never a session
             sys.exit(f"cw: status set refuses {', '.join(owned)}: the spec_* keys belong to cw review. Nothing was written.")
+        sender = [k for k in kv if k in L.SENDER_KEYS]
+        if sender:
+            sys.exit(f"cw: status set refuses {', '.join(sender)}: the notification hook owns them. Nothing was written.")
         held = [k for k in kv if k in L.LIMIT_KEYS or (k == "phase" and L.load(root, args[1]).get("phase") in L.LIMIT_PHASES)]
         if held:  # a session cannot lift its own time limit or token budget
             sys.exit(f"cw: status set refuses {', '.join(held)}: the limits are lifted only by cw start --extend. Nothing was written.")
@@ -1433,7 +1463,7 @@ def run(args):
                 print(f"cw run: {n} {key}; tmux attach -t {session}")
             elif key and told.get(n, key) != key:
                 print(f"cw run: {n} {key}; tmux attach -t {session}")
-            elif not key and n + "!" in wins:
+            elif not key and ph != "pr" and n + "!" in wins:  # pr: the mark is the notification's
                 tmux("rename-window", "-t", wid, n)
             told[n] = key
         for n in todo:
@@ -1638,11 +1668,12 @@ def main():
         review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
     elif c == "codex" and len(a) == 2: codex(pad(a[1]))
     elif c == "run": run(a[1:])
+    elif c == "notify" and a[1:] in (["setup"], ["test"]): notify_cmd(a[1])
     elif c == "diagnose" and len(a) == 2: diagnose(pad(a[1]))
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
+    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":

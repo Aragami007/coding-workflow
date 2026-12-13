@@ -80,7 +80,10 @@ def main():
 
     if ev == "limit":  # its own PreToolUse hook, for every tool: the hooks of the other events cannot skip or repeat it
         if t:
-            limit_gate(d, cwd, t[0])
+            try:
+                limit_gate(d, cwd, t[0])
+            finally:  # the gate's own block, also when it denies the call
+                L.notify(cwd, t[0])
         return
 
     if ev == "read-guard":  # applies in every repo
@@ -108,11 +111,13 @@ def main():
     if not t:
         return  # everything below is ticket-worktree only
     n, root, main_root = t
+    if ev in ("pre-bash", "post-edit", "stop"):  # hooks run outside the sandbox, so the send can leave it
+        L.notify(cwd, n)
 
     if ev == "session-start":
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
-                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"))
+                 worktree=str(root), builder=L.load(cwd, n).get("builder", "claude"), tmux=os.environ.get("TMUX"), tmux_pane=os.environ.get("TMUX_PANE"))
     elif ev == "pre-edit":
         p = Path(ti.get("file_path", "")).resolve()
         root_r = root.resolve()
