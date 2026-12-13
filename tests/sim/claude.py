@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Fake `claude` for tests/sim-run.sh. Zero model tokens.
+- `claude -p ...` (cw review's reviewer): reads the prompt, ends with `spec: pass`.
+- `claude ... "/code:build NNN"` (cw start): a build session in its worktree. It runs the session-start hook (pid, tmux),
+  walks the /build phases with cw status set, writes and commits a change, runs the real cw review, cw pr and cw ci
+  (a CI fail gets cw ci --log, a fix commit, review, pr and ci again), and then stays open at the prompt like a real
+  session. Every cw call is preceded by the pre-bash hook, which sends pending notifications as in a real session.
+- anything else (`claude plugin list`, `--version`): exits 1.
+Log: $SIM_DIR/claude-NNN.log."""
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+
+P = Path(os.environ["SIM_PLUGIN"])
+CW = [sys.executable, str(P / "scripts" / "cw")]
+STEP = float(os.environ.get("SIM_STEP", 0.5))
+
+
+def main():
+    args = sys.argv[1:]
+    if "-p" in args:
+        sys.stdin.read()
+        print("Reviewed by the sim reviewer: no findings.\nspec: pass")
+        return 0
+    m = re.match(r"/code:build (\d{3})", args[-1] if args else "")
+    if not m:
+        return 1
+    n, wt = m[1], Path.cwd()
+    log = open(Path(os.environ["SIM_DIR"]) / f"claude-{n}.log", "a", buffering=1)
+
+    def say(x):
+        print(x, flush=True)
+        log.write(f"{time.strftime('%H:%M:%S')} {x}\n")
+
+    def hook(ev, extra=None):
+        subprocess.run([sys.executable, str(P / "scripts" / "hook.py"), ev], input=json.dumps({"cwd": str(wt), **(extra or {})}),
+                       text=True, capture_output=True)
+
+    def cw(*a):
+        hook("pre-bash", {"tool_input": {"command": "python3 cw " + " ".join(a)}})
+        r = subprocess.run(CW + list(a), capture_output=True, text=True)
+        say(f"$ cw {' '.join(a)} -> {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}")
+        return r
+
+    def phase(p):
+        cw("status", "set", n, f"phase={p}")
+        time.sleep(STEP)
+
+    def git(*a):
+        r = subprocess.run(["git", *a], capture_output=True, text=True)
+        if r.returncode:
+            say(f"git {' '.join(a)} failed: {r.stderr.strip()}")
+        return r
+
+    def review_and_pr():
+        phase("review")
+        if cw("review", n).returncode:
+            return False
+        body = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True,
+                                   text=True).stdout.strip()) / "coding-workflow" / "state" / f"{n}.pr.md"
+        if not body.exists():
+            body.write_text(f"## Summary\nSim build of ticket {n}.\n## Evidence\nBefore: fail. After: pass.\n## Merge Danger\nNone.\n")
+        text = next(Path("docs/tickets").glob(f"{n}-*.md")).read_text()
+        bl = re.search(r"^Blocked by:(.*)$", text, re.M)
+        for b in re.findall(r"#?(\d+)", bl[1] if bl else ""):  # skill step 7: a blocker that merged means cw restack first
+            merged = subprocess.run(["gh", "pr", "list", "--head", f"ticket/{b.zfill(3)}", "--state", "merged", "--json", "number"],
+                                    capture_output=True, text=True).stdout.strip()
+            if merged not in ("", "[]"):
+                r = cw("restack", n)
+                if r.returncode and "needs none" not in r.stderr + r.stdout and "nothing to restack" not in r.stderr + r.stdout:
+                    say("restack failed; stopping as the skill says")
+                    return False
+                break
+        r = cw("pr", n)
+        if r.returncode and "review is stale" in r.stderr:  # what the message says: review again, then pr
+            if cw("review", n).returncode or cw("pr", n).returncode:
+                return False
+        elif r.returncode:
+            return False
+        phase("pr")
+        return True
+
+    say(f"session for {n} in {wt} (args {' '.join(args)})")
+    hook("session-start")
+    phase("start")
+    cw("status", "base", n)
+    phase("red")
+    Path("src").mkdir(exist_ok=True)
+    Path(f"src/t{n}.py").write_text(f"VALUE_{n} = 1\n")
+    phase("green")
+    git("add", "src")
+    git("commit", "-q", "-m", f"{n}: sim change")
+    phase("checks")
+    ok = review_and_pr()
+    fixes = 0
+    while ok:
+        cw("status", "set", n, "phase=ci")
+        r = cw("ci", n)
+        verdict = (r.stdout.strip().splitlines() or [""])[-1]
+        if verdict == "pass":
+            break
+        if verdict == "fail":
+            cw("ci", n, "--log")
+            if fixes >= 2:
+                cw("status", "set", n, "phase=blocked-ci")
+                break
+            fixes += 1
+            phase("fixing")
+            Path(f"src/t{n}.py").write_text(f"VALUE_{n} = {1 + fixes}  # CI fix {fixes}\n")
+            git("commit", "-qam", f"{n}: CI fix {fixes}")
+            ok = review_and_pr()
+            continue
+        if verdict != "pending":
+            say(f"cw ci gave '{verdict}'; stopping")
+            break
+    say("build finished; waiting at the prompt")
+    hook("stop") if os.environ.get("SIM_STOP_HOOK") else None
+    while True:  # a session left open: the process stays, like claude at its prompt
+        if not sys.stdin.readline():
+            time.sleep(3600)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
