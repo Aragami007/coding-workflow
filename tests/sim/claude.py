@@ -18,7 +18,15 @@ STEP = float(os.environ.get("SIM_STEP", 0.5))
 def main():
     args = sys.argv[1:]
     if "-p" in args:
-        sys.stdin.read()
+        prompt = sys.stdin.read()
+        m = re.search(r"Review ticket (\d{3})", prompt)
+        f = Path(os.environ["SIM_DIR"]) / "review-fail"  # tickets whose next review fails, one per line entry
+        plan = f.read_text().split() if f.exists() else []
+        if m and m[1] in plan:
+            plan.remove(m[1])
+            f.write_text(" ".join(plan))
+            print("Finding: the sim reviewer wants a change.\nspec: fail: sim: injected spec failure")
+            return 0
         print("Reviewed by the sim reviewer: no findings.\nspec: pass")
         return 0
     m = re.match(r"/code:build (\d{3})", args[-1] if args else "")
@@ -53,7 +61,18 @@ def main():
 
     def review_and_pr():
         phase("review")
-        if cw("review", n).returncode:
+        for attempt in range(3):  # skill step 6: a spec fail is fixed, committed and reviewed again; blocked-review stops
+            r = cw("review", n)
+            if r.returncode:
+                return False
+            if "spec compliance: pass" in r.stderr:
+                break
+            if "blocked" in r.stderr:
+                say("spec review failed twice: blocked-review, stopping")
+                return False
+            Path(f"src/t{n}.py").write_text(Path(f"src/t{n}.py").read_text() + f"# review fix {attempt + 1}\n")
+            git("commit", "-qam", f"{n}: review fix {attempt + 1}")
+        else:
             return False
         body = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True,
                                    text=True).stdout.strip()) / "coding-workflow" / "state" / f"{n}.pr.md"

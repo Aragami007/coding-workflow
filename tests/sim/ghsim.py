@@ -60,13 +60,18 @@ def ci_run(s, pr, sha):
     if not run:
         fail_file = SIM / "ci-fail"
         plan = fail_file.read_text().split() if fail_file.exists() else []
-        fail = ticket(pr) in plan
-        if fail:
+        injected = ticket(pr) in plan
+        fail = injected or not spec_pass(pr)  # the spec-compliance job fails a PR without a pass line
+        if injected:
             plan.remove(ticket(pr))
             fail_file.write_text(" ".join(plan))
-        run = s["ci"][key] = {"start": time.time(), "fail": fail, "id": 1000 + len(s["ci"])}
+        run = s["ci"][key] = {"start": time.time(), "fail": fail, "id": 1000 + len(s["ci"]), "injected": injected}
         event(s, f"ci start #{pr['number']} {sha[:7]}{' (will fail)' if fail else ''}")
     return run
+
+
+def spec_pass(pr):
+    return "Spec compliance: pass" in (pr.get("body") or "")
 
 
 def ci_bucket(run):
@@ -183,6 +188,9 @@ def gh(args):
                 return 1
             if "--body-file" in a:
                 pr["body"] = Path(opt(a, "--body-file")).read_text()
+                run = s["ci"].get(f"{pr['number']}:{tip(pr['head'])}")  # the edited event reruns the spec-compliance job
+                if run and run["fail"] != (not spec_pass(pr)) and not run.get("injected"):
+                    run.update(start=time.time(), fail=not spec_pass(pr))
             if "--base" in a:
                 pr["base"] = opt(a, "--base")
                 event(s, f"retarget #{pr['number']} -> {pr['base']}")

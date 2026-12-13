@@ -210,6 +210,8 @@ def sync_on_move(root):
 def watch(n=None, once=False, auto_sync=True):
     root = repo()
     tick, nxt, synced = 0, "", []
+    if not once and n is None and auto_sync:  # cw run checks that a cw watch still runs
+        (L.state_dir(root) / "watch.pid").write_text(f"{os.getpid()}\n")
     while True:
         if auto_sync and tick % 6 == 0:
             synced = sync_on_move(root) or synced  # the last sync's lines stay on screen until the next one
@@ -1741,12 +1743,24 @@ def run(args):
     def failed(n):
         return (L.state_dir(root) / f"{n}.runfail").exists()
     names = [w.split(" ", 1)[-1] for w in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines()]
-    if watch_win and not once and "watch" not in names:  # cw watch runs cw sync: a PR behind main is merged up to date
+    watch_at = [0.0]
+
+    def open_watch(again=False):  # cw watch runs cw sync: a PR behind main is merged up to date
         w = shlex.join([sys.executable, str(Path(__file__).resolve()), "watch"])
         r = tmux("new-window", "-d", "-t", f"{session}:", "-n", "watch", "-c", root,
                  f'{w}; echo; echo "cw watch ended. Press Enter to close this window."; read _')
-        say("cw run: window watch runs cw watch, which keeps the PRs up to date with main" if not r.returncode
-              else f"cw run: could not open the watch window ({(r.stderr or r.stdout).strip()}); run cw watch yourself")
+        watch_at[0] = time.time()
+        say(f"cw run: {'cw watch had ended; window watch started again' if again else 'window watch runs cw watch, which keeps the PRs up to date with main'}"
+            if not r.returncode else f"cw run: could not open the watch window ({(r.stderr or r.stdout).strip()}); run cw watch yourself")
+    if watch_win and not once and "watch" not in names:
+        open_watch()
+
+    def watch_alive():  # a cw watch of this repo runs (its window's, or one you started): tmux cannot tell, its pane shows sh
+        try:
+            pid = (L.state_dir(root) / "watch.pid").read_text().strip()
+            return pid.isdigit() and b"watch" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
 
     def foreign(n, s):  # a worktree no build of cw ran in (made by hand): never started here
         return (Path(root) / ".worktrees" / f"ticket-{n}").exists() and not (s.get("claimed") or s.get("phase"))
@@ -1757,6 +1771,8 @@ def run(args):
             return False
         if n in running:
             return True
+        if ph.startswith("blocked-") and L.build_phase(s) not in ("pr", "ci", "ci-pass"):  # waits on you, whatever its open session does
+            return False
         if L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):  # a PR merges once its blockers have: stacked on a stuck one, it waits too
             return all(moves(b) for b in run_ready(root, n, named)[2])
         if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or foreign(n, s):
@@ -1769,6 +1785,11 @@ def run(args):
         for line in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines():
             wid, _, name = line.partition(" ")
             wins[name] = wid
+        if watch_win and not once and time.time() - watch_at[0] >= float(os.environ.get("CW_RUN_WATCH_GRACE", 20)) and not watch_alive():
+            wid = wins.get("watch")  # cw watch ended, crashed or its window was closed: no sync would ever run again (sim-run)
+            if wid:
+                tmux("kill-window", "-t", wid)
+            open_watch(again=True)
         add = L.state_dir(root) / "run.add"
         if add.exists():  # tickets a later cw run handed to this loop
             new = [pad(x) for x in add.read_text().split() if x.isdigit()]
@@ -1817,7 +1838,7 @@ def run(args):
             wid = wins.get(n) or wins.get(n + "!")
             if not wid:
                 continue
-            if L.build_phase(s) not in L.PR_LATE and not failed(n):
+            if L.build_phase(s) not in L.PR_LATE and not failed(n) and not ph.startswith("blocked-"):  # blocked: it waits on you, slot freed
                 running.append(n)
             fresh = n in started and L.now() - started[n] < 600
             key = ("start-failed" if failed(n) else ph if ph.startswith("blocked-") else "waiting" if s.get("waiting")

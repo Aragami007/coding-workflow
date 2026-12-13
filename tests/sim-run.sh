@@ -30,7 +30,7 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   SIM=$(mktemp -d /tmp/cw-sim.XXXXXX); keep=${SIM_KEEP:-}; FEED=99999.$RANDOM$RANDOM
   export SIM_DIR=$SIM SIM_ORIGIN=$SIM/origin.git SIM_PLUGIN=$P SIM_REPO=$SIM/cw-pilot SIM_GH=$SIM/gh.json
   export HOME=$SIM/home GIT_CONFIG_GLOBAL=$SIM/gitconfig GIT_CONFIG_NOSYSTEM=1 TMUX_TMPDIR=$SIM/tmux TERM=xterm-256color
-  export CW_CONFIG_DIR=$SIM/cfg CW_PLUGIN_CACHE=$SIM/nocache CW_RUN_POLL=1 CW_RUN_RETRY=3 CW_WATCH_POLL=0.5 CW_CI_POLL=1 SIM_CI_DELAY=${SIM_CI_DELAY:-3}
+  export CW_CONFIG_DIR=$SIM/cfg CW_PLUGIN_CACHE=$SIM/nocache CW_RUN_POLL=1 CW_RUN_RETRY=3 CW_RUN_WATCH_GRACE=3 CW_WATCH_POLL=0.5 CW_CI_POLL=1 SIM_CI_DELAY=${SIM_CI_DELAY:-3}
   unset TMUX TMUX_PANE CLAUDE_CODE_DISABLE_ADVISOR_TOOL DISABLE_TELEMETRY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
   mkdir -p "$SIM/bin" "$HOME" "$TMUX_TMPDIR" "$CW_CONFIG_DIR"; chmod 700 "$TMUX_TMPDIR"
   printf '#!/bin/sh\nexec python3 %q/tests/sim/ghsim.py "$@"\n' "$P" > "$SIM/bin/gh"
@@ -304,6 +304,33 @@ sc_fuzz() { # seeded random runs (tests/sim/plan.py): SIM_SEEDS="1 2 3" by defau
   done
 }
 
+sc_review() { # the spec review: 003 fails once (fixed, reviewed again, merged); 004 fails twice (blocked-review, pinged, the
+              # loop waits for you). CI fails a PR without "Spec compliance: pass", as the spec-compliance job does
+  setup
+  echo "003 004 004" > "$SIM/review-fail"
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  local why=""
+  if until_ 300 merged_all "001 002 003 005" && until_ 60 said "waiting for you: 004 (blocked-review)"; then
+    git --git-dir="$SIM_ORIGIN" log --format=%s main | grep -q "003: review fix 1" || why="$why 003 was not fixed after its spec fail;"
+    pinged "004 blocked-review" || why="$why no '004 blocked-review' ping;"
+    [ "$(state 004 phase)" = blocked-review ] || why="$why 004 is $(state 004 phase);"
+    [ -z "$(probe open-prs | grep -v '(004')" ] || why="$why PRs left open: $(probe open-prs);"
+    [ -z "$why" ] && ok "17: a spec fail was fixed and merged (003); two fails stopped 004 at blocked-review, pinged, the loop waits for you" || bad "17: review:$why"
+  else bad "17: review: merged '$(probe merged)'; phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  teardown review
+}
+
+sc_watchdies() { # cw watch dies mid-run (a crash, or you closed its window): the loop starts it again, PRs keep syncing
+  setup
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  until_ 120 any_pr; pkill -u "$(id -u)" -f "$P/scripts/cw watch"
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check watchdies "001 002 003 004 005"
+    said "cw watch had ended; window watch started again" && ok "18: cw watch died mid-run: the loop started it again; 5/5 merged" || bad "18: watchdies: merged, but no restart line"
+  else bad "18: watchdies: merged only '$(probe merged)'; windows $(probe windows); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  teardown watchdies
+}
+
 sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the others go on, and 002 starts again
   setup
   export SIM_FAIL_WT=002
@@ -322,11 +349,11 @@ sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the
   teardown failstart
 }
 
-for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit fuzz}"; do
+for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit review watchdies fuzz}"; do
   for x in $s; do
     case $x in
-      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; fuzz) sc_fuzz ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
-      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit|fuzz ...]"; exit 2 ;;
+      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; fuzz) sc_fuzz ;; review) sc_review ;; watchdies) sc_watchdies ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
+      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit|review|watchdies|fuzz ...]"; exit 2 ;;
     esac
   done
 done

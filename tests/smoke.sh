@@ -1789,6 +1789,21 @@ o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u
 rr; : > "$TM/session"; printf '@0 cw\n' > "$TM/windows"; st 001 phase=ci; st 001 phase=blocked-sync; st 003 phase=ci-pass
 o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 3 python3 "$P/scripts/cw" run 001 003 --no-watch 2>&1); rc=$?
 [ $rc = 124 ] && echo "$o" | grep -q 'waiting for you: 001 (blocked-sync)' && ok "a PR stacked on a blocked ticket does not count as moving: the loop says it waits for you" || bad "stacked on blocked (rc=$rc): $o"
+# sim-run 2: a watch window whose cw watch ended (back at the shell) or that was closed is started again: nothing synced otherwise
+rr; : > "$TM/session"; printf '@0 cw\n@9 watch\n' > "$TM/windows"; st 001 phase=ci; echo 999999999 > "$RN/.git/coding-workflow/state/watch.pid"
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 CW_RUN_WATCH_GRACE=0 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 2 python3 "$P/scripts/cw" run 001 2>&1)
+grep -q '^kill-window -t @9' "$TM/log" && grep -q '^new-window -d -t cw-rn: -n watch ' "$TM/log" && echo "$o" | grep -q 'cw watch had ended' && ok "an ended cw watch (its pid gone) is replaced by a new window" || bad "watch restart: $o $(cat "$TM/log")"
+rr; : > "$TM/session"; printf '@0 cw\n@9 watch\n' > "$TM/windows"; st 001 phase=ci
+bash -c 'exec -a cw-watch sleep 30' & WP=$!; echo $WP > "$RN/.git/coding-workflow/state/watch.pid"
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 CW_RUN_WATCH_GRACE=0 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 2 python3 "$P/scripts/cw" run 001 2>&1); kill $WP; wait $WP 2>/dev/null
+! grep -q '^kill-window' "$TM/log" && ! grep -q '^new-window.*-n watch' "$TM/log" && ok "a running cw watch is left alone (its pane shows sh: tmux cannot tell)" || bad "watch running: $o $(cat "$TM/log")"
+# sim-run 2: a blocked ticket waits on you: its window stays, but it frees its --max slot and does not count as moving
+rr; st 001 phase=blocked-review; printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 002 --once --max 1)
+grep -q '^new-window.* -n 002 ' "$TM/log" && ok "a blocked ticket frees its --max slot" || bad "blocked holds slot: $o"
+rr; : > "$TM/session"; printf '@0 cw\n@5 001!\n' > "$TM/windows"; st 001 phase=blocked-review
+sleep 30 & LV=$!; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", pid=int(sys.argv[3]))' "$P/scripts" "$RN" $LV
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 3 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); kill $LV; wait $LV 2>/dev/null
+echo "$o" | grep -q 'waiting for you: 001 (blocked-review)' && ok "a blocked ticket whose session is still open waits on you: the loop says so" || bad "blocked live session moving: $o"
 # sim-run: a loop that ends with every ticket merged closes its own cw-run window (no dead window); one that needs you keeps it
 rr; st 001 phase=merged merged=true; o=$(cd "$RN" && TMD="$TM" TMUX_PANE=%5 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 "$P/scripts/cw" run 001 --in-session --no-watch 2>&1); rc=$?
 [ $rc = 0 ] && grep -q '^kill-window -t %5' "$TM/log" && grep -q '^display-message .*merged' "$TM/log" && ok "an all-merged loop closes its own window and says so" || bad "all-merged loop window (rc=$rc): $(cat "$TM/log") $o"
@@ -1820,7 +1835,8 @@ o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20
 [ $rc = 1 ] && ok "a worktree ticket with no window is not movable: cw run exits 1 without --once" || bad "run worktree loop (rc=$rc): $o"
 # cw run keeps PRs up to date: it opens one window running cw watch (which runs cw sync), never two, never with --once
 grep -q '^new-window -d -t cw-rn: -n watch .*cw watch' "$TM/log" && ok "cw run opens a watch window running cw watch" || bad "no watch window: $(cat "$TM/log")"
-: > "$TM/log"; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 2>&1)
+bash -c 'exec -a cw-watch sleep 30' & WP=$!; echo $WP > "$RN/.git/coding-workflow/state/watch.pid"   # the first run's cw watch
+: > "$TM/log"; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 2>&1); kill $WP; wait $WP 2>/dev/null
 ! grep -q -- '-n watch' "$TM/log" && ok "a second cw run reuses the watch window" || bad "second watch window: $(cat "$TM/log")"
 rr; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 --no-watch 2>&1)
 ! grep -q -- '-n watch' "$TM/log" && ok "--no-watch opens no watch window" || bad "--no-watch: $(cat "$TM/log")"
