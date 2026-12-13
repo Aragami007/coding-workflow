@@ -30,6 +30,9 @@ plan = {
     "SIM_PJ": r.choice(["", "1"]),
     "FUZZ_OUTAGE": r.choice([0, 0, 10, 20]),
     "FUZZ_ADD": nums[-1],
+    "SIM_CODEX": pick(2),  # built and reviewed by Codex (the fake companion)
+    "CW_CODEX_WAIT": 2,
+    "SIM_CODEX_SECS": r.choice([1, 3, 5]),
 }
 for k, v in plan.items():
     print(f"export {k}='{v}'")

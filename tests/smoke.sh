@@ -1752,6 +1752,7 @@ mkdir -p "$FB/docs/tickets"; printf '# 001: a\nBlocked by: none\nBuilder: claude
 git -C "$FB" add -A; git -C "$FB" commit -qm t; git -C "$FB" push -q origin HEAD:main 2>/dev/null; git -C "$FB" branch -q -M main; git -C "$FB" fetch -q origin
 git -C "$FB" switch -qc ticket/001; echo a > "$FB/a"; git -C "$FB" add a; git -C "$FB" commit -qm a; git -C "$FB" push -q origin ticket/001; git -C "$FB" switch -q main
 git -C "$FB" worktree add -q -b ticket/002 "$FB/.worktrees/ticket-002" ticket/001; echo b > "$FB/.worktrees/ticket-002/b"; git -C "$FB/.worktrees/ticket-002" add b; git -C "$FB/.worktrees/ticket-002" commit -qm b
+git -C "$FB" switch -q ticket/001; echo a2 >> "$FB/a"; git -C "$FB" commit -qam "a2: the blocker moves on after 002 forked"; git -C "$FB" push -q origin ticket/001; git -C "$FB" switch -q main
 git clone -q "$FB.git" "$FB.o"; git -C "$FB.o" -c user.email=o@o -c user.name=o merge -q --no-ff -m "Merge 001" origin/ticket/001; git -C "$FB.o" push -q origin main   # merged on GitHub; $FB has not fetched
 mkdir -p "$T/fbbin"; printf '#!/bin/sh\ncase "$*" in *"--head ticket/001"*) echo "[{\\"number\\": 1, \\"state\\": \\"MERGED\\", \\"headRefOid\\": \\"%s\\", \\"baseRefName\\": \\"main\\"}]";; *) echo "[]";; esac\n' "$(git -C "$FB" rev-parse ticket/001)" > "$T/fbbin/gh"; chmod +x "$T/fbbin/gh"
 fbb() { PATH="$T/fbbin:$PATH" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; print(L.fingerprint_base(sys.argv[2], "002"))' "$P/scripts" "$FB/.worktrees/ticket-002"; }

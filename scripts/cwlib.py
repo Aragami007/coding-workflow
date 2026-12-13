@@ -628,9 +628,11 @@ def fingerprint_base(root, n):
     t = ticket_of(root)
     main_root = t[2] if t else root
     b = base_branch(main_root, n)
-    if b == "main":  # a blocker counted merged (gh) whose tip this branch holds but origin/main lacks: fetch, or the base moves
+    if b == "main":  # a blocker counted merged (gh) that shares commits with this branch which origin/main lacks: fetch, or the
+        # base moves with the next fetch of any process. The shared part, not the blocker's tip: it may have moved on after the fork
         tips = [_rev(root, f"{w}ticket/{x.zfill(3)}") for x in blockers_of(main_root, n, ticket_text(main_root, n) or "") for w in ("origin/", "")]
-        if any(x and _is_ancestor(root, x, "HEAD") and not _is_ancestor(root, x, "origin/main") for x in tips):
+        shared = [sh(["git", "merge-base", x, "HEAD"], root)[1] for x in tips if x]
+        if any(m and not _is_ancestor(root, m, "origin/main") for m in shared):
             fetch(root, "main")  # still missing after it: a squash merge, which cw restack handles (sim-run)
     rc, out = sh(["git", "merge-base", f"origin/{b}", "HEAD"], root)
     return out if rc == 0 and out else review_base(root, n)

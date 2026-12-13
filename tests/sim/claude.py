@@ -59,6 +59,9 @@ def main():
             say(f"git {' '.join(a)} failed: {r.stderr.strip()}")
         return r
 
+    def codex_built():
+        return bool(re.search(r"^Builder:\s*codex", next(Path("docs/tickets").glob(f"{n}-*.md")).read_text(), re.M))
+
     def review_and_pr():
         phase("review")
         for attempt in range(3):  # skill step 6: a spec fail is fixed, committed and reviewed again; blocked-review stops
@@ -70,7 +73,13 @@ def main():
             if "blocked" in r.stderr:
                 say("spec review failed twice: blocked-review, stopping")
                 return False
-            Path(f"src/t{n}.py").write_text(Path(f"src/t{n}.py").read_text() + f"# review fix {attempt + 1}\n")
+            if codex_built():  # skill step 3: a review fix goes back to Codex the same way
+                while (rc := cw("codex", n).returncode) == 3:
+                    pass
+                if rc:
+                    return False
+            else:
+                Path(f"src/t{n}.py").write_text(Path(f"src/t{n}.py").read_text() + f"# review fix {attempt + 1}\n")
             git("commit", "-qam", f"{n}: review fix {attempt + 1}")
         else:
             return False
@@ -112,7 +121,17 @@ def main():
         hook("after", {"tool_input": {"command": "ls"}})
         say("prompt answered")
     Path("src").mkdir(exist_ok=True)
-    Path(f"src/t{n}.py").write_text(f"VALUE_{n} = 1\n")
+    codex = re.search(r"^Builder:\s*codex", next(Path("docs/tickets").glob(f"{n}-*.md")).read_text(), re.M)
+    if codex:  # skill step 3, codex: cw codex until it stops saying 3 (still working); Codex writes, the session commits
+        while (r := cw("codex", n)).returncode == 3:
+            pass
+        if r.returncode:
+            say("cw codex failed; stopping as the skill says")
+            codex = None
+            while True:
+                time.sleep(3600)
+    else:
+        Path(f"src/t{n}.py").write_text(f"VALUE_{n} = 1\n")
     if n in os.environ.get("SIM_SHARED", "").split():  # these tickets all edit one file: their PRs conflict
         Path("src/shared.py").write_text(f"OWNER = '{n}'\n")
     phase("green")

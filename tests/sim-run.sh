@@ -21,8 +21,9 @@ has() { [ -n "$(probe "$1")" ] && [ "$(probe "$1" | tr ' ' '\n' | sort | tr '\n'
 merged_all() { has merged "$1"; }
 loop_ended() { ! tmux list-windows -t "$SESS" -F '#W' 2>/dev/null | grep -qx cw-run || tmux capture-pane -p -t "$SESS:cw-run" | grep -q "cw run ended"; }
 
-ticket() { # NNN "Blocked by" title
-  printf '# %s: %s\nBlocked by: %s\nBuilder: claude\nSpec: docs/specs/sim.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' \
+ticket() { # NNN "Blocked by" title; Builder: codex for the tickets in $SIM_CODEX
+  local who=claude; case " ${SIM_CODEX:-} " in *" $1 "*) who=codex ;; esac
+  printf '# %s: %s\nBlocked by: %s\nBuilder: '"$who"'\nSpec: docs/specs/sim.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' \
     "$1" "$3" "$2" > "docs/tickets/$1-sim.md"
 }
 
@@ -36,6 +37,8 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   printf '#!/bin/sh\nexec python3 %q/tests/sim/ghsim.py "$@"\n' "$P" > "$SIM/bin/gh"
   printf '#!/bin/sh\nexec python3 %q/tests/sim/claude.py "$@"\n' "$P" > "$SIM/bin/claude"
   printf '#!/bin/sh\necho "$*" >> "$SIM_DIR/notes"\n' > "$SIM/bin/notify-send"   # every desktop notification, for the verdicts
+  printf '#!/bin/sh\nshift\nexec python3 %q/tests/sim/codex.py "$@"\n' "$P" > "$SIM/bin/node"   # node <companion> ...: the fake Codex
+  mkdir -p "$HOME/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts"; : > "$HOME/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs"
   # git: real git, except an injected one-time failure of `git worktree add` for ticket $SIM_FAIL_WT (a failed cw start)
   printf '#!/bin/sh\nif [ "$1 $2" = "worktree add" ] && [ -n "${SIM_FAIL_WT:-}" ] && echo "$*" | grep -q "ticket-$SIM_FAIL_WT" && [ ! -e "$SIM_DIR/failed-wt" ]; then\n  : > "$SIM_DIR/failed-wt"; echo "fatal: sim: injected failure of git worktree add" >&2; exit 128\nfi\nexec %q "$@"\n' "$REALGIT" > "$SIM/bin/git"
   chmod +x "$SIM/bin/"*; export PATH="$SIM/bin:$PATH"
@@ -303,7 +306,7 @@ sc_fuzz() { # seeded random runs (tests/sim/plan.py): SIM_SEEDS="1 2 3" by defau
     else
       bad "$name: merged $(probe merged | wc -w)/$(echo $FUZZ_ALL | wc -w); open $(probe open-prs); phases $(probe phases); log: $(tail -4 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"
     fi
-    unset SIM_DAG SIM_FLAKY SIM_CRASH SIM_FAIL_WT SIM_SLOW SIM_PJ
+    unset SIM_DAG SIM_FLAKY SIM_CRASH SIM_FAIL_WT SIM_SLOW SIM_PJ SIM_CODEX CW_CODEX_WAIT SIM_CODEX_SECS
     teardown "fuzz-$seed"
   done
 }
@@ -335,6 +338,23 @@ sc_watchdies() { # cw watch dies mid-run (a crash, or you closed its window): th
   teardown watchdies
 }
 
+sc_codex() { # 001 and 004 are built by Codex (cw codex: a job that outlasts one call exits 3 and is waited on again) and
+             # reviewed by Codex (the builder's own vendor); 004's first review fails and goes back to Codex
+  export SIM_CODEX="001 004" CW_CODEX_WAIT=2 SIM_CODEX_SECS=5; setup
+  echo "004" > "$SIM/review-fail"
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  local why=""
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check codex "001 002 003 004 005"
+    grep -q '\$ cw codex 001 -> 3' "$SIM/claude-001.log" || why="$why 001 never waited on a running job (exit 3);"
+    grep -q 'reviewed by codex' "$SIM/claude-001.log" || why="$why 001 was not reviewed by Codex;"
+    [ "$(python3 -c 'import json,sys; print(sum(1 for j in json.load(open(sys.argv[1])).values() if j["ticket"] == "004"))' "$SIM/codex.json")" -ge 2 ] || why="$why 004's review fix did not go back to Codex;"
+    [ -z "$why" ] && ok "19: Codex builds (001, 004): cw codex waited across calls, Codex reviewed, 004's spec fail went back to Codex; 5/5 merged" || bad "19: codex:$why"
+  else bad "19: codex: merged only '$(probe merged)'; phases $(probe phases); log: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  unset SIM_CODEX CW_CODEX_WAIT SIM_CODEX_SECS
+  teardown codex
+}
+
 sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the others go on, and 002 starts again
   setup
   export SIM_FAIL_WT=002
@@ -353,11 +373,11 @@ sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the
   teardown failstart
 }
 
-for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit review watchdies fuzz}"; do
+for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit review watchdies codex fuzz}"; do
   for x in $s; do
     case $x in
-      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; fuzz) sc_fuzz ;; review) sc_review ;; watchdies) sc_watchdies ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
-      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit|review|watchdies|fuzz ...]"; exit 2 ;;
+      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; fuzz) sc_fuzz ;; review) sc_review ;; watchdies) sc_watchdies ;; codex) sc_codex ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
+      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit|review|watchdies|codex|fuzz ...]"; exit 2 ;;
     esac
   done
 done
