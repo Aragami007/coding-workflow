@@ -80,7 +80,10 @@ def main():
 
     if ev == "limit":  # its own PreToolUse hook, for every tool: the hooks of the other events cannot skip or repeat it
         if t:
-            limit_gate(d, cwd, t[0])
+            try:
+                limit_gate(d, cwd, t[0])
+            finally:  # the gate's own block, also when it denies the call
+                L.notify(cwd, t[0])
         return
 
     if ev == "read-guard":  # applies in every repo

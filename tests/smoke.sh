@@ -2133,6 +2133,11 @@ nyr; ny status set 001 phase=pr >/dev/null; for i in 1 2 3 4 5 6; do nyh pre-bas
 [ "$(nyc notify-send)" = 1 ] && ok "hooks that run at once send one message" || bad "notify duplicated: $(cat "$NL")"
 nyr; ny status set 001 phase=blocked-build2 >/dev/null; TMUXPID=999 nyh pre-bash >/dev/null
 [ "$(nyrename)" = 0 ] && [ ! -s "$NTTY" ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
+nyr; ny status set 001 phase=fixing >/dev/null
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", timeout=1, limit_start=0)' "$P/scripts" "$NR"
+nyh limit >/dev/null 2>&1
+grep -qx 'notify-send 001 blocked-timeout' "$NL" && ok "the limit gate sends its own block at once" || bad "notify limit: $(cat "$NL")"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", phase="fixing", blocked_from="fixing", timeout=0)' "$P/scripts" "$NR"
 mv "$NC/ntfy-topic" "$T/topic.bak"
 nyr; ny status set 001 phase=blocked-ci >/dev/null; o=$(nyh pre-bash 2>&1 >/dev/null); rc=$?
 [ $rc = 0 ] && [ "$(nyc curl)" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ! echo "$o" | grep -qiE 'ntfy|error' && ok "with no topic file ntfy is skipped without error" || bad "notify no topic (rc=$rc): $o / $(cat "$NL")"
