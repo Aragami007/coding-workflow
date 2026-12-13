@@ -1762,7 +1762,21 @@ A=$(fbb); git -C "$FB" fetch -q origin; B=$(fbb)
 mkdir -p "$T/wgbin"; printf '#!/bin/sh\necho "$*" >> "%s/wg.log"\necho "[]"\n' "$T" > "$T/wgbin/gh"; chmod +x "$T/wgbin/gh"; : > "$T/wg.log"
 (cd "$RN" && python3 "$P/scripts/cw" status set 001 phase=merged merged=true >/dev/null && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null && python3 "$P/scripts/cw" status set 003 phase=red >/dev/null)
 (cd "$RN" && PATH="$T/wgbin:$PATH" python3 "$P/scripts/cw" status show >/dev/null 2>&1)
-grep -q 'head ticket/002' "$T/wg.log" && ! grep -q 'head ticket/001' "$T/wg.log" && ! grep -q 'head ticket/003' "$T/wg.log" && ok "cw watch polls gh only for tickets with a PR: not merged ones, not ones still building" || bad "watch polls: $(cat "$T/wg.log")"
+[ "$(grep -c '^pr list' "$T/wg.log")" = 1 ] && ! grep -q -- '--head' "$T/wg.log" && ok "cw watch polls gh once for a poll, never per ticket (merged and still-building tickets are not looked up)" || bad "watch polls: $(cat "$T/wg.log")"
+rm -rf "$RN/.git/coding-workflow/state"
+# sim-run 2: one gh call lists every PR for a poll; the per-ticket calls (one per ticket per 30 s) hit the API rate limit
+cat > "$T/wgbin/gh" <<PY
+#!/usr/bin/env python3
+import json, sys
+open("$T/wg.log", "a").write(" ".join(sys.argv[1:]) + "\\n")
+a = sys.argv[1:]
+prs = [{"number": i, "state": "OPEN", "reviewDecision": "", "labels": [], "url": f"u/{i}", "headRefOid": "x", "headRefName": f"ticket/00{i}", "baseRefName": "main"} for i in (2, 3)]
+print(json.dumps([p for p in prs if "--head" not in a or p["headRefName"] == a[a.index("--head") + 1]]))
+PY
+chmod +x "$T/wgbin/gh"; : > "$T/wg.log"
+(cd "$RN" && for x in 002 003 004; do python3 "$P/scripts/cw" status set $x phase=pr >/dev/null; done; PATH="$T/wgbin:$PATH" python3 "$P/scripts/cw" status show >/dev/null 2>&1)
+[ "$(grep -c '^pr list' "$T/wg.log")" = 1 ] && ! grep -q -- '--head' "$T/wg.log" && [ "$(python3 -c "import json;print(json.load(open('$RN/.git/coding-workflow/state/003.json')).get('pr'))")" = 3 ] \
+  && ok "cw watch reads every ticket's PR from one gh call" || bad "watch per-ticket gh calls: $(cat "$T/wg.log")"
 rm -rf "$RN/.git/coding-workflow/state"
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; sys.exit(not all(L.transient(x) for x in ("HTTP 403: API rate limit exceeded for user ID 1.", "HTTP 429: Too Many Requests", "You have exceeded a secondary rate limit")))' "$P/scripts" \
   && ok "a GitHub rate limit is a passing error, waited out, not a missing token" || bad "rate limit not transient"
@@ -2004,9 +2018,9 @@ o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q -- '--resume-ci' && ok
 # cw watch: the gh poll must not write back the phase it read before a hook blocked the ticket
 mkdir -p "$T/racebin"; cat > "$T/racebin/gh" <<SH
 #!/bin/sh
-case "\$*" in *'--head ticket/001 '*)
+case "\$*" in *'pr list'*)   # the one list call of the poll (every PR, or ticket/001's)
   python3 -c 'import json; f="$LS/001.json"; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))'
-  echo '[{"number":9,"state":"OPEN","labels":[]}]' ;;
+  echo '[{"number":9,"state":"OPEN","labels":[],"headRefName":"ticket/001"}]' ;;
 *) echo '[]' ;;
 esac
 SH

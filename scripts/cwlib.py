@@ -300,10 +300,41 @@ def advisor_calls(path):
     return len(ids)
 
 
-def pr_of(root, n):
+PR_FIELDS = "number,state,reviewDecision,labels,url,headRefOid"
+PR_INDEX_LIMIT = 200
+_pr_index = {}  # root -> (monotonic time, {head: newest PR} or None)
+
+
+def pr_index(root, ttl=None):
+    """Every PR's newest per head branch, from one gh call, kept `ttl` seconds in this process: cw watch and cw run poll every
+    ticket, and a call per ticket per poll spent the API rate limit (sim-run). None when gh fails or a PR lacks its head."""
+    ttl = float(os.environ.get("CW_PR_TTL", 10)) if ttl is None else ttl  # under cw run's 30 s pass: each pass reads afresh
+    hit = _pr_index.get(root)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    idx = None
     try:
-        rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
-                      "--json", "number,state,reviewDecision,labels,url,headRefOid", "--limit", "1"], root)
+        rc, out = sh(["gh", "pr", "list", "--state", "all", "--json", PR_FIELDS + ",headRefName,baseRefName", "--limit", str(PR_INDEX_LIMIT)], root)
+        prs = json.loads(out) if rc == 0 else None
+        if isinstance(prs, list) and all(isinstance(p, dict) and p.get("headRefName") for p in prs):
+            idx = {"_complete": len(prs) < PR_INDEX_LIMIT}  # a full page may have cut off an older PR
+            for p in prs:  # newest first
+                idx.setdefault(p["headRefName"], p)
+    except (OSError, ValueError):
+        idx = None
+    _pr_index[root] = (time.monotonic(), idx)
+    return idx
+
+
+def pr_of(root, n):
+    idx = pr_index(root)
+    if idx is not None:
+        if f"ticket/{n}" in idx:
+            return idx[f"ticket/{n}"]
+        if idx["_complete"]:
+            return None
+    try:
+        rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all", "--json", PR_FIELDS, "--limit", "1"], root)
         return json.loads(out)[0] if rc == 0 else None
     except (OSError, ValueError, IndexError):
         return None  # no gh, no remote or no PR: treated as not merged

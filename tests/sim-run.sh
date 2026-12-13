@@ -31,7 +31,7 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   SIM=$(mktemp -d /tmp/cw-sim.XXXXXX); keep=${SIM_KEEP:-}; FEED=99999.$RANDOM$RANDOM
   export SIM_DIR=$SIM SIM_ORIGIN=$SIM/origin.git SIM_PLUGIN=$P SIM_REPO=$SIM/cw-pilot SIM_GH=$SIM/gh.json
   export HOME=$SIM/home GIT_CONFIG_GLOBAL=$SIM/gitconfig GIT_CONFIG_NOSYSTEM=1 TMUX_TMPDIR=$SIM/tmux TERM=xterm-256color
-  export CW_CONFIG_DIR=$SIM/cfg CW_PLUGIN_CACHE=$SIM/nocache CW_RUN_POLL=1 CW_RUN_RETRY=3 CW_RUN_WATCH_GRACE=3 CW_WATCH_POLL=0.5 CW_CI_POLL=1 SIM_CI_DELAY=${SIM_CI_DELAY:-3}
+  export CW_CONFIG_DIR=$SIM/cfg CW_PLUGIN_CACHE=$SIM/nocache CW_RUN_POLL=1 CW_RUN_RETRY=3 CW_RUN_WATCH_GRACE=3 CW_WATCH_POLL=0.5 CW_PR_TTL=0.5 CW_CI_POLL=1 SIM_CI_DELAY=${SIM_CI_DELAY:-3}
   unset TMUX TMUX_PANE CLAUDE_CODE_DISABLE_ADVISOR_TOOL DISABLE_TELEMETRY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
   mkdir -p "$SIM/bin" "$HOME" "$TMUX_TMPDIR" "$CW_CONFIG_DIR"; chmod 700 "$TMUX_TMPDIR"
   printf '#!/bin/sh\nexec python3 %q/tests/sim/ghsim.py "$@"\n' "$P" > "$SIM/bin/gh"
@@ -301,7 +301,7 @@ sc_fuzz() { # seeded random runs (tests/sim/plan.py): SIM_SEEDS="1 2 3" by defau
     if until_ 600 merged_all "$FUZZ_ALL"; then
       summary_check "$name" "$FUZZ_ALL"
       local over n rate; over=$(probe starts-over "$FUZZ_MAX"); n=$(echo $FUZZ_ALL | wc -w); rate=$(probe gh-rate)
-      [ -z "$over" ] && pinged "cw run: $n/$n merged" && [ "$rate" -le 3000 ] && ok "$name: all merged, no start at the limit, done ping, ~$rate GitHub API calls/h at real intervals" \
+      [ -z "$over" ] && pinged "cw run: $n/$n merged" && [ "$rate" -le 2000 ] && ok "$name: all merged, no start at the limit, done ping, ~$rate GitHub API calls/h at real intervals" \
         || bad "$name: started at the limit: '$over'; GitHub API ~$rate calls/h; notes: $(tail -2 "$SIM/notes" | tr '\n' ';')"
     else
       bad "$name: merged $(probe merged | wc -w)/$(echo $FUZZ_ALL | wc -w); open $(probe open-prs); phases $(probe phases); log: $(tail -4 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"

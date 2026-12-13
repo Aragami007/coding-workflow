@@ -91,7 +91,7 @@ def main():
                 bad.append(f"{w['session']}:{w['name']}")
         print(" ".join(bad))
     elif cmd == "gh-rate":  # GitHub API calls per hour at the real intervals, from this run's calls per caller (sim clock scaled back)
-        scale = {"run": 30 / float(os.environ.get("CW_RUN_POLL", 1)), "watch": 5 / float(os.environ.get("CW_WATCH_POLL", 0.5)),
+        scale = {"run": 30 / float(os.environ.get("CW_RUN_POLL", 1)), "watch": 5 / float(os.environ.get("CW_WATCH_POLL", 0.5)),  # same per-pass calls
                  "ci": 20 / float(os.environ.get("CW_CI_POLL", 1))}
         rows = [x.split() for x in (SIM / "gh.log").read_text().splitlines() if x.strip()]
         dur = max(float(rows[-1][0]) - float(rows[0][0]), 1) if rows else 1
