@@ -240,11 +240,11 @@ def watch(n=None, once=False, auto_sync=True):
             out.append(f"{merged}/{len(ss)} tickets merged\n")
             out.append(f" {'#':4} {'title':26} {'builder':8} {'phase':10} {'check':6} {'adv':4} {'tok':6} {'PR':5} active")
             for s in ss:
-                ph = "stalled" if stalled(s) else s.get("phase", "-").upper() if s.get("phase", "").startswith("blocked-") else "HOLD" if s.get("held") else s.get("phase", "-")
+                ph = "stalled" if stalled(s) else s.get("phase", "-").upper() if s.get("phase", "").startswith("blocked-") else "WAITING" if s.get("waiting") else "HOLD" if s.get("held") else s.get("phase", "-")
                 out.append(f" {s['ticket']:4} {title_of(root, s['ticket'])[:26]:26} {s.get('builder', '-'):8} {ph:10} "
                            f"{s.get('check', '-'):6} {adv_cell(s):4} {usage_cell(s):6} {str(s.get('pr', '-')):5} {ago(s['last_activity']) if s.get('last_activity') else '-'}"
                            + ("  NO ADVISOR CALLS" if no_advisor(s) else "")
-                           + ("  NEEDS YOU" if s.get("phase", "").startswith("blocked-") else "")
+                           + ("  NEEDS YOU" if s.get("phase", "").startswith("blocked-") or s.get("waiting") else "")
                            + ("  worktree left behind" if s.get("merged") and Path(s.get("worktree", "/x")).exists() else ""))
         if tick % 6 == 0:
             nxt = L.next_step(root)
@@ -1665,6 +1665,14 @@ def run(args):
         sys.exit("cw: tmux is not on PATH; install it (apt install tmux, pacman -S tmux, brew install tmux). Nothing started.")
     started, told, named = {}, {}, set(nums)
 
+    def say(msg):  # the loop's lines, also in <state dir>/run.log: its window closes when all merged, you may have been away
+        print(msg, flush=True)
+        try:
+            with open(L.state_dir(root) / "run.log", "a") as f:
+                f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+        except OSError:
+            pass
+
     def tmux(*a):
         return subprocess.run(["tmux", *a], capture_output=True, text=True)
     inside = bool(os.environ.get("TMUX")) and not here
@@ -1695,7 +1703,7 @@ def run(args):
              else tmux("new-session", "-d", "-s", session, "-n", "cw-run", "-c", root, loop))
         if r.returncode:
             sys.exit(f"cw: tmux could not open the cw run window: {(r.stderr or r.stdout).strip()}")
-        print(f"cw run: the loop runs in tmux session {session}, window cw-run; attaching (detach: Ctrl-b d, back: tmux attach -t {session})")
+        say(f"cw run: the loop runs in tmux session {session}, window cw-run; attaching (detach: Ctrl-b d, back: tmux attach -t {session})")
         os.execvp("tmux", ["tmux", "attach", "-t", session])
     if not inside and tmux("has-session", "-t", session).returncode and (r := tmux("new-session", "-d", "-s", session, "-n", "cw", "-c", root)).returncode:
         sys.exit(f"cw: tmux new-session failed: {(r.stderr or r.stdout).strip()}")
@@ -1709,8 +1717,11 @@ def run(args):
         w = shlex.join([sys.executable, str(Path(__file__).resolve()), "watch"])
         r = tmux("new-window", "-d", "-t", f"{session}:", "-n", "watch", "-c", root,
                  f'{w}; echo; echo "cw watch ended. Press Enter to close this window."; read _')
-        print("cw run: window watch runs cw watch, which keeps the PRs up to date with main" if not r.returncode
+        say("cw run: window watch runs cw watch, which keeps the PRs up to date with main" if not r.returncode
               else f"cw run: could not open the watch window ({(r.stderr or r.stdout).strip()}); run cw watch yourself")
+
+    def foreign(n, s):  # a worktree no build of cw ran in (made by hand): never started here
+        return (Path(root) / ".worktrees" / f"ticket-{n}").exists() and not (s.get("claimed") or s.get("phase"))
 
     def moves(n):  # will n reach merged without cw run starting anything new?
         s = L.load(root, n); ph = s.get("phase", "")
@@ -1718,11 +1729,11 @@ def run(args):
             return False
         if n in running or L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):
             return True
-        if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or (Path(root) / ".worktrees" / f"ticket-{n}").exists():
+        if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or foreign(n, s):
             return False
         ok, _, open_ = run_ready(root, n, named)
         return ok or all(moves(b) for b in open_)
-    wins, running = {}, []
+    wins, running, ended = {}, [], set()
     while True:
         wins.clear(); running.clear()  # wins: window name -> id
         for line in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines():
@@ -1734,27 +1745,43 @@ def run(args):
             add.unlink(missing_ok=True)
             for x in new:
                 if x not in nums and L.ticket_text(root, x) is not None:
-                    nums.append(x); named.add(x); print(f"cw run: added {x}")
+                    nums.append(x); named.add(x); say(f"cw run: added {x}")
         for n in nums:  # a failed start is started again once by the loop itself: most failures pass (a fetch, the network)
             rf, wid = L.state_dir(root) / f"{n}.runfail", wins.get(n) or wins.get(n + "!")
-            again = L.state_dir(root) / f"{n}.runretried"  # one retry per failure: cleared once a session starts, or you close the window
-            if again.exists() and not failed(n) and L.load(root, n).get("claimed"):
+            again = L.state_dir(root) / f"{n}.runretried"  # one retry until its PR opens, or you close the window
+            if again.exists() and not failed(n) and L.build_phase(L.load(root, n)) in L.PR_LATE:
                 again.unlink(missing_ok=True)
             if wid and failed(n) and not again.exists() and time.time() - rf.stat().st_mtime >= float(os.environ.get("CW_RUN_RETRY", 30)):
-                pane = tmux("capture-pane", "-p", "-t", wid).stdout.splitlines()
-                err = next((x.strip() for x in reversed(pane) if x.strip() and not x.startswith("cw run:")), "see its output")
+                pane = [x.strip() for x in tmux("capture-pane", "-p", "-J", "-t", wid).stdout.splitlines() if x.strip()]  # -J: wrapped lines joined
+                mine = next((i for i in range(len(pane) - 1, -1, -1) if pane[i].startswith("cw run: cw start")), len(pane))
+                err = pane[mine - 1] if mine > 0 else "see its output"
+                s = L.load(root, n)
+                ran = s.get("started", 0) >= started.get(n, float("inf")) - 1  # its session started: it ended, not the start
+                why = (f"its session ended (exit {rf.read_text().strip()}) at phase {s.get('phase') or 'start'}" if ran
+                       else f"cw start failed ({err[:160]})")
                 tmux("kill-window", "-t", wid)
                 wins.pop(n, None); wins.pop(n + "!", None)
                 again.write_text(err + "\n")
                 rf.unlink(missing_ok=True)
-                started.pop(n, None)
-                print(f"cw run: {n}: cw start failed ({err[:160]}); starting it again")
+                started.pop(n, None); ended.add(n)
+                say(f"cw run: {n}: {why}; starting it again")
         for n in nums:  # a failed start whose window you closed is started again
             if n not in wins and n + "!" not in wins and failed(n):
                 (L.state_dir(root) / f"{n}.runfail").unlink(missing_ok=True)
                 (L.state_dir(root) / f"{n}.runretried").unlink(missing_ok=True)
                 started.pop(n, None)
         todo = [n for n in nums if run_unmerged(root, n, True)]
+        for n in todo:  # a session that ended before its PR (a crash, a closed window) is started again once
+            s = L.load(root, n)
+            if n in started and n not in wins and n + "!" not in wins and not failed(n) and not live(s) \
+                    and L.build_phase(s) not in L.PR_LATE and not s.get("phase", "").startswith("blocked-"):
+                ph = s.get("phase") or "start"
+                if n not in ended and not (L.state_dir(root) / f"{n}.runretried").exists():
+                    ended.add(n); started.pop(n, None)
+                    say(f"cw run: {n}: its session ended at phase {ph}; starting it again")
+                elif told.get(n) != "ended":
+                    told[n] = "ended"
+                    say(f"cw run: {n}: its session ended again at phase {ph}; see why, then cw start {n}")
         for n in todo:
             s, ph = L.load(root, n), L.load(root, n).get("phase", "")
             wid = wins.get(n) or wins.get(n + "!")
@@ -1763,12 +1790,13 @@ def run(args):
             if L.build_phase(s) not in L.PR_LATE and not failed(n):
                 running.append(n)
             fresh = n in started and L.now() - started[n] < 600
-            key = ("start-failed" if failed(n) else ph if ph.startswith("blocked-") else "stalled" if ph and stalled(s) and not fresh else None)
+            key = ("start-failed" if failed(n) else ph if ph.startswith("blocked-") else "waiting" if s.get("waiting")
+                   else "stalled" if ph and stalled(s) and not fresh else None)
             if key and n in wins:
                 tmux("rename-window", "-t", wid, n + "!")
-                print(f"cw run: {n} {key}; {where.replace('NNN', n)}")
+                say(f"cw run: {n} {key}; {where.replace('NNN', n)}")
             elif key and told.get(n, key) != key:
-                print(f"cw run: {n} {key}; {where.replace('NNN', n)}")
+                say(f"cw run: {n} {key}; {where.replace('NNN', n)}")
             elif not key and ph != "pr" and n + "!" in wins:  # pr: the mark is the notification's
                 tmux("rename-window", "-t", wid, n)
             told[n] = key
@@ -1776,18 +1804,22 @@ def run(args):
             if len(running) >= maxn:
                 break
             s, ph = L.load(root, n), L.load(root, n).get("phase", "")
-            if n in wins or n + "!" in wins or (Path(root) / ".worktrees" / f"ticket-{n}").exists() or n in started or failed(n) or ph in L.PR_LATE or ph.startswith("blocked-") or live(s) or not run_ready(root, n, named)[0]:
+            if n in wins or n + "!" in wins or n in started or failed(n) or ph in L.PR_LATE or ph.startswith("blocked-") or live(s) or foreign(n, s) or not run_ready(root, n, named)[0]:
                 continue
+            if (Path(root) / ".worktrees" / f"ticket-{n}").exists() and n not in ended:  # cut off: a reboot, a killed tmux server
+                say(f"cw run: resuming {n} (its build stopped at phase {ph or 'start'} with no session)")
             r = tmux("new-window", "-d", "-t", f"{session}:", "-n", n, "-c", root, run_window_cmd(root, n, flags))
             started[n] = L.now()
             if r.returncode:
-                print(f"cw run: {n} not started: tmux new-window failed: {(r.stderr or r.stdout).strip()}")
+                say(f"cw run: {n} not started: tmux new-window failed: {(r.stderr or r.stdout).strip()}")
                 continue
             running.append(n)
-            print(f"cw run: started {n}")
+            say(f"cw run: started {n}")
         moving = any(moves(n) for n in todo)
         if not todo or not moving or once:
             run_summary(root, nums)
+            if not once:  # to your phone and desktop: counts only (ntfy is public)
+                L.send(f"cw run: {len(nums) - len(todo)}/{len(nums)} merged" + ("" if not todo else ", needs you"))
             if not todo and here and os.environ.get("TMUX_PANE"):  # all merged: nothing to read later, so no window waits for Enter
                 tmux("display-message", "-d", "10000", f"cw run: all {len(nums)} tickets merged")
                 tmux("kill-window", "-t", os.environ["TMUX_PANE"])

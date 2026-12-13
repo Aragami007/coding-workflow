@@ -1699,6 +1699,32 @@ rr; o=$(rn 001 002 --once); rc=$?
 [ $rc = 0 ] && [ "$(nw)" = 2 ] && grep -q '^new-session -d -s cw-rn' "$TM/log" && grep -q '^new-window -d -t cw-rn: -n 001 ' "$TM/log" && grep -q "start 002" "$TM/log" \
   && ok "two ready tickets: one detached session, one new-window each running cw start" || bad "run two ready (rc=$rc, windows $(nw)): $o"
 grep -q 'send-keys' "$TM/log" && bad "cw run sent keys into a window" || ok "cw run never sends keys"
+grep -q '^[0-9:]* cw run: started 001$' "$RN/.git/coding-workflow/state/run.log" && ok "the loop's lines also go to <state dir>/run.log, with the time" || bad "run.log: $(cat "$RN/.git/coding-workflow/state/run.log" 2>&1)"
+# sim-run 2: a stacked branch with no commit yet points at its blocker's tip; once a merge commit brings that tip into main,
+# the stacked ticket is still unmerged (it was counted merged and dropped from the loop)
+RM=$T/rnm; git clone -q "$RN" "$RM"; git -C "$RM" config user.email t@t; git -C "$RM" config user.name t
+git -C "$RM" branch -q ticket/001 origin/ticket/001; git -C "$RM" branch -q ticket/003 origin/ticket/001   # 003 stacked on 001, no commit
+git -C "$RM" merge -q --no-ff -m "Merge 001" ticket/001
+o=$(cd "$RM" && PATH="$T/failgh:$PATH" python3 "$P/scripts/cw" run 001 003 --dry-run 2>&1)
+echo "$o" | grep -q '^wave 1: 003' && ok "a stacked branch that only points at its merged blocker's tip is not merged" || bad "shared tip counted merged: $o"
+# sim-run 2: after a reboot (tmux gone) a new loop resumes a ticket that has a worktree, no live session and no PR yet
+rr; mkdir -p "$RN/.worktrees/ticket-001"; st 001 phase=green; o=$(rn 001 --once)
+grep -q '^new-window.* -n 001 ' "$TM/log" && echo "$o" | grep -q 'resum' && ok "a new loop resumes a ticket whose build was cut off (worktree, no session, no PR)" || bad "resume: $o $(cat "$TM/log")"
+rr; st 001 phase=blocked-review; o=$(rn 001 --once); ! grep -q '^new-window.* -n 001 ' "$TM/log" && ok "a blocked ticket with a worktree is not resumed" || bad "resume blocked: $o"
+rr; st 001 phase=green; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L, os; L.update(sys.argv[2], "001", pid=os.getppid())' "$P/scripts" "$RN"
+o=$(rn 001 --once); ! grep -q '^new-window.* -n 001 ' "$TM/log" && ok "a ticket whose session is live elsewhere is not resumed" || bad "resume live: $o"
+rmdir "$RN/.worktrees/ticket-001" "$RN/.worktrees" 2>/dev/null
+# a session that ends mid-build (its window closes) is started again once; a second end is left for you, with a message
+rr; : > "$TM/session"; printf '@0 cw\n' > "$TM/windows"
+( for i in $(seq 40); do sleep 0.15; sed -i '/ 001$/d' "$TM/windows"; done ) & KW=$!
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.3 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); rc=$?; wait $KW
+[ $rc = 1 ] && [ "$(grep -c '^new-window.* -n 001 ' "$TM/log")" = 2 ] && echo "$o" | grep -q '001.*ended.*starting it again' && echo "$o" | grep -q '001.*ended again' \
+  && ok "a session that ends before its PR is started again once; a second end stops and says so" || bad "session ended (rc=$rc): $o $(grep new-window "$TM/log")"
+# the loop's end is sent to your phone and desktop: counts only
+printf '#!/bin/sh\necho "notify-send $*" >> "%s/notes"\n' "$TM" > "$T/tmbin/notify-send"; chmod +x "$T/tmbin/notify-send"
+rr; st 001 phase=merged merged=true; o=$(rn 001 --no-watch); grep -qx 'notify-send cw run: 1/1 merged' "$TM/notes" && ok "an ended loop sends 'cw run: N/M merged'" || bad "loop end notify: $(cat "$TM/notes" 2>/dev/null) $o"
+rr; o=$(rn 005 --no-watch); grep -qx 'notify-send cw run: 0/1 merged, needs you' "$TM/notes" && ok "a loop that ends with work left says it needs you" || bad "loop stuck notify: $(cat "$TM/notes" 2>/dev/null) $o"
+rm -f "$T/tmbin/notify-send"
 # sim-run: a loop that ends with every ticket merged closes its own cw-run window (no dead window); one that needs you keeps it
 rr; st 001 phase=merged merged=true; o=$(cd "$RN" && TMD="$TM" TMUX_PANE=%5 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 "$P/scripts/cw" run 001 --in-session --no-watch 2>&1); rc=$?
 [ $rc = 0 ] && grep -q '^kill-window -t %5' "$TM/log" && grep -q '^display-message .*merged' "$TM/log" && ok "an all-merged loop closes its own window and says so" || bad "all-merged loop window (rc=$rc): $(cat "$TM/log") $o"
@@ -2269,9 +2295,35 @@ echo "$o" | grep -q '^--   notify ntfy: not set up.*cw notify setup' && echo "$o
 mv "$T/topic.bak" "$NC/ntfy-topic"
 # cw sync, restack and ci set their blocked phase with no session hook after them: they notify themselves
 [ "$(grep -cE 'phase="blocked-[a-z]+"\)|phase="blocked-(sync|rebase)"' "$P/scripts/cw")" = "$(grep -A1 -E 'phase="blocked-[a-z]+"\)|phase="blocked-(sync|rebase)"' "$P/scripts/cw" | grep -c 'L\.notify(')" ] && ok "every blocked phase set by cw sync and cw restack is followed by a notification" || bad "cw sync/restack set a blocked phase without notifying"
+# sim-run 2: a session that waits for you mid-build (a permission prompt, a question, a turn ended before the PR) is marked
+# waiting and sends one message; the next tool call or prompt clears it. Until then cw run never knew: the session is live.
+nyn() { echo "{\"cwd\":\"$NW\",\"hook_event_name\":\"Notification\",\"message\":\"Claude needs your permission to use Bash\",\"notification_type\":\"$1\"}" | PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 $H notification; }
+nys() { python3 -c "import json;print(json.load(open('$SD/001.json')).get('$1') or '')"; }
+nyset "{\"tmux\":\"$NS,4242,0\",\"phase\":\"red\",\"timeout\":null,\"blocked_from\":null}"
+nyr; nyn permission_prompt
+[ "$(nys waiting)" = permission_prompt ] && [ "$(nyc notify-send)" = 1 ] && grep -qx 'notify-send 001 waiting' "$NL" && grep -qx "curl -fsS -m 10 -H Title: 001 waiting --data-raw 001 waiting https://ntfy.sh/$TOPIC" "$NL" && [ "$(nyrename)" = 1 ] \
+  && ok "a permission prompt mid-build marks the ticket waiting and sends '001 waiting' (no prompt text) on every channel" || bad "notify waiting: $(nys waiting) $(cat "$NL")"
+nyr; nyn permission_prompt; [ ! -s "$NL" ] && ok "a session still waiting sends no second message" || bad "waiting repeated: $(cat "$NL")"
+nyh after >/dev/null; [ -z "$(nys waiting)" ] && ok "the next tool call clears the wait" || bad "after: waiting=$(nys waiting)"
+nyr; nyn idle_prompt; [ "$(nys waiting)" = idle_prompt ] && ok "a turn ended before the PR (idle at the prompt) is waiting too" || bad "idle before pr: $(nys waiting)"
+nyh prompt >/dev/null; [ -z "$(nys waiting)" ] && ok "your prompt clears the wait" || bad "prompt: waiting=$(nys waiting)"
+nyr; nyset '{"phase":"ci"}'; nyn idle_prompt; [ -z "$(nys waiting)" ] && [ ! -s "$NL" ] && ok "a session idle once its PR is open is done, not waiting" || bad "idle at ci: $(nys waiting) $(cat "$NL")"
+nyr; nyset '{"phase":"red"}'; nyn auth_success; [ -z "$(nys waiting)" ] && [ ! -s "$NL" ] && ok "other notification types are not a wait" || bad "auth_success: $(nys waiting)"
+python3 - "$P/hooks/hooks.json" <<'PY' && ok "hooks.json runs the waiting hooks: Notification, every PostToolUse, UserPromptSubmit" || bad "hooks.json lacks the waiting hooks"
+import json, sys
+h = json.load(open(sys.argv[1]))["hooks"]
+cmds = lambda ev, m=None: [x["command"] for e in h.get(ev, []) if m is None or e.get("matcher") == m for x in e["hooks"]]
+assert any(c.endswith(" notification") for c in cmds("Notification"))
+assert any(c.endswith(" after") for c in cmds("PostToolUse", "*"))
+assert any(c.endswith(" prompt") for c in cmds("UserPromptSubmit"))
+PY
+nyset '{"phase":"fixing"}'
 # 036: cw run leaves the ! of a ticket at pr
 rr; st 001 phase=pr; printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 --once)
 ! grep -q '^rename-window' "$TM/log" && ok "cw run keeps the 001! mark while the ticket is at pr" || bad "run unmarked pr: $(cat "$TM/log")"
+rr; st 001 phase=red; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", waiting="permission_prompt")' "$P/scripts" "$RN"
+printf '@5 001\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 --once)
+grep -q '^rename-window -t @5 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 waiting' && ok "cw run marks a waiting session's window 001! and says so" || bad "run waiting: $o $(cat "$TM/log")"
 # 039: cw doctor --sandbox. The stub claude runs each command of the prompt. A command that no exclusion matches runs with
 # every folder under HOME read-only, the scratch repo's .git too, but not the repo's own files: what the sandbox does.
 SB=$T/sb; mkdir -p "$SB/bin" "$SB/home/.ssh"

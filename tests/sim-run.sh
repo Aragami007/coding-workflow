@@ -35,7 +35,7 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   mkdir -p "$SIM/bin" "$HOME" "$TMUX_TMPDIR" "$CW_CONFIG_DIR"; chmod 700 "$TMUX_TMPDIR"
   printf '#!/bin/sh\nexec python3 %q/tests/sim/ghsim.py "$@"\n' "$P" > "$SIM/bin/gh"
   printf '#!/bin/sh\nexec python3 %q/tests/sim/claude.py "$@"\n' "$P" > "$SIM/bin/claude"
-  printf '#!/bin/sh\nexit 0\n' > "$SIM/bin/notify-send"
+  printf '#!/bin/sh\necho "$*" >> "$SIM_DIR/notes"\n' > "$SIM/bin/notify-send"   # every desktop notification, for the verdicts
   # git: real git, except an injected one-time failure of `git worktree add` for ticket $SIM_FAIL_WT (a failed cw start)
   printf '#!/bin/sh\nif [ "$1 $2" = "worktree add" ] && [ -n "${SIM_FAIL_WT:-}" ] && echo "$*" | grep -q "ticket-$SIM_FAIL_WT" && [ ! -e "$SIM_DIR/failed-wt" ]; then\n  : > "$SIM_DIR/failed-wt"; echo "fatal: sim: injected failure of git worktree add" >&2; exit 128\nfi\nexec %q "$@"\n' "$REALGIT" > "$SIM/bin/git"
   chmod +x "$SIM/bin/"*; export PATH="$SIM/bin:$PATH"
@@ -61,11 +61,14 @@ teardown() { # $1 scenario name
 start_run() { # cw run from a plain terminal (a pty), like the user: the loop goes to window cw-run, the terminal attaches
   feed | script -qfec "cd $SIM_REPO && python3 $P/scripts/cw run $*" "$SIM/attach-$(date +%s%N).tty" >/dev/null 2>&1 &
   disown
+  until_ 20 tmux has-session -t "$SESS"
 }
+said() { grep -q "$1" "$SIM_REPO/.git/coding-workflow/state/run.log" 2>/dev/null; }   # the loop's own log
 
 clients() { tmux list-clients -t "$SESS" 2>/dev/null | wc -l; }
 attached() { [ "$(clients)" -ge 1 ]; }
 any_pr() { [ -n "$(probe merged)$(probe open-prs)" ]; }
+building() { probe phases | grep -qE '"(red|green|checks)"'; }
 
 summary_check() { # name tickets: common end-of-run checks
   local name=$1 want=$2 dead openp
@@ -139,6 +142,40 @@ sc_full() { # the done criterion: started once at --max 3, with 006 added mid-ru
   teardown full
 }
 
+sc_afk() { # AFK: 002 stops at a permission prompt, 004's session crashes mid-build; you are pinged and the rest goes on
+  setup
+  export SIM_WAIT=002 SIM_CRASH=004
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  local why=""
+  if until_ 120 grep -qx "002 waiting" "$SIM/notes"; then
+    until_ 10 said "002 waiting" || why="$why the loop did not say 002 waits;"
+    until_ 10 eval 'tmux list-windows -t "$SESS" -F "#W" | grep -qx "002!"' || why="$why window 002 not marked 002!;"
+    sleep 2; : > "$SIM/answer-002"
+  else why="$why no '002 waiting' notification;"; fi
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check "afk" "001 002 003 004 005"
+    said "004: its session ended (exit 9) at phase green; starting it again" || why="$why 004's crash was not restarted;"
+    grep -qx "cw run: 5/5 merged" "$SIM/notes" || why="$why no 'cw run: 5/5 merged' notification ($(tail -2 "$SIM/notes" | tr '\n' ';'));"
+    [ -z "$why" ] && ok "8: AFK: a session waiting at a prompt pinged '002 waiting' and was marked 002!; a crashed session restarted; the end pinged 5/5 merged" || bad "8: AFK:$why"
+  else bad "8: AFK: merged only '$(probe merged)';$why loop: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  unset SIM_WAIT SIM_CRASH
+  teardown afk
+}
+
+sc_reboot() { # the machine reboots mid-run (tmux server killed: every session, the loop and cw watch die); you run cw run again
+  setup
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  until_ 120 building; sleep 0.5   # cut off while builds are in progress
+  local before; before=$(probe merged)
+  tmux kill-server; sleep 2
+  start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
+  if until_ 300 merged_all "001 002 003 004 005"; then
+    summary_check "reboot" "001 002 003 004 005"
+    said "resuming" && ok "9: after a reboot mid-run, cw run again resumed the cut-off builds; 5/5 merged (merged before: ${before:-none})" || bad "9: reboot: merged, but no ticket was resumed"
+  else bad "9: reboot: merged only '$(probe merged)'; windows $(probe windows); loop: $(tail -4 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
+  teardown reboot
+}
+
 sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the others go on, and 002 starts again
   setup
   export SIM_FAIL_WT=002
@@ -157,11 +194,11 @@ sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the
   teardown failstart
 }
 
-for s in "${@:-max2 full failstart}"; do
+for s in "${@:-max2 full failstart afk reboot}"; do
   for x in $s; do
     case $x in
-      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;;
-      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart ...]"; exit 2 ;;
+      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;;
+      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot ...]"; exit 2 ;;
     esac
   done
 done

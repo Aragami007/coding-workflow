@@ -443,7 +443,11 @@ def _unmerged_ref(main_root, b, offline=False):
     if not ref:
         return None
     tip = _rev(main_root, ref)
-    if any(_merged_into(main_root, tip, m) for m in ("origin/main", "main")):
+    # git can tell only for a tip that is b's own commit: a stacked branch with no commit yet points at its blocker's tip,
+    # which that blocker's merge brought into main (sim-run). A tip one of b's blockers' branches holds is left to gh.
+    pats = [f"refs/{w}ticket/{x.zfill(3)}" for x in blockers_of(main_root, b, ticket_text(main_root, b) or "") for w in ("heads/", "remotes/origin/")]
+    others = sh(["git", "for-each-ref", "--contains", tip, "--format=%(refname)", *pats], main_root)[1].split() if tip and pats else []
+    if not others and any(_merged_into(main_root, tip, m) for m in ("origin/main", "main")):
         return None
     if offline:  # no gh: a squash merge is known only from the state file
         return None if load(main_root, b).get("merged") or load(main_root, b).get("phase") == "merged" else ref

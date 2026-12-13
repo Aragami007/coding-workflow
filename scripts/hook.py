@@ -66,6 +66,28 @@ def unquote_seps(cmd):
     return "".join(out)
 
 
+WAIT_TYPES = ("permission_prompt", "elicitation_dialog", "agent_needs_input")  # Claude asks and waits for an answer
+
+
+def waiting(cwd, n, ev, d):
+    """Notification: mark ticket n waiting (a prompt, a question, or idle at the prompt before its PR: the build stopped) and
+    send '<n> waiting' once; the next tool call (after) or prompt clears it. The message text never leaves: ntfy is public."""
+    s = L.load(cwd, n)
+    if ev != "notification":
+        if s.get("waiting"):
+            L.update(cwd, n, waiting=None)
+        return
+    kind, ph = d.get("notification_type") or "", L.build_phase(s) or ""
+    if s.get("waiting") or ph == "merged" or s.get("phase", "").startswith("blocked-"):
+        return  # told once; a blocked or merged ticket has had its own message
+    if kind in WAIT_TYPES or (kind == "idle_prompt" and ph not in L.PR_LATE):  # idle with a PR open: the build is done
+        L.update(cwd, n, waiting=kind)
+        try:
+            L.send(f"{n} waiting", s.get("tmux"), s.get("tmux_pane"), f"{n}!", L.state_dir(cwd).parents[2] / ".worktrees" / f"ticket-{n}")
+        except Exception as e:  # a notification never stops a session
+            print(f"cw: notify failed: {e}", file=sys.stderr)
+
+
 def block(msg):
     print(msg, file=sys.stderr)
     sys.exit(2)
@@ -84,6 +106,11 @@ def main():
                 limit_gate(d, cwd, t[0])
             finally:  # the gate's own block, also when it denies the call
                 L.notify(cwd, t[0])
+        return
+
+    if ev in ("notification", "after", "prompt"):  # a session that waits for you; ticket worktrees only
+        if t:
+            waiting(cwd, t[0], ev, d)
         return
 
     if ev == "read-guard":  # applies in every repo

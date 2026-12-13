@@ -89,6 +89,8 @@ def main():
             if w["dead"] == "1" or "Press Enter to close" in text or "close this window" in text:
                 bad.append(f"{w['session']}:{w['name']}")
         print(" ".join(bad))
+    elif cmd == "phases":
+        print(json.dumps(phases()))
     elif cmd == "windows":
         print(" ".join(f"{w['session']}:{w['name']}" for w in windows()))
     elif cmd == "live-sessions":  # tickets whose session process is alive

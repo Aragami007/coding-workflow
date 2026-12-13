@@ -84,9 +84,21 @@ def main():
     phase("start")
     cw("status", "base", n)
     phase("red")
+    sim = Path(os.environ["SIM_DIR"])
+    if n == os.environ.get("SIM_WAIT"):  # stops at a permission prompt until the harness answers it
+        say("waiting at a permission prompt")
+        hook("notification", {"hook_event_name": "Notification", "message": "Claude needs your permission to use Bash", "notification_type": "permission_prompt"})
+        while not (sim / f"answer-{n}").exists():
+            time.sleep(0.3)
+        hook("after", {"tool_input": {"command": "ls"}})
+        say("prompt answered")
     Path("src").mkdir(exist_ok=True)
     Path(f"src/t{n}.py").write_text(f"VALUE_{n} = 1\n")
     phase("green")
+    if n == os.environ.get("SIM_CRASH") and not (sim / f"crashed-{n}").exists():  # the session dies mid-build, once
+        (sim / f"crashed-{n}").touch()
+        say("crashing")
+        os._exit(9)
     git("add", "src")
     git("commit", "-q", "-m", f"{n}: sim change")
     phase("checks")
