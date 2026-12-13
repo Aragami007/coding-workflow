@@ -2233,8 +2233,8 @@ now=$(git -C "$DC" rev-parse HEAD; git -C "$DC" status --porcelain; cat "$DC/.gi
 chmod 500 "$SB/home/.ssh"; o=$(sb); rc=$?; chmod 700 "$SB/home/.ssh"
 [ $rc = 1 ] && echo "$o" | grep -q '^FAIL write ~/.ssh: not testable' && [ "$(echo "$o" | grep -c '^FAIL')" = 1 ] \
   && ok "a write that fails outside the sandbox too is not counted as refused" || bad "sandbox untestable write (rc=$rc): $o"
-printf '[init]\n\tdefaultRefFormat = reftable\n' > "$SB/home/.gitconfig"; o=$(sb); rc=$?; rm "$SB/home/.gitconfig"
-[ $rc = 0 ] && echo "$o" | grep -q '^ok   git push:' && ok "the git push probe reads the ref through git, so a reftable default passes" || bad "sandbox reftable (rc=$rc): $o"
+printf '[init]\n\tdefaultRefFormat = reftable\n[safe]\n\tbareRepository = explicit\n' > "$SB/home/.gitconfig"; o=$(sb); rc=$?; rm "$SB/home/.gitconfig"
+[ $rc = 0 ] && echo "$o" | grep -q '^ok   git push:' && ok "the git push probe reads the ref through git, so reftable and safe.bareRepository defaults pass" || bad "sandbox reftable (rc=$rc): $o"
 echo 'raise SystemExit("boom")' > "$T/p39/scripts/setup.py"; o=$(cd "$SB" && env HOME="$SB/home" PATH="$SB/bin:$PATH" python3 "$T/p39/scripts/cw" doctor --sandbox 2>&1); rc=$?
 [ $rc = 1 ] && echo "$o" | grep -q '^cw: setup.py failed.*boom' && ! echo "$o" | grep -q Traceback && [ "$(left)" = 0 ] && ok "a failing setup.py prints its error, not a traceback" || bad "sandbox setup failure (rc=$rc): $o"
 dsb() { (cd "$T/r9" && env HOME="$SB/home" CW_PLUGIN_CACHE="$T/dc" GHSTUB="$GH" PATH="$T/ghbin:$SB/bin:$PATH" "$@" python3 "$P/scripts/cw" doctor 2>&1); }

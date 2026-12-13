@@ -1334,7 +1334,7 @@ def doctor_sandbox():
         for name, cmd in excluded.items():
             marker = name.removeprefix("cw ").replace(" ", "-")
             # git, not the ref file: a reftable repo has none
-            done = (spawn(["git", "-C", str(out / "remote.git"), "rev-parse", "-q", "--verify", "refs/heads/probe"], capture_output=True).returncode == 0
+            done = (spawn(["git", f"--git-dir={out / 'remote.git'}", "rev-parse", "-q", "--verify", "refs/heads/probe"], capture_output=True).returncode == 0
                     if name == "git push" else (out / marker).exists())
             rows.append((name, done, "runs outside the sandbox" if done
                          else "ran inside the sandbox" if (repo_dir / f"ran-{marker}").exists() else "did not run outside the sandbox"))
