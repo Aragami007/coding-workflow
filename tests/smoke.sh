@@ -2103,7 +2103,7 @@ m,s=os.openpty(); open(sys.argv[1],"w").write(os.ttyname(s)); out=open(sys.argv[
 while True: out.write(os.read(m,100))' "$T/nypts" "$NTTY" & NPTY=$!
 trap 'kill $NPTY 2>/dev/null; rm -rf "$T"' EXIT
 for i in $(seq 50); do [ -s "$T/nypts" ] && break; sleep 0.1; done
-printf '#!/bin/sh\necho "tmux $*" >> "%s"\ncase "$*" in *"#{pid}"*) echo "${TMUXPID:-4242}";; *"#{pane_tty}"*) echo "${PANETTY:-%s}";; esac\nexit 0\n' "$NL" "$(cat "$T/nypts")" > "$NB/tmux"
+printf '#!/bin/sh\necho "tmux $*" >> "%s"\ncase "$*" in *"#{pid}"*) echo "${TMUXPID:-4242}";; *"#{pane_tty}"*) echo "${PANETTY:-%s}";; *"#{pane_current_path}"*) echo "${PANEDIR:-%s}";; esac\nexit 0\n' "$NL" "$(cat "$T/nypts")" "$NW" > "$NB/tmux"
 chmod +x "$NB"/*
 ny()  { (cd "$NR" && PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 python3 "$P/scripts/cw" "$@" 2>&1); }
 nyh() { echo "{\"cwd\":\"$NW\",\"tool_input\":{\"command\":\"ls\"}}" | PATH="$NB:$PATH" CW_CONFIG_DIR="$NC" TMUX="$NS,4242,0" TMUX_PANE=%7 $H "$1"; }
@@ -2139,7 +2139,8 @@ rm -f "$SD/001.stop.md"
 nyr; ny status set 001 phase=pr >/dev/null; HS=""; for i in 1 2 3 4 5 6; do nyh pre-bash >/dev/null & HS="$HS $!"; done; wait $HS
 [ "$(nyc notify-send)" = 1 ] && ok "hooks that run at once send one message" || bad "notify duplicated: $(cat "$NL")"
 nyr; ny status set 001 phase=blocked-rebase >/dev/null; TMUXPID=999 nyh pre-bash >/dev/null
-[ "$(nyrename)" = 0 ] && [ ! -s "$NTTY" ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
+printf x > "$(cat "$T/nypts")"; for i in $(seq 50); do [ -s "$NTTY" ] && break; sleep 0.1; done   # what was written before x has arrived
+[ "$(nyrename)" = 0 ] && [ "$(od -An -c "$NTTY" | tr -d ' ')" = x ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
 nyr; ny status set 001 phase=blocked-SELECT-secret >/dev/null; nyh pre-bash >/dev/null
 [ ! -s "$NL" ] && ok "a made-up blocked- phase sends nothing: no session text reaches ntfy" || bad "notify made-up phase: $(cat "$NL")"
 nyset() { python3 -c 'import sys,json; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", **json.loads(sys.argv[3]))' "$P/scripts" "$NR" "$1"; }   # a session writing the state file itself
@@ -2148,6 +2149,8 @@ nyr; nyset "{\"tmux\":\"$T/own.sock,4242,0\",\"phase\":\"pr\"}"; nyh pre-bash >/
 nyr; nyset '{"notify_pending":"pr","phase":"fixing"}'; nyset '{"phase":"blocked-ci"}'; nyh pre-bash >/dev/null
 [ "$(nyc notify-send)" = 1 ] && grep -qx 'notify-send 001 blocked-ci' "$NL" && ok "a queue that is not a list is replaced, not a crash" || bad "notify bad queue: $(cat "$NL")"
 nyset "{\"tmux\":\"$NS,4242,0\"}"
+nyr; nyset '{"phase":"blocked-build"}'; PANEDIR="$NR" nyh pre-bash >/dev/null
+[ "$(nyrename)" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ok "a pane outside the ticket's worktree is not marked" || bad "notify foreign pane: $(cat "$NL")"
 ln -s "$NS" "$T/ny.link"; nyr; nyset "{\"tmux\":\"$T/ny.link,4242,0\"}"; nyset '{"phase":"blocked-sync"}'; nyh pre-bash >/dev/null
 grep -q "^tmux -S $(realpath -m "$NS") rename-window" "$NL" && ! grep -q 'ny\.link' "$NL" && ok "tmux gets the resolved socket, so a link switched after the check changes nothing" || bad "notify socket link: $(cat "$NL")"
 printf 'keep\n' > "$T/victim"; nyr; nyset '{"phase":"blocked-rebase"}'; PANETTY="$T/victim" nyh pre-bash >/dev/null

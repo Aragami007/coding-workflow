@@ -167,9 +167,9 @@ def _quiet(args):
     return r.returncode == 0, r.stdout.strip()
 
 
-def send(message, tmux=None, pane=None, window=None):
+def send(message, tmux=None, pane=None, window=None, worktree=None):
     """Send `message` to every set-up channel: {channel: sent}. tmux: the session's $TMUX and pane, so the call reaches its
-    server and no other; rename the pane's window to `window` (when given) and ring its bell."""
+    server and no other; rename the pane's window to `window` (when given, and only for a pane inside `worktree`) and ring its bell."""
     ready, sent = {k for k, (ok, _) in channels(tmux and pane).items() if ok}, {}
     if "ntfy" in ready:  # a public server: the caller passes the ticket and phase only
         sent["ntfy"] = _quiet(["curl", "-fsS", "-m", "10", "-H", f"Title: {message}", "--data-raw", message,
@@ -177,11 +177,11 @@ def send(message, tmux=None, pane=None, window=None):
     if "desktop" in ready:
         sent["desktop"] = _quiet(["notify-send", message])[0]
     if "tmux" in ready:
-        sent["tmux"] = _mark_window(message, tmux, pane, window)
+        sent["tmux"] = _mark_window(message, tmux, pane, window, worktree)
     return sent
 
 
-def _mark_window(message, tmux, pane, window):
+def _mark_window(message, tmux, pane, window, worktree):
     socket, pid = (tmux.split(",") + [""])[:2]  # $TMUX is socket,server pid,session
     # only tmux's own socket folder, which the sandbox cannot write: the value comes from the state file, which it can, and
     # a tmux server can make its client run a command
@@ -192,6 +192,10 @@ def _mark_window(message, tmux, pane, window):
     base = ["tmux", "-S", socket]
     if _quiet([*base, "display-message", "-p", "#{pid}"])[1] != pid:
         return False  # the session's server is gone; a new one on the socket reuses pane ids
+    if window:  # the pane id comes from the state file too: mark it only when it sits in this ticket's worktree
+        at = _quiet([*base, "display-message", "-p", "-t", pane, "#{pane_current_path}"])[1]
+        if not at or not Path(os.path.realpath(at)).is_relative_to(os.path.realpath(worktree)):
+            return False
     ok = _quiet([*base, "rename-window", "-t", pane, window] if window else [*base, "display-message", "-t", pane, message])[0]
     if window:
         _quiet([*base, "set-option", "-w", "-t", pane, "monitor-bell", "on"])  # off would drop the bell
@@ -220,7 +224,8 @@ def notify(cwd, n):
             while pending := _queue(s := load(cwd, n)):
                 try:
                     if needs_user(pending[0]):  # again here: the state file is writable from the sandbox
-                        send(f"{n} {pending[0]}", s.get("tmux"), s.get("tmux_pane"), f"{n}!")
+                        send(f"{n} {pending[0]}", s.get("tmux"), s.get("tmux_pane"), f"{n}!",
+                             d.parents[2] / ".worktrees" / f"ticket-{n}")  # d: <main>/.git/coding-workflow/state
                 finally:  # dropped after its one try; the rest stay queued until theirs
                     with _state_lock(d, n):
                         s = load(cwd, n)
