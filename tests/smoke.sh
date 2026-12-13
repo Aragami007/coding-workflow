@@ -2247,4 +2247,51 @@ dsb() { (cd "$T/r9" && env HOME="$SB/home" CW_PLUGIN_CACHE="$T/dc" GHSTUB="$GH" 
 o=$(dsb CWP_VERSION=9.9.10); same=$(dsb CWP_VERSION=9.9.9)
 echo "$o" | grep -q '^note .*9\.9\.10.*9\.9\.9.*cw doctor --sandbox' && ! echo "$same" | grep -q 'doctor --sandbox' \
   && ok "plain cw doctor suggests the probe after a Claude Code version change, and only then" || bad "doctor suggest: $o / $same"
+# 041: cw clean removes a ticket only when the branch tip and the worktree HEAD are in the PR's head commit
+CL="$T/cl"; mkdir -p "$T/clbin" "$CL/docs/tickets"; git init -q -b main "$CL"; git -C "$CL" config user.email t@t; git -C "$CL" config user.name t
+printf '# 001: a\nBlocked by: none\nIssue: #5\n' > "$CL/docs/tickets/001-a.md"; git -C "$CL" add -A; git -C "$CL" commit -qm init
+cat > "$T/clbin/gh" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "pr list") printf '[{"number":7,"state":"%s","headRefOid":"%s"}]\n' "$CL_STATE" "$CL_OID" ;;
+  "issue view") echo '{"state":"OPEN"}' ;;
+esac
+SH
+chmod +x "$T/clbin/gh"
+clw="$CL/.worktrees/ticket-001"
+clnew() { git -C "$CL" worktree remove --force "$clw" 2>/dev/null; git -C "$CL" branch -qD ticket/001 2>/dev/null
+  git -C "$CL" worktree add -q -b ticket/001 "$clw" main; git -C "$clw" commit -q --allow-empty -m pr; H1=$(git -C "$clw" rev-parse HEAD); }
+clrun() { (cd "$CL" && PATH="$T/clbin:$PATH" HOME="$T/home" CL_STATE="$1" CL_OID="$2" python3 "$P/scripts/cw" clean ${3:-} 2>&1); }
+clkept() { echo "$o" | grep -q '^keep ticket-001: commits not in PR #7$' && [ -d "$clw" ] && git -C "$CL" rev-parse -q --verify ticket/001 >/dev/null; }
+clgone() { echo "$o" | grep -q '^removed ticket-001$' && [ ! -d "$clw" ] && ! git -C "$CL" rev-parse -q --verify ticket/001 >/dev/null; }
+clnew; git -C "$clw" commit -q --allow-empty -m unpushed; o=$(clrun MERGED $H1)
+clkept && echo "$o" | grep -q '001: closed #5' && ok "clean keeps an unpushed commit after the merge, and still closes the issue" || bad "clean unpushed: $o"
+clnew; git -C "$clw" checkout -q --detach; git -C "$clw" commit -q --allow-empty -m det; o=$(clrun MERGED $H1)
+clkept && ok "clean keeps a detached HEAD with a new commit" || bad "clean detached: $o"
+clnew; o=$(clrun MERGED 0123456789012345678901234567890123456789)
+clkept && ok "clean keeps when the PR head commit is not in the local repo" || bad "clean unknown head: $o"
+clnew; git -C "$clw" commit -q --allow-empty -m unpushed; o=$(clrun CLOSED $H1 --closed)
+clkept && ok "clean --closed keeps an unpushed commit" || bad "clean --closed unpushed: $o"
+clnew; o=$(clrun MERGED $H1); clgone && ok "clean removes when the tip is the PR head" || bad "clean tip=head: $o"
+clnew; H2=$(git -C "$CL" commit-tree -p $H1 -m later "$H1^{tree}"); o=$(clrun MERGED $H2)
+clgone && ok "clean removes when the tip is behind the PR head" || bad "clean behind: $o"
+clnew; o=$(clrun OPEN $H1); echo "$o" | grep -q '^keep ticket-001: PR OPEN$' && [ -d "$clw" ] && ok "clean keeps a ticket with an open follow-up PR" || bad "clean open: $o"
+clnew; git -C "$clw" commit -q --allow-empty -m unpushed; git -C "$CL" tag ticket/001 $H1; git -C "$clw" checkout -q --detach $H1; o=$(clrun MERGED $H1)
+[ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean is not fooled by a tag named like the branch" || bad "clean tag: $o"
+git -C "$CL" tag -d ticket/001 >/dev/null
+clnew; git -C "$CL" worktree lock "$clw"; o=$(clrun MERGED $H1); git -C "$CL" worktree unlock "$clw"
+[ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ! echo "$o" | grep -q '^removed' && ok "clean keeps the branch when git refuses to remove the worktree" || bad "clean locked: $o"
+clnew; git -C "$clw" checkout -q --detach; o=$(clrun MERGED $H1)
+echo "$o" | grep -q '^keep ticket-001: HEAD is not on ticket/001$' && [ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a detached HEAD at the PR head" || bad "clean detached at head: $o"
+clnew; git -C "$CL" worktree add -q --force "$T/clother" ticket/001; o=$(clrun MERGED $H1)
+echo "$o" | grep -q '^removed ticket-001; kept branch ticket/001: ' && [ ! -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a branch another worktree has checked out" || bad "clean second worktree: $o"
+git -C "$CL" worktree remove --force "$T/clother"
+clnew; git -C "$CL" worktree add -q --force "$T/clother" ticket/001; GIT_SEQUENCE_EDITOR='sed -i 1s/^pick/edit/' git -C "$T/clother" rebase -q -i HEAD~1 >/dev/null 2>&1; o=$(clrun MERGED $H1)
+echo "$o" | grep -q '^removed ticket-001; kept branch ticket/001: ' && [ ! -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a branch another worktree is rebasing" || bad "clean paused rebase: $o"
+git -C "$T/clother" rebase --abort; git -C "$CL" worktree remove --force "$T/clother"
+# a commit that lands between the check and the removal
+mkdir -p "$T/clrace"; cp "$T/clbin/gh" "$T/clrace/gh"
+printf '#!/bin/sh\n[ "$1 $2" = "worktree remove" ] && %s -C "$3" commit -q --allow-empty -m race\nexec %s "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$T/clrace/git"; chmod +x "$T/clrace/git"
+clnew; o=$(cd "$CL" && PATH="$T/clrace:$PATH" HOME="$T/home" CL_STATE=MERGED CL_OID=$H1 python3 "$P/scripts/cw" clean 2>&1)
+[ "$(git -C "$CL" log -1 --format=%s refs/heads/ticket/001 2>&1)" = race ] && ok "clean keeps a branch that got a commit during cleanup" || bad "clean race: $o"
 exit $fails

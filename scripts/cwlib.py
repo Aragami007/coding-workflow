@@ -303,7 +303,7 @@ def advisor_calls(path):
 def pr_of(root, n):
     try:
         rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
-                      "--json", "number,state,reviewDecision,labels,url", "--limit", "1"], root)
+                      "--json", "number,state,reviewDecision,labels,url,headRefOid", "--limit", "1"], root)
         return json.loads(out)[0] if rc == 0 else None
     except (OSError, ValueError, IndexError):
         return None  # no gh, no remote or no PR: treated as not merged

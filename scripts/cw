@@ -119,9 +119,23 @@ def clean(closed):
         elif L.sh(["git", "status", "--porcelain"], wt)[1]:
             print(f"keep {wt.name}: uncommitted changes")
         else:
-            subprocess.run(["git", "worktree", "remove", str(wt)], cwd=root)
-            subprocess.run(["git", "branch", "-D", f"ticket/{n}"], cwd=root, capture_output=True)
-            print(f"removed {wt.name}")
+            ref = f"refs/heads/ticket/{n}"  # the full name: a tag named ticket/NNN would win over the branch
+            tip = L.sh(["git", "rev-parse", "--verify", "-q", ref], root)[1]
+            # non-zero is "not an ancestor" or an unknown commit: keep either way
+            if any(L.sh(["git", "merge-base", "--is-ancestor", c, pr.get("headRefOid") or ""], wt)[0] for c in (tip, "HEAD")):
+                print(f"keep {wt.name}: commits not in PR #{pr['number']}")
+            elif L.sh(["git", "symbolic-ref", "-q", "HEAD"], wt)[1] != ref:
+                print(f"keep {wt.name}: HEAD is not on ticket/{n}")
+            elif subprocess.run(["git", "worktree", "remove", str(wt)], cwd=root).returncode:
+                print(f"keep {wt.name}: git did not remove the worktree")
+            else:
+                kept = ""
+                if L.sh(["git", "rev-parse", "--verify", "-q", ref], root)[1] != tip:
+                    kept = "it moved during cleanup"
+                # shortcut: a commit between this check and the delete is lost; the ticket names concurrent use as a limit
+                elif L.sh(["git", "branch", "-D", f"ticket/{n}"], root)[0]:  # refuses a branch another worktree uses
+                    kept = "git did not delete it (another worktree may use it)"
+                print(f"removed {wt.name}" + (f"; kept branch ticket/{n}: {kept}" if kept else ""))
         if pr and pr["state"] == "MERGED":
             tf = L.ticket_file(root, n)
             closed = L.close_if_merged(root, n, L.issue_of(tf.read_text()) if tf else None)

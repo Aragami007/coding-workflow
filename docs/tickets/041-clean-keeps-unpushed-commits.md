@@ -22,7 +22,15 @@ The PR's head commit (`headRefOid` from `gh pr list`) says what the PR holds.
 worktree's `HEAD` are the PR's head commit or an ancestor of it. The rule is the
 same with `--closed`. Otherwise it prints
 `keep ticket-NNN: commits not in PR #<n>` and leaves the worktree and branch.
+A worktree whose `HEAD` is not on `ticket/NNN` is kept too, with
+`keep ticket-NNN: HEAD is not on ticket/NNN`. A branch that another worktree has
+checked out or is rebasing is kept after the removal.
+Known limit: `cw clean` assumes that nothing else uses the ticket's worktree or
+branch while it runs. A commit or checkout made during the run can be lost.
 Edge cases:
+- a second worktree in a paused rebase of the branch: keep the branch;
+- a detached `HEAD` at the PR's head commit: keep;
+- a second worktree on the branch: remove this one, keep the branch;
 - a commit after the merge, not pushed: keep;
 - a detached `HEAD` with a new commit: keep;
 - the PR's head commit is not in the local repo: keep;
