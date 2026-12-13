@@ -1,9 +1,9 @@
 name: automerge
 # Arms GitHub auto-merge (merge commit) on ticket/* PRs into main. The `hold` label keeps it off (cw hold NNN).
-# A stacked PR (base ticket/MMM) is never armed.
+# A stacked PR (base ticket/MMM) is never armed; `edited` arms it once it is retargeted to main (by cw restack or GitHub).
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, edited]
 concurrency:
   group: automerge-${{ github.event.pull_request.number }}
   cancel-in-progress: true

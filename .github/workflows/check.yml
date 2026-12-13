@@ -8,6 +8,8 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: ./check full
       - run: bash tests/e2e.sh stub
+      - run: command -v tmux >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq tmux; }
+      - run: bash tests/sim-run.sh   # cw run end to end: real tmux and git, fake gh and claude, about 2 minutes
   fresh-repo:
     runs-on: ubuntu-latest
     steps:

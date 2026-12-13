@@ -254,7 +254,7 @@ def watch(n=None, once=False, auto_sync=True):
         if once:
             print("\n".join(out)); return
         print("\033[2J\033[H" + "\n".join(out)); sys.stdout.flush()
-        time.sleep(5); tick += 1
+        time.sleep(float(os.environ.get("CW_WATCH_POLL", 5))); tick += 1  # tests: a shorter tick (gh and sync run every 6 ticks)
 
 
 def spec_line_of(st):
@@ -480,6 +480,19 @@ def restack(n):
                   f"PR: {pr_url()}\nnext: in {wt} run `git rebase --onto origin/main {base[:9]}`, resolve the conflicts, then `cw restack {n}`.", file=sys.stderr)
             sys.exit(1)
     new = rev("HEAD")
+    # Retarget before the push: auto-merge is armed on the push (synchronize) of a PR into main, never on a base edit, so a PR
+    # pushed while it still targeted the blocker's branch would stay unarmed (sim-run).
+    r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,baseRefName", "--limit", "1"], cwd=root, capture_output=True, text=True)
+    try:
+        prs = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        prs = None
+    if prs is None:
+        sys.exit(f"cw: the PR lookup failed: {(r.stderr or r.stdout).strip()}. {branch} is rebased locally, nothing was pushed; rerun cw restack {n}.")
+    if prs and prs[0].get("baseRefName") == f"ticket/{b}":
+        r = subprocess.run(["gh", "pr", "edit", str(prs[0]["number"]), "--base", "main"], cwd=root, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"cw: gh pr edit --base main failed: {(r.stderr or r.stdout).strip()}. Nothing was pushed; rerun cw restack {n}.")
     if already and remote == new:
         print(f"cw: {branch} is already on origin/main and pushed; nothing to do")
     else:
@@ -498,23 +511,14 @@ def restack(n):
         r = subprocess.run(["git", "push", "--no-follow-tags", f"--force-with-lease=refs/heads/{branch}:{remote or ''}", "origin", f"{branch}:{branch}"],
                            cwd=wt, capture_output=True, text=True)
         if r.returncode:
+            if prs and prs[0].get("baseRefName") == f"ticket/{b}":  # the retarget above is undone: the PR still holds the old branch
+                subprocess.run(["gh", "pr", "edit", str(prs[0]["number"]), "--base", f"ticket/{b}"], cwd=root, capture_output=True, text=True)
             print(f"{(r.stderr or r.stdout).strip()}\ncw: push rejected (the lease); nothing else changed.\nold tip {old}, rebased tip {new}.", file=sys.stderr)
             sys.exit(1)
         L.update(root, n, restack_old="", restack_remote="")
         body = L.state_dir(root) / f"{n}.pr.md"
         if body.exists() and (not already or prev_old):
             body.write_text(body.read_text().rstrip("\n") + f"\n\nBranch rewrite: `cw restack` rebased {branch} onto main and force-pushed it (old tip {(prev_old or old)[:9]}, new tip {new[:9]}).\n")
-    r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,baseRefName", "--limit", "1"], cwd=root, capture_output=True, text=True)
-    try:
-        prs = json.loads(r.stdout) if r.returncode == 0 else None
-    except ValueError:
-        prs = None
-    if prs is None:
-        sys.exit(f"cw: pushed {branch}, but the PR lookup failed: {(r.stderr or r.stdout).strip()}. Rerun cw restack {n} to retarget the PR.")
-    if prs and prs[0].get("baseRefName") == f"ticket/{b}":
-        r = subprocess.run(["gh", "pr", "edit", str(prs[0]["number"]), "--base", "main"], cwd=root, capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f"cw: gh pr edit --base main failed: {(r.stderr or r.stdout).strip()}")
     print(f"old tip {old}\nnew tip {new}\nPR: {prs[0].get('url', '') if prs else 'no open PR'}")
 
 
@@ -743,6 +747,8 @@ def ci(n, log=False):
             return None, [], out.strip()
         if not prs:
             sys.exit(f"cw: no PR for {branch} yet; run cw pr {n}")
+        if prs[0]["state"] == "MERGED":  # auto-merge landed between two polls: its required checks passed
+            return "merged", [], f"PR #{prs[0]['number']} is merged"
         if prs[0]["state"] != "OPEN":
             sys.exit(f"cw: PR #{prs[0]['number']} is {prs[0]['state'].lower()}")
         tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
@@ -789,6 +795,10 @@ def ci(n, log=False):
             if not first and left - gone < 5:  # a poll that cannot finish before the deadline is not started
                 break
             verdict, checks, note = look(min(60.0, max(5.0, left - gone)))
+            if verdict == "merged":  # the phase is cw watch's to set (merged); a late ci-pass would hide it
+                print(f"cw: {note}", file=sys.stderr)
+                print("pass")
+                return
             if first:  # look() exits when there is no open PR, so a missing PR never leaves phase=ci behind
                 tip = L.sh(["git", "rev-parse", f"refs/heads/{branch}"], root)[1]
                 same = s.get("phase") == "blocked-ci" and tip in (s.get("ci_failed") or [])  # a re-poll is no new stop
@@ -1725,9 +1735,24 @@ def run(args):
             for x in new:
                 if x not in nums and L.ticket_text(root, x) is not None:
                     nums.append(x); named.add(x); print(f"cw run: added {x}")
+        for n in nums:  # a failed start is started again once by the loop itself: most failures pass (a fetch, the network)
+            rf, wid = L.state_dir(root) / f"{n}.runfail", wins.get(n) or wins.get(n + "!")
+            again = L.state_dir(root) / f"{n}.runretried"  # one retry per failure: cleared once a session starts, or you close the window
+            if again.exists() and not failed(n) and L.load(root, n).get("claimed"):
+                again.unlink(missing_ok=True)
+            if wid and failed(n) and not again.exists() and time.time() - rf.stat().st_mtime >= float(os.environ.get("CW_RUN_RETRY", 30)):
+                pane = tmux("capture-pane", "-p", "-t", wid).stdout.splitlines()
+                err = next((x.strip() for x in reversed(pane) if x.strip() and not x.startswith("cw run:")), "see its output")
+                tmux("kill-window", "-t", wid)
+                wins.pop(n, None); wins.pop(n + "!", None)
+                again.write_text(err + "\n")
+                rf.unlink(missing_ok=True)
+                started.pop(n, None)
+                print(f"cw run: {n}: cw start failed ({err[:160]}); starting it again")
         for n in nums:  # a failed start whose window you closed is started again
             if n not in wins and n + "!" not in wins and failed(n):
                 (L.state_dir(root) / f"{n}.runfail").unlink(missing_ok=True)
+                (L.state_dir(root) / f"{n}.runretried").unlink(missing_ok=True)
                 started.pop(n, None)
         todo = [n for n in nums if run_unmerged(root, n, True)]
         for n in todo:
@@ -1763,6 +1788,9 @@ def run(args):
         moving = any(moves(n) for n in todo)
         if not todo or not moving or once:
             run_summary(root, nums)
+            if not todo and here and os.environ.get("TMUX_PANE"):  # all merged: nothing to read later, so no window waits for Enter
+                tmux("display-message", "-d", "10000", f"cw run: all {len(nums)} tickets merged")
+                tmux("kill-window", "-t", os.environ["TMUX_PANE"])
             sys.exit(0 if not todo or moving else 1)
         time.sleep(float(os.environ.get("CW_RUN_POLL", 30)))
 

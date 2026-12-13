@@ -1134,6 +1134,8 @@ rm -r "$CW1/.github"
 (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=pr >/dev/null)
 touch "$CIS/nopr"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 'cw pr 001' "$CIS/err" && [ "$(cis phase)" = pr ] && ok "no PR yet: no word, exit 1, names cw pr, phase unchanged" || bad "ci no PR: rc=$rc '$o' phase=$(cis phase) $(cat "$CIS/err")"
 rm "$CIS/nopr"; echo CLOSED > "$CIS/prstate"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && ok "closed PR: no word, exit 1" || bad "ci closed PR: rc=$rc '$o'"
+echo MERGED > "$CIS/prstate"; (cd "$CI" && python3 "$P/scripts/cw" status set 001 phase=ci >/dev/null); o=$(cic ci 001); rc=$?   # auto-merge landed between two polls (sim-run)
+[ $rc = 0 ] && [ "$o" = pass ] && grep -q 'merged' "$CIS/err" && [ "$(cis phase)" = ci ] && ok "merged PR: pass, exit 0, says merged, phase left to cw watch" || bad "ci merged PR: rc=$rc '$o' phase=$(cis phase) $(cat "$CIS/err")"
 rm "$CIS/prstate"; touch "$CIS/ciauth"; o=$(cic ci 001); rc=$?; [ $rc -ne 0 ] && [ -z "$o" ] && grep -q 401 "$CIS/err" && ok "gh errors three times in a row: exit 1 with the error" || bad "ci gh error: rc=$rc '$o' $(cat "$CIS/err")"
 rm "$CIS/ciauth"
 # --log: only the failed job's error lines
@@ -1207,12 +1209,12 @@ elif a[:2] == ["pr", "list"]:
     if opt("--state") == "merged":
         print("[]" if os.path.exists(D + "/nomerge") or opt("--head") != "ticket/001" else json.dumps([{"number": 5, "headRefOid": open(D + "/b_oid").read().strip(), "baseRefName": os.environ.get("RSBASE", "main")}]))
     else: print(open(D + "/open").read() if os.path.exists(D + "/open") else "[]")
-elif a[:2] == ["pr", "edit"] and os.path.exists(D + "/open"): (lambda t: open(D + "/open", "w").write(t.replace("ticket/001", "main")))(open(D + "/open").read())
+elif a[:2] == ["pr", "edit"] and os.path.exists(D + "/open"): open(D + "/order", "a").write("edit\n"); (lambda prs: open(D + "/open", "w").write(json.dumps([{**p, "baseRefName": opt("--base")} for p in prs])))(json.loads(open(D + "/open").read()))
 elif a[:2] == ["pr", "edit"]: pass
 else: sys.exit(1)
 PY
 # git wrapper: logs every push; with LB set, a competing push to ticket/002 lands just before the real one
-printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "$RSD/pushes"; [ -z "${LB:-}" ] || "%s" -C "$LB" push -q origin ticket/002; fi\nexec "%s" "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$RSB/git"
+printf '#!/bin/sh\nif [ "$1" = push ]; then echo "git $*" >> "$RSD/pushes"; echo push >> "$RSD/order"; [ -z "${LB:-}" ] || "%s" -C "$LB" push -q origin ticket/002; fi\nexec "%s" "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$RSB/git"
 chmod +x "$RSB/gh" "$RSB/git"
 mkrs() { # dir checkrc [conflict]: sets S RSD W2; $RSD/b_oid is the merged blocker's tip
   S=$1; RSD=$1.d; W2=$S/.worktrees/ticket-002; rm -rf "$RSD"; mkdir -p "$RSD"; mkr "$S"
@@ -1242,6 +1244,7 @@ o=$(rs 002); rc=$?
 [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$W2" rev-parse HEAD)" ] && [ "$(git -C "$W2" rev-parse HEAD)" != "$OLDH" ] && echo "$o" | grep -q "old tip $OLDH" && ok "restack pushes the rebased tip and prints the old and new tip" || bad "restack push/tips: $o"
 [ "$(wc -l < "$RSD/pushes")" = 1 ] && grep -qx "git push --no-follow-tags --force-with-lease=refs/heads/ticket/002:$OLDR origin ticket/002:ticket/002" "$RSD/pushes" && ! grep -q main "$RSD/pushes" && ok "the push is --force-with-lease to ticket/002 only, leased on the remote tip" || bad "restack push args: $(cat "$RSD/pushes")"
 grep -qx 'pr edit 9 --base main' "$RSD/log" && ok "restack retargets a PR that points at the blocker's branch" || bad "restack retarget: $(cat "$RSD/log")"
+[ "$(tr '\n' ' ' < "$RSD/order")" = "edit push " ] && ok "restack retargets the PR before it pushes, so the push (synchronize) arms auto-merge" || bad "restack order (sim-run: a stacked PR stayed unarmed): $(tr '\n' ' ' < "$RSD/order")"
 [ "$(rst phase)" = green ] && ok "restack leaves the phase unchanged" || bad "restack phase: $(rst phase)"
 grep -q 'Branch rewrite: `cw restack`' "$S/.git/coding-workflow/state/002.pr.md" && ok "restack notes the branch rewrite in the PR body file" || bad "restack pr.md: $(cat "$S/.git/coding-workflow/state/002.pr.md")"
 : > "$RSD/pushes"; : > "$RSD/log"; o=$(rs 002); rc=$?
@@ -1263,7 +1266,7 @@ mkrs "$T/rs4" 1; : > "$RSD/pushes"; o=$(rs 002); rc=$?
 mkrs "$T/rs5" 0; git clone -q "$S.git" "$T/lb5"; git -C "$T/lb5" switch -q ticket/002; git -C "$T/lb5" -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs
 (cd "$S" && python3 "$P/scripts/cw" status set 002 phase=green >/dev/null); echo '[{"number":9,"url":"u","baseRefName":"ticket/001"}]' > "$RSD/open"
 o=$(LB=$T/lb5 rs 002); rc=$?
-[ $rc != 0 ] && echo "$o" | grep -qi 'rejected' && ! grep -q 'pr edit' "$RSD/log" && [ "$(rst phase)" = green ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$T/lb5" rev-parse HEAD)" ] && ok "restack with a rejected lease stops, retargets nothing, keeps their push" || bad "restack lease: rc=$rc $o"
+[ $rc != 0 ] && echo "$o" | grep -qi 'rejected' && grep -q '"baseRefName": "ticket/001"' "$RSD/open" && [ "$(rst phase)" = green ] && [ "$(git --git-dir="$S.git" rev-parse ticket/002)" = "$(git -C "$T/lb5" rev-parse HEAD)" ] && ok "restack with a rejected lease stops, leaves the PR on the blocker's branch, keeps their push" || bad "restack lease: rc=$rc $o"
 # someone already pushed before the fetch: stop before rebasing
 mkrs "$T/rs6" 0; git clone -q "$S.git" "$T/lb6"; git -C "$T/lb6" switch -q ticket/002; git -C "$T/lb6" -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs; git -C "$T/lb6" push -q origin ticket/002
 OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
@@ -1617,7 +1620,7 @@ rm -f "$HD/put" "$HD/patch" "$HD/prot"; repo_json true; o=$(hdoc --fix)
 jobs_ok "blockers,checks,fresh-repo,spec-compliance,validate,version" && ok "cw doctor --fix protects a branch that had no protection" || bad "fix unprotected: $o"
 # the automerge workflow, and the jobs doctor reads from the workflows
 am=$P/templates/ci/automerge.yml; miss=""
-for want in "types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]" "startsWith(github.head_ref, 'ticket/')" "github.base_ref == 'main'" "contains(github.event.pull_request.labels.*.name, 'hold')" "gh pr merge --auto --merge" "gh pr merge --disable-auto" "contents: write" "pull-requests: write" "secrets.GITHUB_TOKEN"; do
+for want in "types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, edited]" "startsWith(github.head_ref, 'ticket/')" "github.base_ref == 'main'" "contains(github.event.pull_request.labels.*.name, 'hold')" "gh pr merge --auto --merge" "gh pr merge --disable-auto" "contents: write" "pull-requests: write" "secrets.GITHUB_TOKEN"; do
   grep -qF -- "$want" "$am" || miss="$miss [$want]"
 done
 [ -z "$miss" ] && ok "automerge.yml arms ticket PRs into main with the merge-commit method, and disarms a held one" || bad "automerge.yml lacks:$miss"
@@ -1696,6 +1699,12 @@ rr; o=$(rn 001 002 --once); rc=$?
 [ $rc = 0 ] && [ "$(nw)" = 2 ] && grep -q '^new-session -d -s cw-rn' "$TM/log" && grep -q '^new-window -d -t cw-rn: -n 001 ' "$TM/log" && grep -q "start 002" "$TM/log" \
   && ok "two ready tickets: one detached session, one new-window each running cw start" || bad "run two ready (rc=$rc, windows $(nw)): $o"
 grep -q 'send-keys' "$TM/log" && bad "cw run sent keys into a window" || ok "cw run never sends keys"
+# sim-run: a loop that ends with every ticket merged closes its own cw-run window (no dead window); one that needs you keeps it
+rr; st 001 phase=merged merged=true; o=$(cd "$RN" && TMD="$TM" TMUX_PANE=%5 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 "$P/scripts/cw" run 001 --in-session --no-watch 2>&1); rc=$?
+[ $rc = 0 ] && grep -q '^kill-window -t %5' "$TM/log" && grep -q '^display-message .*merged' "$TM/log" && ok "an all-merged loop closes its own window and says so" || bad "all-merged loop window (rc=$rc): $(cat "$TM/log") $o"
+rr; o=$(cd "$RN" && TMD="$TM" TMUX_PANE=%5 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 "$P/scripts/cw" run 005 --in-session --no-watch 2>&1); rc=$?
+[ $rc = 1 ] && ! grep -q '^kill-window' "$TM/log" && ok "a loop that ends with work left keeps its window" || bad "stuck loop window (rc=$rc): $(cat "$TM/log") $o"
+rm -rf "$RN/.git/coding-workflow/state"
 rr; o=$(rn 001 002 --once --max 1)
 [ "$(nw)" = 1 ] && ok "--max 1 with two ready tickets starts one" || bad "run --max 1 started $(nw): $o"
 rr; st 001 phase=green; o=$(rn 003 --once)
@@ -1746,6 +1755,11 @@ rr; o=$(rn 001 --once); grep -q 'runfail' "$TM/log" && grep -q 'read _' "$TM/log
 echo 1 > "$RN/.git/coding-workflow/state/001.runfail"; : > "$TM/log"; o=$(rn 001 002 --once --max 1)
 grep -q '^rename-window -t @[0-9]* 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 start-failed' && [ "$(nw)" = 1 ] && grep -q '^new-window.* -n 002 ' "$TM/log" && echo "$o" | grep -q '^001  start failed' \
   && ok "a failed start is marked 001!, frees its --max slot and shows in the summary" || bad "failed start: $o $(cat "$TM/log")"
+# sim-run: a failed start is started again once by the loop itself (most failures pass: a fetch, the network); a second one stays for you
+RF1=$RN/.git/coding-workflow/state/001.runfail; : > "$TM/log"; touch -d '-2 min' "$RF1"; o=$(rn 001 --once)
+grep -q '^kill-window -t @' "$TM/log" && grep -q '^new-window.* -n 001 ' "$TM/log" && [ ! -e "$RF1" ] && echo "$o" | grep -q '001.*starting it again' && ok "a failed start is closed and started again once, after a pause" || bad "failed start retry: $o $(cat "$TM/log")"
+echo 1 > "$RF1"; touch -d '-2 min' "$RF1"; : > "$TM/log"; o=$(rn 001 --once)
+! grep -q '^kill-window' "$TM/log" && ! grep -q '^new-window.* -n 001 ' "$TM/log" && [ -e "$RF1" ] && ok "a second failed start of the same ticket stays on screen for you" || bad "second failed start: $o $(cat "$TM/log")"
 rr; o=$(rn 001 --once); [ ! -e "$RN/.git/coding-workflow/state/001.runfail" ] && [ "$(nw)" = 1 ] && ok "a failed start whose window is gone is started again by the next cw run" || bad "stale runfail kept: $o"
 rr; o=$(rn 001 --once --cross-vendor-review); grep -q 'start 001 --cross-vendor-review' "$TM/log" && ok "cw run --cross-vendor-review passes the flag to cw start" || bad "run flag: $(cat "$TM/log")"
 # two loops never run at once
