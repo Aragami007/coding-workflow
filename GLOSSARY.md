@@ -98,14 +98,14 @@ The repo's primary working copy; no build edits it, and it holds the state dir.
 _Avoid_: root repo, main worktree
 
 **Phase**:
-The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `blocked-timeout`, `blocked-budget`, `merged`.
+The step a ticket's build is at, recorded in its state file: `queued`, `start`, `shape`, `red`, `green`, `checks`, `review`, `fixing`, `blocked-build`, `blocked-review`, `pr`, `ci`, `ci-pass`, `blocked-ci`, `blocked-sync`, `blocked-timeout`, `blocked-budget`, `merged`.
 _Avoid_: status, stage
 
 **Stalled**:
 How `cw status` shows a ticket whose session is gone and whose state has not changed for ten minutes before reaching `pr`; not a stored phase.
 
 **Blocked phase**:
-A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`, `blocked-timeout`, `blocked-budget`).
+A phase named `blocked-<step>` where the build stopped on purpose and the user decides the next move (`blocked-build`, `blocked-review`, `blocked-ci`, `blocked-rebase`, `blocked-sync`, `blocked-timeout`, `blocked-budget`).
 _Avoid_: failed, error state
 
 **Hold**:
@@ -174,6 +174,14 @@ _Avoid_: mount point, ghost file
 
 **State dir**:
 `<main checkout>/.git/coding-workflow/state/`, holding one JSON state file and an optional PR body (`NNN.pr.md`) and stop summary (`NNN.stop.md`) per ticket.
+
+**Evidence bundle**:
+The folder `cw diagnose NNN` writes under the state dir, `diagnose/NNN-<timestamp>/`, with a `README.md` index: what a person needs to understand a stuck ticket without re-running it. Token-like strings are masked in it.
+_Avoid_: dump, report, log bundle
+
+**Troubleshoot**:
+`/code:troubleshoot NNN`: from the evidence bundle, prove one cause of a stuck ticket in a scratch fixture and fix it where it lives, stopping after 3 hypotheses that did not hold.
+_Avoid_: debug session
 
 **Shim**:
 `scripts/cw-shim`, installed as `~/.local/bin/cw`, which runs the newest installed plugin version's `cw`.

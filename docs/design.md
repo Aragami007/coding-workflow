@@ -62,7 +62,7 @@ Every ticket is built in its own git worktree from the first edit until its PR m
 | Stage | What happens |
 | --- | --- |
 | Start | `cw start NNN` (a script, no tokens) creates `.worktrees/ticket-NNN` on branch `ticket/NNN`, copies the `.worktreeinclude` files, and launches `claude` there running `/code:build NNN`. The base is `main`, or the blocker's branch when the ticket is stacked. It records the ticket's Timeout and Budget and the start time |
-| Build | The builder works only in this worktree. Codex `rescue` is started from the same session, so it edits the same worktree |
+| Build | The builder works only in this worktree. `cw codex NNN` runs Codex in that worktree, so it edits the same files |
 | Fixes | Review fixes, Codex follow-ups and PR comments reuse the same worktree and branch |
 | Stacked tickets | When the blocker merges, the dependent branch rebases onto `main` inside its own worktree |
 | Merged | `cw clean` removes the worktree and deletes the local branch, only when `gh` reports the PR merged and the worktree has no uncommitted changes |
@@ -135,16 +135,16 @@ The template does not change the cost of writing, testing or reviewing code; it 
 
 ## Plugin and token budget
 
-The plugin holds 12 skills, and only 6 of them add a line to every session.
+The plugin holds 13 skills, and only 6 of them add a line to every session.
 
 | Source | Skills | Always loaded? |
 | --- | --- | --- |
 | Matt (8) | `grill-with-docs`, `to-spec`, `retro` | No, typed only |
 | Matt | `grilling`, `domain-modeling`, `tdd`, `pr`, `writing-for-agents` | One-line description each |
 | ponytail (1) | `ponytail` (the `SKILL.md` only, not its plugin or hooks) | One-line description |
-| Yours (3) | `tickets`, `build`, `setup-workflow` | No, typed only |
+| Yours (4) | `tickets`, `build`, `setup-workflow`, `troubleshoot` | No, typed only |
 
-On top of the 12:
+On top of the 13:
 
 - **Agents:** `reviewer` (Read, Grep and Glob only). Broad searches use Claude Code's built-in Explore agent.
 - **External:** the Codex plugin (`openai/codex-plugin-cc`).
@@ -217,7 +217,8 @@ coding-workflow/
 │   ├── tdd/ pr/ retro/ writing-for-agents/      copied from Matt, patched
 │   ├── ponytail/                                SKILL.md only
 │   ├── tickets/ build/                          new
-│   └── setup-workflow/                          one-time repo setup
+│   ├── setup-workflow/                          one-time repo setup
+│   └── troubleshoot/                            stuck-ticket diagnosis
 ├── agents/                  reviewer.md
 ├── hooks/hooks.json         Stop, post-edit, output trimming, session start
 ├── scripts/                 run-check.sh, scope-check, cw (start, clean, status, watch), statusline
@@ -232,6 +233,7 @@ coding-workflow/
 
 - **Hooks work in every repo.** They call `run-check.sh`, which runs the repo's `./check` when it exists and exits quietly otherwise.
 - **`/code:setup-workflow`** copies the templates into a repo, writes its deny rules, and checks that `codex` is installed, logged in, and that the Codex plugin is present. Typed once per repo, it never loads otherwise.
+- **`/code:troubleshoot NNN`** is typed only, in a session started from the main checkout outside the sandbox. It reads the `cw diagnose NNN` evidence bundle, reproduces the failure in a scratch fixture one setting at a time, fixes the cause on a `fix/*` branch, records it in `docs/spikes.md`, and stops after 3 hypotheses that did not hold. It runs no command taken from the bundle. It never merges or pushes to main.
 - **The Codex plugin stays separate** and updates on OpenAI's schedule.
 
 Install:
@@ -326,4 +328,4 @@ Deferred to version 1.1: `/code:hillclimb` (double baseline, Explain the Number)
 - **A ticket stacks on one unmerged blocker at most.** With several blockers, `cw start` waits until all but one have merged; `cw restack` follows the blocker whose branch the PR targets.
 - **Stacked tickets assume the blocker merges with a merge commit.** After a squash or rebase merge, rebase the dependent ticket onto main before its next Stop, or the review base includes the blocker's commits.
 - **Codex reviews run at the companion's default reasoning effort.** `codex-companion.mjs` (1.0.6) takes `--effort` on `task` only; `review` and `adversarial-review` take `--model` and no effort option, and an unknown `--effort` joins the focus text. `--model` takes a model name, not `low|medium|high`, so an effort setting cannot map to it. So `cw review` sets no effort and no model (ticket 040).
-- **Codex runs outside the sandbox.** `codex-companion.mjs` is in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.
+- **Codex runs outside the sandbox.** A Codex build is `cw codex NNN` (the companion's background task, then a wait), so no session words the companion call itself. `cw codex` and `codex-companion.mjs` are in `excludedCommands` because `allowWrite` cannot open `~/.claude/plugins/data`, where the Codex plugin keeps job state. Scope for Codex-built tickets relies on the Stop-hook backstop (`git diff` against the derived review base), and nothing stops Codex reading `.env`.

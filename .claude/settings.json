@@ -65,7 +65,11 @@
       "python3 */scripts/cw sync*",
       "python3 \"*/scripts/cw\" sync*",
       "rtk python3 */scripts/cw sync*",
-      "rtk python3 \"*/scripts/cw\" sync*"
+      "rtk python3 \"*/scripts/cw\" sync*",
+      "python3 */scripts/cw hold *",
+      "python3 \"*/scripts/cw\" hold *",
+      "rtk python3 */scripts/cw hold *",
+      "rtk python3 \"*/scripts/cw\" hold *"
     ]
   }
 }
