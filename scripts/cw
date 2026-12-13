@@ -1303,7 +1303,9 @@ def doctor_sandbox():
         spawn(["git", "init", "-q", "--bare", str(out / "remote.git")], check=True)
         spawn(["git", "init", "-q", str(repo_dir)], check=True)
         # probe.sh is there first, so setup.py takes the repo as existing and runs no `uv lock`
-        spawn([sys.executable, str(here / "setup.py")], cwd=repo_dir, check=True, capture_output=True)
+        r = spawn([sys.executable, str(here / "setup.py")], cwd=repo_dir, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"cw: setup.py failed in the scratch repo: {(r.stderr or r.stdout).strip()[-500:]}")
         spawn([*git, "add", "-A"], check=True)
         spawn([*git, "commit", "-qm", "probe"], check=True)
         # the subcommands the workflow needs, so a lost exclusion fails, plus any the template adds; each as the skills call it
@@ -1331,8 +1333,10 @@ def doctor_sandbox():
         rows = []
         for name, cmd in excluded.items():
             marker = name.removeprefix("cw ").replace(" ", "-")
-            done = (out / "remote.git/refs/heads/probe") if name == "git push" else out / marker
-            rows.append((name, done.exists(), "runs outside the sandbox" if done.exists()
+            # git, not the ref file: a reftable repo has none
+            done = (spawn(["git", "-C", str(out / "remote.git"), "rev-parse", "-q", "--verify", "refs/heads/probe"], capture_output=True).returncode == 0
+                    if name == "git push" else (out / marker).exists())
+            rows.append((name, done, "runs outside the sandbox" if done
                          else "ran inside the sandbox" if (repo_dir / f"ran-{marker}").exists() else "did not run outside the sandbox"))
         try:
             log = dict(line.split() for line in (repo_dir / "probe.log").read_text().splitlines())
