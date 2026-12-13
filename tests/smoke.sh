@@ -371,7 +371,7 @@ GH
 chmod +x "$T/bin/git" "$T/bin/gh"
 printf '# 012: pr demo\nBlocked by: none\nBuilder: claude\nIssue: #12\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$T/docs/tickets/012-pr.md"
 o=$(python3 "$P/scripts/lint-tickets.py" docs/tickets 2>&1) && ok "ticket lint accepts Issue line" || bad "ticket lint rejects Issue line: $o"
-cwx() { (cd "$T" && PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" "$@" 2>&1); }
+cwx() { (cd "$T" && PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" "$@" $([ "$1" = review ] && echo --cross-vendor) 2>&1); }   # these review cases test the cross-vendor routes
 expect "cw pr without a body file fails clearly" 1 cwx pr 012
 cwx pr 012 2>&1 | grep -q "012.pr.md" && ok "cw pr names the missing body file" || bad "cw pr missing-body message"
 printf '## Summary\nx\n' > "$SD/012.pr.md"
@@ -508,8 +508,8 @@ grep -q 'Code review' "$T/node.log" && grep -q 'GLOSSARY.md' "$T/node.log" && gr
 ! grep -q -- '--effort' "$T/node.log" && ok "cw review never passes --effort: the companion's review commands take none (it would join the focus text)" || bad "effort passed: $(cat "$T/node.log")"
 : > "$T/node.log"; cwx review 001 --adversarial "auth flow" >/dev/null
 [ "$(grep -c '^node ' "$T/node.log")" = 1 ] && grep -q "^node $comp adversarial-review --json --wait --base $want .*Spec compliance.*auth flow" "$T/node.log" && [ "$(r1 spec_verdict)" = pass ] && ok "cw review --adversarial adds the focus to the one call and still records the verdict" || bad "adversarial args: $(cat "$T/node.log") verdict=$(r1 spec_verdict)"
-(cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
-o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
+(cd "$T" && NODE_RC=3 PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review 001 --cross-vendor >/dev/null 2>&1); [ $? = 3 ] && ok "cw review exits with the companion's code" || bad "cw review exit code"
+o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/nohome" python3 "$P/scripts/cw" review 001 --cross-vendor 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q 'codex-companion' && ok "cw review without a companion fails clearly" || bad "no companion: rc=$rc $o"
 # 030/040: the one review call records verdict, reasons and fingerprint
 wfp() { FPDIR="$W" fpl "$(git -C "$W" merge-base main HEAD)"; }
@@ -551,6 +551,12 @@ seed "$T" 001 phase=review spec_failed=
 : > "$T/node.log"; echo x > "$W/src/dirty.py"; o=$(cwx review 001); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q 'uncommitted' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree with uncommitted files and calls nobody" || bad "dirty review: rc=$rc $o $(cat "$T/node.log")"
 rm "$W/src/dirty.py"; git -C "$W" reset -q --hard "$H0"; git -C "$W" clean -qfd src
+# a merge left half done (035: the worktree stayed in a merge and the review covered the old commit)
+: > "$T/node.log"; MH="$(git -C "$W" rev-parse --absolute-git-dir)/MERGE_HEAD"; git -C "$W" rev-parse HEAD > "$MH"; o=$(cwx review 001); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'merge in progress' && echo "$o" | grep -q 'merge --abort' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree in the middle of a merge and says how to get out" || bad "half merge review: rc=$rc $o"
+o=$(cd "$T" && PATH="$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" pr 001 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -q 'merge in progress' && ok "cw pr refuses a worktree in the middle of a merge" || bad "half merge pr: rc=$rc $o"
+rm -f "$MH"
 # 040: cw review refuses unless the worktree has ticket/001 checked out
 BR=$(git -C "$W" branch --show-current); git -C "$W" checkout -q --detach; : > "$T/node.log"; o=$(cwx review 001); rc=$?; git -C "$W" checkout -q "$BR"
 [ $rc != 0 ] && echo "$o" | grep -q 'ticket/001 checked out' && [ ! -s "$T/node.log" ] && ok "cw review refuses a worktree that has not ticket/001 checked out, and calls nobody" || bad "detached review: rc=$rc $o $(cat "$T/node.log")"
@@ -561,7 +567,8 @@ sed -i '/^Spec:/d' "$W/docs/tickets/001-demo.md"; git -C "$W" commit -qam "no sp
 git -C "$W" reset -q --hard "$H0"; seed "$T" 001 phase=review spec_failed=
 # cw review: the vendor that did not build reviews (031 was reviewed by its own builder)
 mkdir -p "$T/clbin"; printf '#!/bin/sh\necho "args $*" >> "%s/claude.log"; echo "pwd $(pwd)" >> "%s/claude.log"; echo "env CLAUDECODE=${CLAUDECODE:-unset}" >> "%s/claude.log"; cat >> "%s/claude.log"; echo "CLAUDE REVIEW"; [ -z "${CLAUDE_SPEC:-}" ] || echo "$CLAUDE_SPEC"; [ -z "${CLAUDE_COMMIT:-}" ] || { echo moved > "$CLAUDE_COMMIT/src/moved.py"; git -C "$CLAUDE_COMMIT" add src; git -C "$CLAUDE_COMMIT" commit -q -m moved; }; exit ${CLAUDE_RC:-0}\n' "$T" "$T" "$T" "$T" > "$T/clbin/claude"; chmod +x "$T/clbin/claude"
-cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }
+cwr() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" --cross-vendor 2>&1); }   # the routes below are cross-vendor
+cwd0() { (cd "$T" && CLAUDECODE=1 PATH="$T/clbin:$T/bin:$PATH" HOME="$T/home" python3 "$P/scripts/cw" review "$@" 2>&1); }   # no flag: the default
 # 040: a Codex usage limit records no verdict, leaves the fix counter alone, names the retry time, exits non-zero and never falls back to Claude
 for lim in NODE_LIMIT NODE_LIMIT_RAW; do
   seed "$T" 001 phase=review spec_verdict=none; (cd "$T" && python3 -c "import sys;sys.path.insert(0,'$P/scripts');import cwlib as L;L.update('.', '001', spec_failed=['f1'])"); : > "$T/claude.log"
@@ -631,11 +638,16 @@ done
 o=$(cwr 001 --bogus); [ $? != 0 ] && echo "$o" | grep -q 'usage' && ok "cw review refuses an unknown option" || bad "unknown option: $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=codex >/dev/null)
 CLAUDE_RC=4 cwr 001 >/dev/null; [ $? = 4 ] && ok "Claude review exits with claude's code" || bad "claude review exit code"
-: > "$T/node.log"; : > "$T/claude.log"; o=$(cwr 001 --same-vendor-review); rc=$?
-[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && echo "$o" | grep -q 'same-vendor override' && ok "--same-vendor-review on a Codex-built ticket runs Codex and says so" || bad "same-vendor: rc=$rc $o"
+: > "$T/node.log"; : > "$T/claude.log"; o=$(cwd0 001); rc=$?
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && echo "$o" | grep -q 'reviewed by codex (same vendor, the default)' && ok "by default a Codex-built ticket is reviewed by Codex, its own vendor" || bad "default codex-built: rc=$rc $o"
+: > "$T/node.log"; : > "$T/claude.log"; o=$(cwd0 001 --same-vendor-review); rc=$?
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "--same-vendor-review is still accepted: it is the default" || bad "old flag: rc=$rc $o"
 (cd "$T" && python3 "$P/scripts/cw" status set 001 builder=claude >/dev/null); : > "$T/node.log"; : > "$T/claude.log"
 o=$(cwr 001); rc=$?
-[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review of a Claude-built ticket runs Codex, not Claude" || bad "claude-built review: rc=$rc $o $(cat "$T/claude.log")"
+[ $rc = 0 ] && [ -s "$T/node.log" ] && [ ! -s "$T/claude.log" ] && ok "cw review --cross-vendor of a Claude-built ticket runs Codex, not Claude" || bad "claude-built review: rc=$rc $o $(cat "$T/claude.log")"
+: > "$T/node.log"; : > "$T/claude.log"; st1 phase=review spec_verdict=none; o=$(CLAUDE_SPEC='spec: pass' cwd0 001); rc=$?
+[ $rc = 0 ] && [ -s "$T/claude.log" ] && [ ! -s "$T/node.log" ] && echo "$o" | grep -q 'built by claude; reviewed by claude (same vendor, the default)' && [ "$(r1 spec_verdict)" = pass ] \
+  && ok "by default a Claude-built ticket is reviewed by Claude and Codex is never called" || bad "default claude-built: rc=$rc $o node=$(cat "$T/node.log")"
 # 030: cw status set never writes a reviewer-owned key (spec_*): only cw review does; the tests seed the state file through cwlib
 seed "$T" 001 phase=review spec_verdict=none spec_fingerprint=keep
 for k in spec_verdict=pass spec_fingerprint=x spec_reviewed_tip=x spec_reviewed_base=x spec_failed= spec_reasons=x spec_anything=1; do
@@ -663,8 +675,8 @@ tk() { printf '# %s: t\nBlocked by: none\nBuilder: %s\n%sEffort_PLACEHOLDER## Da
 tk 002 claude 'Effort: high\n'; tk 003 codex ''; tk 004 claude 'Effort: turbo\n'; tk 005 claude ''
 git -C "$T" add docs/tickets; git -C "$T" commit -qm "fixture tickets"   # cw start needs the ticket on the base commit
 cws() { (cd "$T" && PATH="$T/bin:$PATH" "$@" python3 "$P/scripts/cw" start $N $F 2>&1); }
-N=002 F=--same-vendor-review o=$(cws env CLAUDE_CODE_EFFORT_LEVEL=max | grep ARGS)
-[ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 002 --same-vendor-review" ] && ok "claude ticket: sonnet, effort high, advisor opus, flag forwarded" || bad "claude ticket args: $o"
+N=002 F=--cross-vendor-review o=$(cws env CLAUDE_CODE_EFFORT_LEVEL=max | grep ARGS)
+[ "$o" = "ARGS: --model sonnet --effort high --advisor opus /code:build 002 --cross-vendor-review" ] && ok "claude ticket: sonnet, effort high, advisor opus, flag forwarded" || bad "claude ticket args: $o"
 N=002 F= o=$(cws env CLAUDE_CODE_EFFORT_LEVEL=max | grep EFFORT_ENV); [ "$o" = "EFFORT_ENV=unset" ] && ok "CLAUDE_CODE_EFFORT_LEVEL removed from child env" || bad "effort env leaked: $o"
 N=003 F= o=$(cws env | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium /code:build 003" ] && ok "codex ticket: no advisor, default effort medium" || bad "codex ticket args: $o"
 N=004 F= cws env >/dev/null; [ $? -ne 0 ] && ok "Effort: turbo rejected" || bad "Effort: turbo accepted"
@@ -1335,6 +1347,12 @@ NEWY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy 001); rc=$?
 # both sides bumped the version: the conflict is the version line only
 mksy "$T/sy2" 0 vconf; : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && [ "$(git --git-dir="$S.git" rev-parse ticket/001)" = "$(git -C "$W1" rev-parse HEAD)" ] && [ "$(git -C "$W1" rev-list --parents -n1 HEAD | wc -w)" = 3 ] && ! git -C "$W1" grep -q '<<<<<<<' HEAD -- .claude-plugin && pushed001 && ok "sync resolves a version-only conflict: main's version plus one patch, merge commit pushed" || bad "sync vconf: rc=$rc v=$(pjv ticket/001) $o"
+# rerere on (a user's global setting) with a recorded resolution of the same version conflict: sync's merge ignores it (034 was blocked)
+mksy "$T/sy2r" 0 vconf; git -C "$S" config rerere.enabled true; git -C "$S" config rerere.autoUpdate true
+git -C "$W1" fetch -q origin; git -C "$W1" merge -q origin/main >/dev/null 2>&1; printf '{\n  "name": "x",\n  "version": "0.9.9"\n}\n' > "$W1/.claude-plugin/plugin.json"
+git -C "$W1" add -A; git -C "$W1" commit -qm seed >/dev/null; git -C "$W1" reset -q --hard HEAD~1; [ -n "$(ls "$S/.git/rr-cache" 2>/dev/null)" ] || bad "rerere fixture recorded nothing"
+: > "$RSD/pushes"; o=$(sy); rc=$?
+[ $rc = 0 ] && [ "$(pjv ticket/001)" = 0.2.15 ] && pushed001 && ok "sync ignores rerere's recorded resolutions (rerere.enabled=true)" || bad "sync with rerere: rc=$rc v=$(pjv ticket/001) $o"
 # a real conflict: the branch stays exactly as it was
 mksy "$T/sy3" 0 real; OLDY=$(git -C "$W1" rev-parse HEAD); : > "$RSD/pushes"; o=$(sy); rc=$?
 [ $rc != 0 ] && [ "$(git -C "$W1" rev-parse HEAD)" = "$OLDY" ] && [ -z "$(git -C "$W1" status --porcelain --untracked-files=no)" ] && ! git -C "$W1" rev-parse -q --verify MERGE_HEAD >/dev/null && ok "sync with a real conflict aborts and leaves the branch as it was" || bad "sync real conflict state: rc=$rc $o"
@@ -1653,11 +1671,12 @@ elif a[0] == "new-session": open(D + "/session", "w").close(); save([["@0", "cw"
 elif a[0] == "list-windows": print("".join(f"{i} {n}\n" for i, n in wins()), end="")
 elif a[0] == "new-window": save(wins() + [[f"@{len(wins()) + 1}", opt("-n")]])
 elif a[0] == "rename-window": save([[i, a[-1] if i == opt("-t") else n] for i, n in wins()])
+elif a[0] == "display-message": print(os.environ.get("TMS", ""))
 PY
 chmod +x "$T/tmbin/tmux"; ln -sf "$(command -v python3)" "$T/nt/python3"; ln -sf "$(command -v git)" "$T/nt/git"
 TM=$T/tm
 rr() { rm -rf "$TM" "$RN/.git/coding-workflow/state"; mkdir -p "$TM"; : > "$TM/log"; }   # fresh stub tmux and no ticket state
-rn() { (cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" python3 "$P/scripts/cw" run "$@" 2>&1); }
+rn() { (cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 "$P/scripts/cw" run "$@" 2>&1); }
 st() { (cd "$RN" && python3 "$P/scripts/cw" status set "$@" >/dev/null 2>&1); }
 nw() { grep -c '^new-window' "$TM/log"; true; }
 rr; o=$(rn 099 --once); rc=$?
@@ -1667,7 +1686,7 @@ o=$(rn 006 --once); rc=$?
 o=$(cd "$RN" && PATH="$T/nt" python3 "$P/scripts/cw" run 001 --once 2>&1); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -qi 'tmux' && ok "cw run without tmux exits non-zero with an install hint" || bad "run no tmux (rc=$rc): $o"
 rr; o=$(rn 001 002 --once); rc=$?
-[ $rc = 0 ] && [ "$(nw)" = 2 ] && grep -q '^new-session -d -s cw-rn' "$TM/log" && grep -q '^new-window -d -t cw-rn -n 001 ' "$TM/log" && grep -q "start 002" "$TM/log" \
+[ $rc = 0 ] && [ "$(nw)" = 2 ] && grep -q '^new-session -d -s cw-rn' "$TM/log" && grep -q '^new-window -d -t cw-rn: -n 001 ' "$TM/log" && grep -q "start 002" "$TM/log" \
   && ok "two ready tickets: one detached session, one new-window each running cw start" || bad "run two ready (rc=$rc, windows $(nw)): $o"
 grep -q 'send-keys' "$TM/log" && bad "cw run sent keys into a window" || ok "cw run never sends keys"
 rr; o=$(rn 001 002 --once --max 1)
@@ -1691,13 +1710,41 @@ echo '{"ticket":"001","phase":"red","last_activity":1}' > "$RN/.git/coding-workf
 grep -q '^rename-window -t @5 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 stalled; tmux attach' && ok "a stalled ticket's window is renamed 001! and one line is printed" || bad "run stalled: $o"
 rr; git -C "$RN" worktree add -q "$RN/.worktrees/ticket-002" ticket/002; o=$(rn 002 --once)
 [ "$(nw)" = 0 ] && ok "a ticket that already has a worktree is not started again" || bad "run worktree: $o"
-o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" timeout 20 python3 "$P/scripts/cw" run 002 2>&1); rc=$?
+o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 20 python3 "$P/scripts/cw" run 002 2>&1); rc=$?
 [ $rc = 1 ] && ok "a worktree ticket with no window is not movable: cw run exits 1 without --once" || bad "run worktree loop (rc=$rc): $o"
 git -C "$RN" worktree remove --force "$RN/.worktrees/ticket-002"
 rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
+# a just-started ticket's branch has no commits of its own: its tip is a main commit, which is not a merge (028 started all six)
+mk 011 none; mk 012 '#011'; mk 013 none; git -C "$RN" add -A; git -C "$RN" commit -qm 'tickets 011-013'; git -C "$RN" branch ticket/011
+rr; st 011 phase=red; printf '@5 011\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 011 012 --once)
+[ "$(nw)" = 0 ] && echo "$o" | grep -q '#011' && ! echo "$o" | grep -q '^011  merged' && ok "a fresh branch with no commits is not merged: its dependent waits" || bad "fresh branch read as merged: $o"
+rr; st 011 phase=red; printf '@5 011\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 011 013 --once --max 1)
+[ "$(nw)" = 0 ] && ok "--max counts a just-started ticket's window" || bad "--max ignored a fresh ticket: started $(nw): $o"
+git -C "$RN" switch -q ticket/011; echo x > "$RN/f011"; git -C "$RN" add f011; git -C "$RN" commit -qm w011; git -C "$RN" switch -q main
+git -C "$RN" merge -q --no-ff -m 'Merge ticket/011' ticket/011; rr; o=$(rn 012 --once)
+[ "$(nw)" = 1 ] && grep -q '^new-window.* -n 012 ' "$TM/log" && ok "a blocker merged with a merge commit counts as merged, gh or not" || bad "merge commit not seen: $o"
+git -C "$RN" reset -q --hard HEAD~1; git -C "$RN" branch -q -D ticket/011
+# a window whose cw start fails stays open and is marked; cw run stops counting it and starts the next ticket
+rr; o=$(rn 001 --once); grep -q 'runfail' "$TM/log" && grep -q 'read _' "$TM/log" && ok "a ticket window keeps a failed cw start on screen and records its exit code" || bad "window command: $(cat "$TM/log")"
+echo 1 > "$RN/.git/coding-workflow/state/001.runfail"; : > "$TM/log"; o=$(rn 001 002 --once --max 1)
+grep -q '^rename-window -t @[0-9]* 001!' "$TM/log" && echo "$o" | grep -q '^cw run: 001 start-failed' && [ "$(nw)" = 1 ] && grep -q '^new-window.* -n 002 ' "$TM/log" && echo "$o" | grep -q '^001  start failed' \
+  && ok "a failed start is marked 001!, frees its --max slot and shows in the summary" || bad "failed start: $o $(cat "$TM/log")"
+rr; o=$(rn 001 --once); [ ! -e "$RN/.git/coding-workflow/state/001.runfail" ] && [ "$(nw)" = 1 ] && ok "a failed start whose window is gone is started again by the next cw run" || bad "stale runfail kept: $o"
+rr; o=$(rn 001 --once --cross-vendor-review); grep -q 'start 001 --cross-vendor-review' "$TM/log" && ok "cw run --cross-vendor-review passes the flag to cw start" || bad "run flag: $(cat "$TM/log")"
+# two loops never run at once
+rr; mkdir -p "$RN/.git/coding-workflow/state"; python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(8)' "$RN/.git/coding-workflow/state/run.lock" "$T/locked" & LP=$!
+for _ in $(seq 50); do [ -e "$T/locked" ] && break; sleep 0.1; done; o=$(rn 001 --once); rc=$?; kill $LP 2>/dev/null; wait $LP 2>/dev/null; rm -f "$T/locked"
+[ $rc = 1 ] && echo "$o" | grep -q 'already running' && [ "$(nw)" = 0 ] && ok "a second cw run while one runs starts nothing and says so" || bad "second loop (rc=$rc): $o"
+# inside tmux: the windows open in your session, and no cw-<repo> session is made
+rr; o=$(cd "$RN" && TMD="$TM" TMS=mine TMUX=/tmp/x,1,0 PATH="$T/tmbin:$T/failgh:$PATH" python3 "$P/scripts/cw" run 001 --once 2>&1)
+grep -q '^new-window -d -t mine: -n 001 ' "$TM/log" && ! grep -q '^new-session' "$TM/log" && ok "inside tmux, cw run opens ticket windows in the current session" || bad "inside tmux: $(cat "$TM/log") $o"
+# from a terminal outside tmux: the loop goes into the session's cw-run window and cw attaches you
+rr; o=$(cd "$RN" && TMD="$TM" PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX python3 -c 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' python3 "$P/scripts/cw" run 001 2>&1)
+grep -q '^new-session -d -s cw-rn -n cw-run .*run 001 --max 3 --in-session' "$TM/log" && grep -q '^attach -t cw-rn' "$TM/log" && [ "$(nw)" = 0 ] \
+  && ok "from a terminal, cw run puts its loop in the session and attaches" || bad "attach: $(cat "$TM/log") $o"
 # 035: per-ticket time limit and token budget
 mkdir -p "$T/ltr/docs/specs"; : > "$T/ltr/docs/specs/demo.md"
 lt35() { printf '# %s: t\nBlocked by: none\nBuilder: claude\n%b\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" > "$LT/$1-x.md"; }
@@ -1914,11 +1961,17 @@ echo "$o" | grep -q 'BLOCKED-BUILD.*NEEDS YOU' && ok "cw watch shows blocked-bui
 cxr; o=$(CX_FAIL=1 cx 001); rc=$?
 [ $rc != 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'not signed in' "$T/cx.err" && ok "a non-zero companion sets blocked-build and prints its error tail" || bad "codex launch fail: rc=$rc $(cat "$T/cx.err")"
 cxr; o=$(CX=running CW_CODEX_WAIT=1 cx 001); rc=$?
-[ $rc != 0 ] && [ -z "$o" ] && [ "$(cxv 001 phase)" = blocked-build ] && [ "$(cxn cancel)" = 1 ] && grep -q 'was cancelled' "$T/cx.err" && ok "a job still running at the limit is cancelled: blocked-build, never a zero exit without a report" || bad "codex timeout: rc=$rc $o $(cat "$T/cx.err")"
-cxr; o=$(CX=running CX_CANCEL_FAIL=1 cx 001); rc=$?
-[ $rc != 0 ] && grep -q 'task-abc.*may still be running' "$T/cx.err" && ! grep -q 'was cancelled' "$T/cx.err" && ok "a failed cancel is reported: the job may still be running" || bad "codex cancel fail: rc=$rc $(cat "$T/cx.err")"
-cxr; cxs 001 codex_job=task-old; o=$(CX=running cx 001); rc=$?
-[ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cxn cancel)" = 1 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'task-old.*was cancelled' "$T/cx.err" && ok "a job left running by a killed cw codex is cancelled: blocked-build, no second writer" || bad "codex leftover job: rc=$rc $(cat "$T/cx.err")"
+[ $rc = 3 ] && [ -z "$o" ] && [ "$(cxv 001 phase)" = shape ] && [ "$(cxn cancel)" = 0 ] && [ "$(cxv 001 codex_job)" = task-abc ] && grep -q 'still running.*Run the same command again' "$T/cx.err" \
+  && ok "a job still running after the wait is left running: exit 3, the way to keep waiting, never a zero exit without a report" || bad "codex wait: rc=$rc $o $(cat "$T/cx.err")"
+: > "$T/cx.log"; o=$(cx 001); rc=$?
+[ $rc = 0 ] && [ "$(cxn task)" = 0 ] && echo "$o" | grep -q 'REPORT line 1' && [ "$(cxv 001 codex_done)" = task-abc ] && ok "the same command again waits on that job and prints its report: no second writer" || bad "codex resume: rc=$rc $o $(cat "$T/cx.log")"
+: > "$T/cx.log"; cx 001 >/dev/null; [ "$(cxn task)" = 1 ] && ok "after its report is read, the next cw codex (a fix round) starts a new job" || bad "codex fix round: $(cat "$T/cx.log")"
+cxr; cxs 001 codex_job=task-old codex_started=1; o=$(CX=running CX_CANCEL_FAIL=1 cx 001); rc=$?
+[ $rc != 0 ] && grep -q 'task-old.*may still be running' "$T/cx.err" && ! grep -q 'was cancelled' "$T/cx.err" && ok "a failed cancel is reported: the job may still be running" || bad "codex cancel fail: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 codex_job=task-old codex_started=1; o=$(CX=running cx 001); rc=$?
+[ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cxn cancel)" = 1 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'task-old.*cap of 120 minutes.*was cancelled' "$T/cx.err" && ok "a job past its cap is cancelled: blocked-build, no second writer" || bad "codex cap: rc=$rc $(cat "$T/cx.err")"
+cxr; cxs 001 codex_job=task-old; o=$(CX=running CW_CODEX_WAIT=1 cx 001); rc=$?
+[ $rc = 3 ] && [ "$(cxn task)" = 0 ] && [ "$(cxn cancel)" = 0 ] && ok "a job left running by a killed cw codex is waited on, not cancelled or doubled" || bad "codex leftover job: rc=$rc $(cat "$T/cx.err")"
 cxr; cxs 001 codex_job=task-old; o=$(CX_OLD="stub: broker down" cx 001); rc=$?
 [ $rc != 0 ] && [ "$(cxn task)" = 0 ] && [ "$(cxv 001 phase)" = blocked-build ] && grep -q 'broker down' "$T/cx.err" && ok "an earlier job that cannot be read starts no second writer: blocked-build" || bad "codex unreadable job: rc=$rc $(cat "$T/cx.err")"
 cxr; cxs 001 codex_job=task-old; o=$(CX_OLD='No job found for "task-old". Run /codex:status to inspect known jobs.' cx 001); rc=$?

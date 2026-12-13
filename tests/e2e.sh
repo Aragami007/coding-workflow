@@ -145,7 +145,7 @@ if [ "$stage" = real ]; then
 fi
 
 R=$T/textstats; REMOTE=$T/remote.git; export REMOTE
-cw()   { (cd "$R" && python3 "$P/scripts/cw" "$@" 2>&1); }
+cw()   { (cd "$R" && python3 "$P/scripts/cw" "$@" $([ "$1" = review ] && echo --cross-vendor) 2>&1); }   # the review steps test the Codex route
 st()   { python3 -c "import json,sys;print(json.load(open(sys.argv[1] + '/.git/coding-workflow/state/' + sys.argv[2] + '.json')).get(sys.argv[3], ''))" "$R" "$1" "$2"; }
 E2E_TIMEOUT=${E2E_TIMEOUT:-1200}   # seconds for `cw start NNN`
 case $E2E_TIMEOUT in '' | *[!0-9]*) echo "E2E_TIMEOUT must be whole seconds, got: $E2E_TIMEOUT" >&2; exit 2 ;; esac

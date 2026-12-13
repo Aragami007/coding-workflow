@@ -311,6 +311,8 @@ def pr(n):
     tf, body = L.ticket_file(root, n), L.state_dir(root) / f"{n}.pr.md"
     if not tf:
         sys.exit(f"cw: no ticket file for {n}")
+    if (Path(root) / ".worktrees" / f"ticket-{n}").is_dir():
+        half_merge(Path(root) / ".worktrees" / f"ticket-{n}")
     if not body.exists():
         sys.exit(f"cw: write the PR body to {body} first")
     L.need_gh(root)
@@ -459,14 +461,14 @@ def restack(n):
         if git("rev-list", "--merges", f"{base}..{old}")[1]:
             sys.exit(f"cw: {branch} has merge commits above blocker {b}; a rebase would drop their edits. Rebase by hand, then rerun")
         L.update(root, n, restack_old=old, restack_remote=remote or "")
-        r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "rebase", "--onto", m, base], cwd=wt, capture_output=True, text=True)
+        r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "-c", "rerere.enabled=false", "rebase", "--onto", m, base], cwd=wt, capture_output=True, text=True)
         pj, mv = ".claude-plugin/plugin.json", git("show", f"origin/main:.claude-plugin/plugin.json")
         for _ in range(50):  # a generated version commit (cw pr) may conflict with main's newer version: the version is set again below
             if not r.returncode or git("diff", "--name-only", "--diff-filter=U")[1].splitlines() != [pj] or mv[0] \
                     or not version_only_merge(wt, json.loads(mv[1])["version"].encode()):
                 break
             git("add", "--", pj)
-            r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "rebase", "--continue"], cwd=wt, capture_output=True, text=True,
+            r = subprocess.run(["git", "-c", "rebase.updateRefs=false", "-c", "rerere.enabled=false", "rebase", "--continue"], cwd=wt, capture_output=True, text=True,
                                env={**os.environ, "GIT_EDITOR": "true"})
         if r.returncode:
             files = git("diff", "--name-only", "--diff-filter=U")[1] or (r.stderr or r.stdout).strip()
@@ -659,7 +661,8 @@ def sync_merge(root, n, wt, phase, say, out):
         return block("the merge would overwrite local files, ignored by git, that main now tracks:\n" + "\n".join(clash))
     v = L.version_above(wt)  # None when origin/main has no plugin.json: no version step
     try:
-        r = subprocess.run(["git", "merge", "--no-commit", "--no-ff", "origin/main"], cwd=wt, capture_output=True, text=True)
+        # rerere off: a resolution recorded for an earlier, similar conflict (the version line) would be staged silently
+        r = subprocess.run(["git", "-c", "rerere.enabled=false", "merge", "--no-commit", "--no-ff", "origin/main"], cwd=wt, capture_output=True, text=True)
         state["merge"] = bool(L._rev(wt, "MERGE_HEAD"))
         if r.returncode:
             files = git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
@@ -675,7 +678,7 @@ def sync_merge(root, n, wt, phase, say, out):
             if not good:
                 return block(f"{pj} has no valid version after the merge")
             git("add", "--", pj)
-        r = subprocess.run(["git", "commit", "-q", "-m", f"Merge origin/main into {branch}"], cwd=wt, capture_output=True, text=True)
+        r = subprocess.run(["git", "-c", "rerere.enabled=false", "commit", "-q", "-m", f"Merge origin/main into {branch}"], cwd=wt, capture_output=True, text=True)
         if r.returncode:
             return block(f"merge commit failed: {(r.stderr or r.stdout).strip()}")
         state["merge"], state["commit"] = False, L._rev(wt, "HEAD")
@@ -973,12 +976,19 @@ def usage_limit(*texts):
     return m[1].strip() if m else ""
 
 
-def review(n, focus=None, same_vendor=False):
-    """Cross-vendor review of ticket NNN: the vendor that did not build it reviews it. Runs outside the sandbox.
+def half_merge(wt):
+    """Stop when the worktree is in the middle of a merge: a review or PR would cover the commit before it."""
+    if L._rev(wt, "MERGE_HEAD"):
+        sys.exit(f"cw: {wt} has a merge in progress. Finish it (resolve, then git commit) or undo it (git -C {wt} merge --abort), then rerun.")
+
+
+def review(n, focus=None, cross=False):
+    """Review of ticket NNN, by the vendor that built it unless the user asks for the other one (cross). Runs outside the
+    sandbox. Codex is used only when the user chose it: a Codex-built ticket, or --cross-vendor on a Claude-built one.
     Builder claude: one Codex call (code review and spec compliance) whose verdict cw records. Builder codex: a headless
     Claude with the reviewer agent's instructions; cw reads its final line too. No caller can hand cw a verdict.
     The first review of a ticket is full; a later one gets the previous findings and the diff since the last reviewed commit.
-    same_vendor (the user's --same-vendor-review override only) picks the builder's own vendor instead."""
+    cross (the user's --cross-vendor only) picks the vendor that did not build it."""
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     if not wt.is_dir():
@@ -990,13 +1000,14 @@ def review(n, focus=None, same_vendor=False):
     except L.NoBase as e:
         sys.exit(f"cw: {e}")
     builder = L.load(root, n).get("builder") or "claude"
-    reviewer = builder if same_vendor else ("claude" if builder == "codex" else "codex")
+    reviewer = ("claude" if builder == "codex" else "codex") if cross else builder
+    half_merge(wt)
     stray = L.stray(wt)
     if stray:  # the verdict is tied to the committed diff
         sys.exit(f"cw: {wt} has uncommitted or untracked files ({stray[0][3:]}); commit your work first: the spec compliance verdict covers the committed diff")
     tip = tip_of(wt)
     prev = previous_round(root, wt, n, tip)
-    print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (same-vendor override)' if same_vendor else ''}"
+    print(f"cw: ticket {n} built by {builder}; reviewed by {reviewer}{' (cross-vendor, --cross-vendor)' if cross else ' (same vendor, the default)'}"
           + (" (second or later round: previous findings and the diff since the last reviewed commit)" if prev else ""), file=sys.stderr)
     if reviewer == "codex":
         comp = L.codex_companion()
@@ -1089,7 +1100,9 @@ def companion(comp, wt, timeout, *args):
 def codex(n):
     """Build ticket NNN with Codex: the companion's background task in the ticket's worktree. Runs outside the sandbox.
     One call: launch, wait, print Codex's final report verbatim. A job still running after CW_CODEX_WAIT seconds (default
-    480: the whole call stays under Bash's 600) is cancelled. A failed job is a non-zero exit and phase blocked-build."""
+    480: the whole call stays under Bash's 600) keeps running: cw exits 3, and the same command again waits on that job.
+    Only a job past its cap (the ticket's Timeout:, else CW_CODEX_MAX_MIN, default 120 minutes) is cancelled.
+    A failed job is a non-zero exit and phase blocked-build."""
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     if not wt.is_dir():
@@ -1126,16 +1139,21 @@ def codex_build(root, wt, n, tf, comp):
         sys.exit(f"cw: {why}\n{(detail or '').strip()[-2000:]}\ncw: ticket {n} is blocked-build. Stop and tell the user.")
 
     def cancel_and_fail(job, why, detail):
+        L.update(root, n, codex_done=job)  # never waited on again: the next cw codex starts a new job
         gone = companion(comp, wt, 15, "cancel", job, "--json")[1] is None
         fail(f"Codex job {job} {why}" + (" and was cancelled" if gone else "; the cancel failed, so it may still be running"), detail)
 
     finished = ("completed", "failed", "cancelled")
+    tm = re.search(r"^Timeout:\s*(\d+)", tf.read_text(), re.M)
+    cap = 60 * float(tm.group(1) if tm else os.environ.get("CW_CODEX_MAX_MIN", 120))
     old = s.get("codex_job")
-    if old:  # a killed cw leaves its job with nobody to enforce the limit
+    if old and old != s.get("codex_done"):  # a job whose report nobody has read yet: wait on it, never start a second writer
         answer, err = companion(comp, wt, 15, "status", old, "--json")
         status = status_of(answer)
-        if status not in finished and "No job found" not in (err or ""):  # the companion prunes old jobs
-            cancel_and_fail(old, "of an earlier run " + ("was still running" if status else "could not be read"), err)
+        if status == "completed" or (status not in finished and status):
+            return codex_wait(root, wt, n, comp, old, wait, cap, s.get("codex_started") or L.now(), fail, cancel_and_fail)
+        if not status and "No job found" not in (err or ""):  # the companion prunes old jobs
+            cancel_and_fail(old, "of an earlier run could not be read", err)
     brief = f"{tf.read_text()}\nread {Path(__file__).resolve().parent.parent / 'skills' / 'ponytail' / 'SKILL.md'} first"
     if s.get("spec_verdict"):  # a fix round: Codex has not seen the review
         brief += (f"\n\nThe last review of this branch: spec {s['spec_verdict']} {s.get('spec_reasons') or ''}\n"
@@ -1144,18 +1162,42 @@ def codex_build(root, wt, n, tf, comp):
     job = (answer or {}).get("jobId")
     if not job:
         fail("Codex did not start:", err or "the companion returned no job id")
-    L.update(root, n, codex_job=job, last_activity=L.now(), **({"phase": "shape"} if s.get("phase") == "blocked-build" else {}))
-    answer, err = companion(comp, wt, wait + 20, "status", job, "--wait", "--timeout-ms", str(max(1, int(wait * 1000))), "--json")  # 0 would mean the companion's default
+    started = L.now()
+    L.update(root, n, codex_job=job, codex_started=started, last_activity=started, **({"phase": "shape"} if s.get("phase") == "blocked-build" else {}))
+    codex_wait(root, wt, n, comp, job, wait, cap, started, fail, cancel_and_fail)
+
+
+def codex_wait(root, wt, n, comp, job, wait, cap, started, fail, cancel_and_fail):
+    """Wait up to `wait` seconds for Codex job `job`, then print its report. Still running: exit 3 with the way to keep
+    waiting, the job untouched; past `cap` seconds since it started: cancelled, blocked-build."""
+    def status_of(answer):
+        return ((answer or {}).get("job") or {}).get("status")
+    finished = ("completed", "failed", "cancelled")
+    try:
+        started = float(started)
+    except (TypeError, ValueError):
+        started = L.now()
+    left = max(1.0, min(wait, cap - (L.now() - started)))
+    answer, err = companion(comp, wt, left + 20, "status", job, "--wait", "--timeout-ms", str(max(1, int(left * 1000))), "--json")  # 0 would mean the companion's default
     status = status_of(answer)
+    if not status:
+        cancel_and_fail(job, "could not be read", err)
     if status not in finished:
-        cancel_and_fail(job, f"was still running after {wait:g} s" if status else "could not be read", err)
+        if L.now() - started >= cap:
+            cancel_and_fail(job, f"was still running after its cap of {cap / 60:g} minutes", err)
+        L.update(root, n, last_activity=L.now())
+        print(f"cw: Codex job {job} is still running ({(L.now() - started) / 60:.0f} of {cap / 60:g} minutes). "
+              f"Run the same command again to keep waiting; nothing was cancelled.", file=sys.stderr)
+        sys.exit(3)
     answer, err = companion(comp, wt, 15, "result", job, "--json")
     res = (answer or {}).get("storedJob") or {}
     report = (res.get("result") or {}).get("rawOutput") or res.get("rendered") or ""
     if status != "completed":
+        L.update(root, n, codex_done=job)
         fail(f"Codex job {job} {status}:", res.get("errorMessage") or report or err)
     if not report:
         fail(f"Codex job {job} completed, but its report could not be read:", err)
+    L.update(root, n, codex_done=job)  # read: the next cw codex (a fix round) starts a new job
     sys.stdout.write(report)
 
 
@@ -1408,7 +1450,6 @@ def doctor(fix=False):
     rows = [
         (bool(new) and L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none; install the code plugin (/plugin install code@coding-workflow)'}"),
         (is_shim, f"~/.local/bin/cw is {'the shim' if is_shim else 'not the shim: install -m755 <plugin dir>/scripts/cw-shim ~/.local/bin/cw'}"),
-        (bool(L.codex_companion()), "codex plugin: " + ("found" if L.codex_companion() else "not found; /plugin install codex@openai-codex")),
         (auth_ok and not keyring, "gh auth: " + ("logged in, token in a file the sandbox can read" if auth_ok and not keyring
                                                  else "token in the system keyring, which the sandbox cannot read; run gh auth login --insecure-storage" if auth_ok
                                                  else "not logged in; run gh auth login --insecure-storage")),
@@ -1429,6 +1470,8 @@ def doctor(fix=False):
                                           else f"lack {miss} template entries; in {root} run: python3 <plugin dir>/scripts/setup.py --refresh")))
     for ok, text in rows:
         print(("ok   " if ok else "FAIL ") + text)
+    print("ok   codex plugin: found" if L.codex_companion() else  # optional: Codex runs only when you ask for it
+          "--   codex plugin: not installed; optional, needed only for Builder: codex or --cross-vendor (/plugin install codex@openai-codex)")
     for name, (ready, how) in L.channels(True).items():  # optional: never a FAIL
         print(f"ok   notify {name}: set up" if ready else f"--   notify {name}: not set up; {how}")
     version = claude_version()
@@ -1562,18 +1605,35 @@ def run_summary(root, nums):
         merged = not run_unmerged(root, n, True)
         pr = L.pr_of(root, n)
         why = "" if merged else run_ready(root, n, set(nums))[1]
-        print(f"{n}  {'merged' if merged else L.load(root, n).get('phase') or 'not started'}  "
+        fail = not merged and (L.state_dir(root) / f"{n}.runfail").exists()
+        print(f"{n}  {'merged' if merged else 'start failed (its window shows why)' if fail else L.load(root, n).get('phase') or 'not started'}  "
               f"{(pr.get('url') or '#%s' % pr['number']) if pr else '-'}" + (f"  {why}" if why else ""))
 
 
+RUN_USE = "usage: cw run NNN [NNN ...] [--max N] [--once] [--dry-run] [--cross-vendor-review]"
+
+
+def run_window_cmd(root, n, flags):
+    """The command of ticket n's window: cw start n. When the start fails, the window stays open with the error and the exit
+    code goes to <state dir>/NNN.runfail, so cw run marks the window and stops counting the ticket as running."""
+    mark = L.state_dir(root) / f"{n}.runfail"
+    start = shlex.join([sys.executable, str(Path(__file__).resolve()), "start", n, *flags])
+    return (f"{start}; rc=$?; [ $rc = 0 ] || {{ echo $rc > {shlex.quote(str(mark))}; echo; "
+            f"echo \"cw run: cw start {n} failed (exit $rc). Fix it, close this window, then run cw run again.\"; read _; }}")
+
+
 def run(args):
-    """cw run NNN [NNN ...] [--max N] [--once] [--dry-run]: open a tmux window per ready ticket, wave by wave."""
-    root, nums, maxn, once, dry = repo(), [], 3, False, False
-    use = "usage: cw run NNN [NNN ...] [--max N] [--once] [--dry-run]"
+    """cw run NNN [NNN ...] [--max N] [--once] [--dry-run] [--cross-vendor-review]: open a tmux window per ready ticket,
+    wave by wave. Outside tmux, from a terminal, the loop itself runs in the session's first window and cw attaches you
+    to it; inside tmux, the ticket windows open in your current session and the loop runs where you typed it."""
+    root, nums, maxn, once, dry, flags, here = repo(), [], 3, False, False, [], False
+    use = RUN_USE
     it = iter(args)
     for a in it:
         if a == "--once": once = True
         elif a == "--dry-run": dry = True
+        elif a == "--cross-vendor-review": flags = [a]
+        elif a == "--in-session": here = True  # internal: the loop's own window
         elif a == "--max":
             v = next(it, "")
             maxn = int(v) if v.isascii() and v.isdigit() and int(v) > 0 else sys.exit("cw: --max needs a number of 1 or more")
@@ -1590,15 +1650,45 @@ def run(args):
         return
     if not shutil.which("tmux"):
         sys.exit("cw: tmux is not on PATH; install it (apt install tmux, pacman -S tmux, brew install tmux). Nothing started.")
-    session, started, told, named = f"cw-{Path(root).name}", {}, {}, set(nums)
+    started, told, named = {}, {}, set(nums)
 
     def tmux(*a):
         return subprocess.run(["tmux", *a], capture_output=True, text=True)
-    if tmux("has-session", "-t", session).returncode and (r := tmux("new-session", "-d", "-s", session, "-n", "cw", "-c", root)).returncode:
+    inside = bool(os.environ.get("TMUX")) and not here
+    session = (tmux("display-message", "-p", "#S").stdout.strip() if inside else "") or f"cw-{Path(root).name}"
+    where = f"window NNN! in this session" if inside else f"tmux attach -t {session}"
+    lockf = open(L.state_dir(root) / "run.lock", "w")
+    try:
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print(f"cw: cw run is already running for this repo; its windows are in tmux session {session}")
+        if not inside and sys.stdin.isatty() and sys.stdout.isatty() and not tmux("has-session", "-t", session).returncode:
+            os.execvp("tmux", ["tmux", "attach", "-t", session])
+        sys.exit(1)
+    attach = not inside and not here and not once and sys.stdin.isatty() and sys.stdout.isatty()
+    if attach:  # the loop goes into the session, so it outlives this terminal; you are attached to watch it
+        lockf.close()  # the loop in the session takes the lock
+        loop = shlex.join([sys.executable, str(Path(__file__).resolve()), "run", *nums, "--max", str(maxn), *flags, "--in-session"])
+        loop += '; echo; echo "cw run ended. Press Enter to close this window."; read _'
+        r = (tmux("new-window", "-t", f"{session}:", "-n", "cw-run", "-c", root, loop) if not tmux("has-session", "-t", session).returncode
+             else tmux("new-session", "-d", "-s", session, "-n", "cw-run", "-c", root, loop))
+        if r.returncode:
+            sys.exit(f"cw: tmux could not open the cw run window: {(r.stderr or r.stdout).strip()}")
+        print(f"cw run: the loop runs in tmux session {session}, window cw-run; attaching (detach: Ctrl-b d, back: tmux attach -t {session})")
+        os.execvp("tmux", ["tmux", "attach", "-t", session])
+    if not inside and tmux("has-session", "-t", session).returncode and (r := tmux("new-session", "-d", "-s", session, "-n", "cw", "-c", root)).returncode:
         sys.exit(f"cw: tmux new-session failed: {(r.stderr or r.stdout).strip()}")
+    for n in nums:  # a failed start of an earlier run, whose window is gone, may be started again
+        (L.state_dir(root) / f"{n}.runfail").unlink(missing_ok=True) if not any(
+            w.split(" ", 1)[-1] in (n, n + "!") for w in tmux("list-windows", "-t", session, "-F", "#{window_id} #{window_name}").stdout.splitlines()) else None
+
+    def failed(n):
+        return (L.state_dir(root) / f"{n}.runfail").exists()
 
     def moves(n):  # will n reach merged without cw run starting anything new?
         s = L.load(root, n); ph = s.get("phase", "")
+        if failed(n):
+            return False
         if n in running or L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):
             return True
         if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or (Path(root) / ".worktrees" / f"ticket-{n}").exists():
@@ -1617,15 +1707,15 @@ def run(args):
             wid = wins.get(n) or wins.get(n + "!")
             if not wid:
                 continue
-            if L.build_phase(s) not in L.PR_LATE:
+            if L.build_phase(s) not in L.PR_LATE and not failed(n):
                 running.append(n)
             fresh = n in started and L.now() - started[n] < 600
-            key = ph if ph.startswith("blocked-") else "stalled" if ph and stalled(s) and not fresh else None
+            key = ("start-failed" if failed(n) else ph if ph.startswith("blocked-") else "stalled" if ph and stalled(s) and not fresh else None)
             if key and n in wins:
                 tmux("rename-window", "-t", wid, n + "!")
-                print(f"cw run: {n} {key}; tmux attach -t {session}")
+                print(f"cw run: {n} {key}; {where.replace('NNN', n)}")
             elif key and told.get(n, key) != key:
-                print(f"cw run: {n} {key}; tmux attach -t {session}")
+                print(f"cw run: {n} {key}; {where.replace('NNN', n)}")
             elif not key and ph != "pr" and n + "!" in wins:  # pr: the mark is the notification's
                 tmux("rename-window", "-t", wid, n)
             told[n] = key
@@ -1633,9 +1723,9 @@ def run(args):
             if len(running) >= maxn:
                 break
             s, ph = L.load(root, n), L.load(root, n).get("phase", "")
-            if n in wins or n + "!" in wins or (Path(root) / ".worktrees" / f"ticket-{n}").exists() or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or live(s) or not run_ready(root, n, named)[0]:
+            if n in wins or n + "!" in wins or (Path(root) / ".worktrees" / f"ticket-{n}").exists() or n in started or failed(n) or ph in L.PR_LATE or ph.startswith("blocked-") or live(s) or not run_ready(root, n, named)[0]:
                 continue
-            r = tmux("new-window", "-d", "-t", session, "-n", n, "-c", root, shlex.join([sys.executable, str(Path(__file__).resolve()), "start", n]))
+            r = tmux("new-window", "-d", "-t", f"{session}:", "-n", n, "-c", root, run_window_cmd(root, n, flags))
             started[n] = L.now()
             if r.returncode:
                 print(f"cw run: {n} not started: tmux new-window failed: {(r.stderr or r.stdout).strip()}")
@@ -1815,7 +1905,7 @@ def main():
     if c == "start" and len(a) >= 2:
         rest = a[2:]
         extend = (rest[rest.index("--extend") + 1:] or [""])[0] if "--extend" in rest else None
-        start(pad(a[1]), [f for f in rest if f == "--same-vendor-review"], extend)
+        start(pad(a[1]), [f for f in rest if f == "--cross-vendor-review"], extend)  # --same-vendor-review: the default now, dropped
     elif c == "clean": clean("--closed" in a)
     elif c == "status" and len(a) > 1: status(a[1:2] + [pad(a[2])] + a[3:] if a[1] in ("set", "base") and len(a) > 2 else [pad(a[1])] + a[2:] if a[1] not in ("set", "base", "line", "show") else a[1:])
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
@@ -1828,8 +1918,8 @@ def main():
     elif c == "hold" and len(a) in (2, 3) and a[2:] in ([], ["--off"]): hold(pad(a[1]), len(a) == 3)
     elif c == "doctor" and a[1:] in ([], ["--fix"]): doctor(fix=len(a) == 2)
     elif c == "doctor" and a[1:] == ["--sandbox"]: doctor_sandbox()
-    elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
-        review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
+    elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x not in ("--same-vendor-review", "--cross-vendor")])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
+        review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, cross="--cross-vendor" in a[2:])
     elif c == "codex" and len(a) == 2: codex(pad(a[1]))
     elif c == "run": run(a[1:])
     elif c == "notify" and a[1:] in (["setup"], ["test"]): notify_cmd(a[1])
@@ -1837,7 +1927,7 @@ def main():
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix | --sandbox] | run NNN.. [--max N] [--once] [--dry-run] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
+    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] [--cross-vendor-review] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--cross-vendor] | ci NNN [--log] | hold NNN [--off] | doctor [--fix | --sandbox] | run NNN.. [--max N] [--once] [--dry-run] [--cross-vendor-review] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":
