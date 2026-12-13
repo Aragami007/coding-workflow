@@ -65,7 +65,7 @@ Every ticket is built in its own git worktree from the first edit until its PR m
 | Build | The builder works only in this worktree. `cw codex NNN` runs Codex in that worktree, so it edits the same files |
 | Fixes | Review fixes, Codex follow-ups and PR comments reuse the same worktree and branch |
 | Stacked tickets | When the blocker merges, the dependent branch rebases onto `main` inside its own worktree |
-| Merged | `cw clean` removes the worktree and deletes the local branch, only when `gh` reports the PR merged, the worktree has no uncommitted changes, and the branch tip and worktree `HEAD` are the PR's head commit or an ancestor of it (same rule with `--closed`) |
+| Merged | `cw clean` removes the worktree and deletes the local branch, only when `gh` reports the PR merged, the worktree has no uncommitted changes, and the branch tip and worktree `HEAD` are the PR's head commit or an ancestor of it, and `HEAD` is on the ticket branch (same rule with `--closed`). A branch that another worktree has checked out is kept |
 | Closed without merge | The worktree stays until you run `cw clean --closed`, so no work disappears silently |
 
 Enforcement:

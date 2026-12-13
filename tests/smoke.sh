@@ -2281,6 +2281,11 @@ clnew; git -C "$clw" commit -q --allow-empty -m unpushed; git -C "$CL" tag ticke
 git -C "$CL" tag -d ticket/001 >/dev/null
 clnew; git -C "$CL" worktree lock "$clw"; o=$(clrun MERGED $H1); git -C "$CL" worktree unlock "$clw"
 [ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ! echo "$o" | grep -q '^removed' && ok "clean keeps the branch when git refuses to remove the worktree" || bad "clean locked: $o"
+clnew; git -C "$clw" checkout -q --detach; o=$(clrun MERGED $H1)
+echo "$o" | grep -q '^keep ticket-001: HEAD is not on ticket/001$' && [ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a detached HEAD at the PR head" || bad "clean detached at head: $o"
+clnew; git -C "$CL" worktree add -q --force "$T/clother" ticket/001; o=$(clrun MERGED $H1)
+echo "$o" | grep -q '^removed ticket-001; kept branch ticket/001: ' && [ ! -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a branch another worktree has checked out" || bad "clean second worktree: $o"
+git -C "$CL" worktree remove --force "$T/clother"
 # a commit that lands between the check and the removal
 mkdir -p "$T/clrace"; cp "$T/clbin/gh" "$T/clrace/gh"
 printf '#!/bin/sh\n[ "$1 $2" = "worktree remove" ] && %s -C "$3" commit -q --allow-empty -m race\nexec %s "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$T/clrace/git"; chmod +x "$T/clrace/git"

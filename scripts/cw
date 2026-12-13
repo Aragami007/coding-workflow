@@ -124,11 +124,16 @@ def clean(closed):
             # non-zero is "not an ancestor" or an unknown commit: keep either way
             if any(L.sh(["git", "merge-base", "--is-ancestor", c, pr.get("headRefOid") or ""], wt)[0] for c in (tip, "HEAD")):
                 print(f"keep {wt.name}: commits not in PR #{pr['number']}")
+            elif L.sh(["git", "symbolic-ref", "-q", "HEAD"], wt)[1] != ref:
+                print(f"keep {wt.name}: HEAD is not on ticket/{n}")
             elif subprocess.run(["git", "worktree", "remove", str(wt)], cwd=root).returncode:
                 print(f"keep {wt.name}: git did not remove the worktree")
-            else:  # deletes only if the branch is still at the commit checked above
-                moved = L.sh(["git", "update-ref", "-d", ref, tip], root)[0]
-                print(f"removed {wt.name}" + (f"; kept branch ticket/{n}: it moved during cleanup" if moved else ""))
+            else:  # update-ref does not protect a checked-out branch, and deletes only at the commit checked above
+                if f"branch {ref}" in L.sh(["git", "worktree", "list", "--porcelain"], root)[1].splitlines():
+                    kept = "another worktree has it checked out"
+                else:
+                    kept = "it moved during cleanup" if L.sh(["git", "update-ref", "-d", ref, tip], root)[0] else ""
+                print(f"removed {wt.name}" + (f"; kept branch ticket/{n}: {kept}" if kept else ""))
         if pr and pr["state"] == "MERGED":
             tf = L.ticket_file(root, n)
             closed = L.close_if_merged(root, n, L.issue_of(tf.read_text()) if tf else None)
