@@ -2286,6 +2286,9 @@ echo "$o" | grep -q '^keep ticket-001: HEAD is not on ticket/001$' && [ -d "$clw
 clnew; git -C "$CL" worktree add -q --force "$T/clother" ticket/001; o=$(clrun MERGED $H1)
 echo "$o" | grep -q '^removed ticket-001; kept branch ticket/001: ' && [ ! -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a branch another worktree has checked out" || bad "clean second worktree: $o"
 git -C "$CL" worktree remove --force "$T/clother"
+clnew; git -C "$CL" worktree add -q --force "$T/clother" ticket/001; GIT_SEQUENCE_EDITOR='sed -i 1s/^pick/edit/' git -C "$T/clother" rebase -q -i HEAD~1 >/dev/null 2>&1; o=$(clrun MERGED $H1)
+echo "$o" | grep -q '^removed ticket-001; kept branch ticket/001: ' && [ ! -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean keeps a branch another worktree is rebasing" || bad "clean paused rebase: $o"
+git -C "$T/clother" rebase --abort; git -C "$CL" worktree remove --force "$T/clother"
 # a commit that lands between the check and the removal
 mkdir -p "$T/clrace"; cp "$T/clbin/gh" "$T/clrace/gh"
 printf '#!/bin/sh\n[ "$1 $2" = "worktree remove" ] && %s -C "$3" commit -q --allow-empty -m race\nexec %s "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$T/clrace/git"; chmod +x "$T/clrace/git"
