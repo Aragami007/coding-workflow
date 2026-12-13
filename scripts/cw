@@ -218,8 +218,8 @@ def watch(n=None, once=False, auto_sync=True):
         ss = states(root)
         if tick % 6 == 0 and shutil.which("gh"):  # poll gh every ~30s
             for s in ss:
-                if s.get("merged"):  # final: polling it every 30 s spent the API rate limit on a long project (sim-run)
-                    continue
+                if s.get("merged") or (not s.get("pr") and L.build_phase(s) not in L.PR_LATE):  # merged, or no PR yet: nothing
+                    continue  # to read; polling them every 30 s spent the API rate limit on a long project (sim-run)
                 pr = pr_of(root, s["ticket"])
                 if pr:
                     L.update(root, s["ticket"], pr=pr["number"], review=pr.get("reviewDecision") or "",
@@ -269,8 +269,23 @@ def spec_line_of(st):
             else f"Spec compliance: fail: {' '.join(str(st.get('spec_reasons') or 'no reasons recorded').split())}")
 
 
+def gh_write(root, args, find=None):
+    """A gh write, retried through a GitHub outage (L.transient) for L.gh_wait() s; other errors return at once.
+    find(): for a write that may have landed although gh failed (pr create), what a retry finds first, or None."""
+    end, delay = time.time() + L.gh_wait(), 1.0
+    while True:
+        r = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True)
+        if r.returncode == 0 or not L.transient(r.stderr + r.stdout) or time.time() >= end:
+            return r
+        time.sleep(min(delay, max(0.0, end - time.time())))
+        delay = min(delay * 2, 15)
+        got = find() if find else None
+        if got:
+            return subprocess.CompletedProcess(args, 0, got + "\n", "")
+
+
 def edit_pr_body(root, num, path):
-    r = subprocess.run(["gh", "pr", "edit", str(num), "--body-file", str(path)], cwd=root, capture_output=True, text=True)
+    r = gh_write(root, ["pr", "edit", str(num), "--body-file", str(path)])
     if r.returncode:
         sys.exit(f"cw: gh pr edit failed: {(r.stderr or r.stdout).strip()}")
 
@@ -403,9 +418,11 @@ def pr_locked(root, n, tf, body):
             pr_base = L.base_branch(root, n).removeprefix("origin/")
         except L.NoBase as e:
             sys.exit(f"cw: {e}")
-        r = subprocess.run(["gh", "pr", "create", "--base", pr_base, "--head", branch,
-                            "--title", f"{n}: {L.ticket_title(tf)}", "--body-file", str(body)],
-                           cwd=root, capture_output=True, text=True)
+        def created():  # a create that landed although gh reported an error: never a second PR
+            prs = L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], root, [])
+            return prs[0].get("url") if prs else None
+        r = gh_write(root, ["pr", "create", "--base", pr_base, "--head", branch, "--title", f"{n}: {L.ticket_title(tf)}",
+                            "--body-file", str(body)], find=created)
         if r.returncode:
             sys.exit(f"cw: gh pr create failed: {(r.stderr or r.stdout).strip()}")
         url = r.stdout.strip().splitlines()[-1]
@@ -511,7 +528,7 @@ def restack(n):
     if prs is None:
         sys.exit(f"cw: the PR lookup failed: {(r.stderr or r.stdout).strip()}. {branch} is rebased locally, nothing was pushed; rerun cw restack {n}.")
     if prs and prs[0].get("baseRefName") == f"ticket/{b}":
-        r = subprocess.run(["gh", "pr", "edit", str(prs[0]["number"]), "--base", "main"], cwd=root, capture_output=True, text=True)
+        r = gh_write(root, ["pr", "edit", str(prs[0]["number"]), "--base", "main"])
         if r.returncode:
             sys.exit(f"cw: gh pr edit --base main failed: {(r.stderr or r.stdout).strip()}. Nothing was pushed; rerun cw restack {n}.")
     if already and remote == new:

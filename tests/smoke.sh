@@ -364,7 +364,7 @@ case "\$1 \$2" in
   "auth status") [ "\${GHAUTH:-ok}" = ok ] && echo "Logged in to github.com account t (/h/.config/gh/hosts.yml)" || { echo "You are not logged into any GitHub hosts" >&2; exit 1; } ;;
   "pr list") [ -f "$T/gh.listfail" ] && { echo "HTTP 502" >&2; exit 1; }; if [ -f "$T/gh.created" ]; then echo '[{"number":7,"url":"https://example.test/pull/7"}]'; else echo '[]'; fi ;;
   "pr edit") [ -f "$T/gh.editfail" ] && { echo "HTTP 500" >&2; exit 1; }; exit 0 ;;
-  "pr create") touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
+  "pr create") if [ -s "$T/gh.createfail" ]; then k=\$(cat "$T/gh.createfail"); echo \$((k - 1)) > "$T/gh.createfail"; [ "\$k" -le 1 ] && rm -f "$T/gh.createfail"; [ -f "$T/gh.createlost" ] && touch "$T/gh.created"; echo "HTTP 502: Bad Gateway" >&2; exit 1; fi; touch "$T/gh.created"; echo "https://example.test/pull/7" ;;
   "pr view") [ -f "$T/gh.viewfail" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$T/gh.live" 2>/dev/null; exit 0 ;;
 esac
 GH
@@ -390,6 +390,14 @@ import json; s = json.load(open('$SD/012.json')); assert s['pr'] == 7 and s['pr_
 o=$(GHAUTH=no cwx pr 012); rc=$?
 [ $rc -ne 0 ] && echo "$o" | grep -q -- '--insecure-storage' && ok "cw pr without gh auth names the one-time fix" || bad "cw pr no-auth: rc=$rc $o"
 [ ! -s "$T/git.log" ] && ! grep -q '^gh pr create' "$T/gh.log" && ok "cw pr without gh auth pushes and creates nothing" || bad "no-auth side effects: $(cat "$T/git.log" "$T/gh.log")"
+# sim-run 2: a GitHub outage during gh pr create is waited out; a create that landed although gh failed is found, not repeated
+rm -f "$T/gh.created"; echo 2 > "$T/gh.createfail"; : > "$T/gh.log"; o=$(CW_GH_WAIT=20 cwx pr 012); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q 'https://example.test/pull/7' && [ "$(grep -c '^gh pr create' "$T/gh.log")" = 3 ] && ok "cw pr retries gh pr create through a GitHub outage" || bad "pr create outage: rc=$rc $o"
+rm -f "$T/gh.created"; echo 1 > "$T/gh.createfail"; touch "$T/gh.createlost"; : > "$T/gh.log"; o=$(CW_GH_WAIT=20 cwx pr 012); rc=$?; rm -f "$T/gh.createlost"
+[ $rc = 0 ] && echo "$o" | grep -q 'https://example.test/pull/7' && [ "$(grep -c '^gh pr create' "$T/gh.log")" = 1 ] && ok "a PR created although gh failed is found, not created twice" || bad "pr create lost reply: rc=$rc $o $(cat "$T/gh.log")"
+echo 99 > "$T/gh.createfail"; rm -f "$T/gh.created"; o=$(CW_GH_WAIT=1 cwx pr 012); rc=$?; rm -f "$T/gh.createfail"
+[ $rc != 0 ] && echo "$o" | grep -q '502' && ok "an outage longer than CW_GH_WAIT stops cw pr with the error" || bad "pr create long outage: rc=$rc $o"
+touch "$T/gh.created"
 # 029: cw pr sets the version to one patch above origin/main, commits only that, and adds nothing on a rerun
 mkdir -p "$T/vbin"; cp "$T/bin/gh" "$T/vbin/gh"; rm -f "$T/gh.created"
 pvfix() { # dir plugin(yes|no): a repo with a bare origin, main at 0.2.14, ticket/040 branched when main was at 0.2.12
@@ -1751,9 +1759,9 @@ A=$(fbb); git -C "$FB" fetch -q origin; B=$(fbb)
 [ -n "$A" ] && [ "$A" = "$B" ] && ok "the fingerprint base of a ticket whose blocker just merged is the same before and after a fetch" || bad "fingerprint base moved with a fetch: $A then $B"
 # sim-run 2: cw watch polls gh for open tickets only: a merged one was polled every 30 s forever (the API rate limit)
 mkdir -p "$T/wgbin"; printf '#!/bin/sh\necho "$*" >> "%s/wg.log"\necho "[]"\n' "$T" > "$T/wgbin/gh"; chmod +x "$T/wgbin/gh"; : > "$T/wg.log"
-(cd "$RN" && python3 "$P/scripts/cw" status set 001 phase=merged merged=true >/dev/null && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
+(cd "$RN" && python3 "$P/scripts/cw" status set 001 phase=merged merged=true >/dev/null && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null && python3 "$P/scripts/cw" status set 003 phase=red >/dev/null)
 (cd "$RN" && PATH="$T/wgbin:$PATH" python3 "$P/scripts/cw" status show >/dev/null 2>&1)
-grep -q 'head ticket/002' "$T/wg.log" && ! grep -q 'head ticket/001' "$T/wg.log" && ok "cw watch does not poll gh for a merged ticket" || bad "watch polls merged: $(cat "$T/wg.log")"
+grep -q 'head ticket/002' "$T/wg.log" && ! grep -q 'head ticket/001' "$T/wg.log" && ! grep -q 'head ticket/003' "$T/wg.log" && ok "cw watch polls gh only for tickets with a PR: not merged ones, not ones still building" || bad "watch polls: $(cat "$T/wg.log")"
 rm -rf "$RN/.git/coding-workflow/state"
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; sys.exit(not all(L.transient(x) for x in ("HTTP 403: API rate limit exceeded for user ID 1.", "HTTP 429: Too Many Requests", "You have exceeded a secondary rate limit")))' "$P/scripts" \
   && ok "a GitHub rate limit is a passing error, waited out, not a missing token" || bad "rate limit not transient"
