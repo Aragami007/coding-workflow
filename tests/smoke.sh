@@ -2182,7 +2182,7 @@ rr; st 001 phase=pr; printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(
 SB=$T/sb; mkdir -p "$SB/bin" "$SB/home/.ssh"
 cat > "$SB/bin/claude" <<'PY'
 #!/usr/bin/env python3
-import fnmatch, json, os, subprocess, sys
+import fnmatch, json, os, re, subprocess, sys
 if sys.argv[1:] == ["--version"]: sys.exit(print(os.environ.get("CWP_VERSION", "9.9.9") + " (Claude Code)"))
 if sys.argv[1:2] != ["-p"]: sys.exit(0)
 cmds = sys.stdin.read().split("```\n")[1].splitlines()
@@ -2194,6 +2194,7 @@ def under_home():
         if top == repo: dirs[:] = [".git"]
         else: yield top
 for c in cmds:
+    if os.environ.get("CWP_HOOK") and re.search(os.environ["CWP_HOOK"], c): continue   # a user hook denies the call
     boxed = os.environ.get("CWP_BOXED", "\0") in c or not any(fnmatch.fnmatch(x, p) for p in pats for x in (c, c.replace('"', "")))
     locked = [d for d in under_home() if boxed and not (leak and d.endswith(leak))]
     for d in locked: os.chmod(d, os.stat(d).st_mode & ~0o222)
@@ -2237,6 +2238,11 @@ printf '[init]\n\tdefaultRefFormat = reftable\n[safe]\n\tbareRepository = explic
 [ $rc = 0 ] && echo "$o" | grep -q '^ok   git push:' && ok "the git push probe reads the ref through git, so reftable and safe.bareRepository defaults pass" || bad "sandbox reftable (rc=$rc): $o"
 echo 'raise SystemExit("boom")' > "$T/p39/scripts/setup.py"; o=$(cd "$SB" && env HOME="$SB/home" PATH="$SB/bin:$PATH" python3 "$T/p39/scripts/cw" doctor --sandbox 2>&1); rc=$?
 [ $rc = 1 ] && echo "$o" | grep -q '^cw: setup.py failed.*boom' && ! echo "$o" | grep -q Traceback && [ "$(left)" = 0 ] && ok "a failing setup.py prints its error, not a traceback" || bad "sandbox setup failure (rc=$rc): $o"
+o=$(sb CWP_HOOK='push .*:[^ ]'); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q '^ok   git push:' && ok "a guard hook that denies src:dst pushes does not fail the git push probe" || bad "sandbox refspec hook (rc=$rc): $o"
+o=$(sb CWP_HOOK='^git push'); rc=$?
+[ $rc = 1 ] && echo "$o" | grep -q '^FAIL git push: did not run outside the sandbox (a hook or permission rule may have blocked it)' \
+  && ok "a blocked command's FAIL line names a hook or permission rule as a possible cause" || bad "sandbox blocked command (rc=$rc): $o"
 dsb() { (cd "$T/r9" && env HOME="$SB/home" CW_PLUGIN_CACHE="$T/dc" GHSTUB="$GH" PATH="$T/ghbin:$SB/bin:$PATH" "$@" python3 "$P/scripts/cw" doctor 2>&1); }
 o=$(dsb CWP_VERSION=9.9.10); same=$(dsb CWP_VERSION=9.9.9)
 echo "$o" | grep -q '^note .*9\.9\.10.*9\.9\.9.*cw doctor --sandbox' && ! echo "$same" | grep -q 'doctor --sandbox' \
