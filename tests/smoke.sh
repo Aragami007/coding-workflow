@@ -2276,4 +2276,14 @@ clnew; o=$(clrun MERGED $H1); clgone && ok "clean removes when the tip is the PR
 clnew; H2=$(git -C "$CL" commit-tree -p $H1 -m later "$H1^{tree}"); o=$(clrun MERGED $H2)
 clgone && ok "clean removes when the tip is behind the PR head" || bad "clean behind: $o"
 clnew; o=$(clrun OPEN $H1); echo "$o" | grep -q '^keep ticket-001: PR OPEN$' && [ -d "$clw" ] && ok "clean keeps a ticket with an open follow-up PR" || bad "clean open: $o"
+clnew; git -C "$clw" commit -q --allow-empty -m unpushed; git -C "$CL" tag ticket/001 $H1; git -C "$clw" checkout -q --detach $H1; o=$(clrun MERGED $H1)
+[ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ok "clean is not fooled by a tag named like the branch" || bad "clean tag: $o"
+git -C "$CL" tag -d ticket/001 >/dev/null
+clnew; git -C "$CL" worktree lock "$clw"; o=$(clrun MERGED $H1); git -C "$CL" worktree unlock "$clw"
+[ -d "$clw" ] && git -C "$CL" rev-parse -q --verify refs/heads/ticket/001 >/dev/null && ! echo "$o" | grep -q '^removed' && ok "clean keeps the branch when git refuses to remove the worktree" || bad "clean locked: $o"
+# a commit that lands between the check and the removal
+mkdir -p "$T/clrace"; cp "$T/clbin/gh" "$T/clrace/gh"
+printf '#!/bin/sh\n[ "$1 $2" = "worktree remove" ] && %s -C "$3" commit -q --allow-empty -m race\nexec %s "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$T/clrace/git"; chmod +x "$T/clrace/git"
+clnew; o=$(cd "$CL" && PATH="$T/clrace:$PATH" HOME="$T/home" CL_STATE=MERGED CL_OID=$H1 python3 "$P/scripts/cw" clean 2>&1)
+[ "$(git -C "$CL" log -1 --format=%s refs/heads/ticket/001 2>&1)" = race ] && ok "clean keeps a branch that got a commit during cleanup" || bad "clean race: $o"
 exit $fails
