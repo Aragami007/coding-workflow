@@ -1754,9 +1754,9 @@ for _ in $(seq 50); do [ -e "$T/locked" ] && break; sleep 0.1; done; o=$(rn 001 
 [ $rc = 0 ] && echo "$o" | grep -q 'already running for this repo; added 001' && [ "$(nw)" = 0 ] && grep -qx 001 "$RN/.git/coding-workflow/state/run.add" \
   && ok "a second cw run while one runs starts nothing itself and hands its tickets to the running loop" || bad "second loop (rc=$rc): $o"
 # the running loop picks them up on its next pass (the pilot: cw run 004 005 while 001-003 ran)
-rr; (cd "$RN" && TMD="$TM" CW_RUN_POLL=1 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 15 python3 "$P/scripts/cw" run 001 --no-watch > "$T/loop.out" 2>&1) & LP=$!
-for _ in $(seq 50); do grep -q 'started 001' "$T/loop.out" 2>/dev/null && break; sleep 0.2; done; o=$(rn 002 --once)
-for _ in $(seq 30); do grep -q '^new-window.* -n 002 ' "$TM/log" && break; sleep 0.2; done; kill $LP 2>/dev/null; wait $LP 2>/dev/null
+rr; (cd "$RN" && TMD="$TM" CW_RUN_POLL=1 PYTHONUNBUFFERED=1 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 60 python3 "$P/scripts/cw" run 001 --no-watch > "$T/loop.out" 2>&1) & LP=$!
+for _ in $(seq 150); do grep -q '^new-window.* -n 001 ' "$TM/log" 2>/dev/null && break; sleep 0.2; done; o=$(rn 002 --once)   # the loop holds the lock once it opened 001
+for _ in $(seq 150); do grep -q '^new-window.* -n 002 ' "$TM/log" && grep -q 'cw run: added 002' "$T/loop.out" && break; sleep 0.2; done; kill $LP 2>/dev/null; wait $LP 2>/dev/null
 grep -q '^new-window.* -n 002 ' "$TM/log" && grep -q 'cw run: added 002' "$T/loop.out" && ok "the running loop starts tickets a later cw run added" || bad "added ticket not started: $o $(cat "$T/loop.out")"
 # inside tmux: the windows open in your session, and no cw-<repo> session is made
 rr; o=$(cd "$RN" && TMD="$TM" TMS=mine TMUX=/tmp/x,1,0 PATH="$T/tmbin:$T/failgh:$PATH" python3 "$P/scripts/cw" run 001 --once 2>&1)
