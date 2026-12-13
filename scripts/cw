@@ -1788,8 +1788,8 @@ def run(args):
             return False
         if n in running:
             return True
-        if ph.startswith("blocked-") and L.build_phase(s) not in ("pr", "ci", "ci-pass"):  # waits on you, whatever its open session does
-            return False
+        if (ph.startswith("blocked-") or s.get("waiting")) and L.build_phase(s) not in ("pr", "ci", "ci-pass"):  # waits on you, whatever
+            return False  # its open session does
         if L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):  # a PR merges once its blockers have: stacked on a stuck one, it waits too
             return all(moves(b) for b in run_ready(root, n, named)[2])
         if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or foreign(n, s):
@@ -1855,7 +1855,7 @@ def run(args):
             wid = wins.get(n) or wins.get(n + "!")
             if not wid:
                 continue
-            if L.build_phase(s) not in L.PR_LATE and not failed(n) and not ph.startswith("blocked-"):  # blocked: it waits on you, slot freed
+            if L.build_phase(s) not in L.PR_LATE and not failed(n) and not ph.startswith("blocked-") and not s.get("waiting"):  # waits on you: slot freed
                 running.append(n)
             fresh = n in started and L.now() - started[n] < 600
             key = ("start-failed" if failed(n) else ph if ph.startswith("blocked-") else "waiting" if s.get("waiting")

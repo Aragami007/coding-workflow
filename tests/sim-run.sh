@@ -155,13 +155,17 @@ sc_afk() { # AFK: 002 stops at a permission prompt, 004's session crashes mid-bu
   if until_ 120 grep -qx "002 waiting" "$SIM/notes"; then
     until_ 10 said "002 waiting" || why="$why the loop did not say 002 waits;"
     until_ 10 eval 'tmux list-windows -t "$SESS" -F "#W" | grep -qx "002!"' || why="$why window 002 not marked 002!;"
-    sleep 2; : > "$SIM/answer-002"
+    # nobody answers overnight: what does not depend on 002 merges, then the loop says it waits for you and pings
+    until_ 240 said "waiting for you: 002 (waiting)" || why="$why the loop never said it waits for you on 002;"
+    [ "$(probe merged)" = "001 003 004" ] || why="$why merged before the answer: '$(probe merged)', want 001 003 004;"
+    pinged "cw run: 3/5 merged, waiting for you" || why="$why no 'waiting for you' ping;"
+    : > "$SIM/answer-002"
   else why="$why no '002 waiting' notification;"; fi
   if until_ 300 merged_all "001 002 003 004 005"; then
     summary_check "afk" "001 002 003 004 005"
     said "004: its session ended (exit 9) at phase green; starting it again" || why="$why 004's crash was not restarted;"
     grep -qx "cw run: 5/5 merged" "$SIM/notes" || why="$why no 'cw run: 5/5 merged' notification ($(tail -2 "$SIM/notes" | tr '\n' ';'));"
-    [ -z "$why" ] && ok "8: AFK: a session waiting at a prompt pinged '002 waiting' and was marked 002!; a crashed session restarted; the end pinged 5/5 merged" || bad "8: AFK:$why"
+    [ -z "$why" ] && ok "8: AFK: 002 stopped at a prompt (pinged, 002!); 001 003 004 merged meanwhile (004's crashed session restarted); the loop pinged it waits for you; answered, the same loop finished 5/5" || bad "8: AFK:$why"
   else bad "8: AFK: merged only '$(probe merged)';$why loop: $(tail -3 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"; fi
   unset SIM_WAIT SIM_CRASH
   teardown afk

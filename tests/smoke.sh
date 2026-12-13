@@ -1808,6 +1808,13 @@ o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 CW_RUN_WATCH_GRACE=0 PATH="$T/tmbin:$T
 # sim-run 2: a blocked ticket waits on you: its window stays, but it frees its --max slot and does not count as moving
 rr; st 001 phase=blocked-review; printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 002 --once --max 1)
 grep -q '^new-window.* -n 002 ' "$TM/log" && ok "a blocked ticket frees its --max slot" || bad "blocked holds slot: $o"
+rr; st 001 phase=red; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", waiting="permission_prompt")' "$P/scripts" "$RN"
+printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 002 --once --max 1)
+grep -q '^new-window.* -n 002 ' "$TM/log" && ok "a session waiting at a prompt frees its --max slot (it makes no progress while you are away)" || bad "waiting holds slot: $o"
+rr; : > "$TM/session"; printf '@0 cw\n@5 001!\n' > "$TM/windows"; st 001 phase=red
+sleep 30 & LV=$!; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", pid=int(sys.argv[3]), waiting="permission_prompt")' "$P/scripts" "$RN" $LV
+o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 3 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); kill $LV; wait $LV 2>/dev/null
+echo "$o" | grep -q 'waiting for you: 001 (waiting)' && ok "a loop left with only a waiting session says it waits for you" || bad "waiting not reported: $o"
 rr; : > "$TM/session"; printf '@0 cw\n@5 001!\n' > "$TM/windows"; st 001 phase=blocked-review
 sleep 30 & LV=$!; python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", pid=int(sys.argv[3]))' "$P/scripts" "$RN" $LV
 o=$(cd "$RN" && TMD="$TM" CW_RUN_POLL=0.2 PATH="$T/tmbin:$T/failgh:$PATH" env -u TMUX timeout 3 python3 "$P/scripts/cw" run 001 --no-watch 2>&1); kill $LV; wait $LV 2>/dev/null
