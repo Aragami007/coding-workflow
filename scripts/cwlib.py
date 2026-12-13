@@ -103,10 +103,15 @@ def update(cwd, n, **kw):
             kw["blocked_from"] = s.get("phase")  # read under the lock: a phase written during a Usage recount counts
         # after the limit block: a phase it drops is no change
         if "phase" in kw and kw["phase"] != s.get("phase") and needs_user(kw["phase"]):
-            s["notify_pending"] = s.get("notify_pending", []) + [kw["phase"]]  # notify() sends these, from outside the sandbox
+            s["notify_pending"] = _queue(s) + [kw["phase"]]  # notify() sends these, from outside the sandbox
         s.update(kw)
         s["ticket"] = n
         _write(d, n, s)
+
+
+def _queue(s):
+    q = s.get("notify_pending")
+    return q if isinstance(q, list) else []
 
 
 def _write(d, n, s):
@@ -178,6 +183,11 @@ def send(message, tmux=None, pane=None, window=None):
 
 def _mark_window(message, tmux, pane, window):
     socket, pid = (tmux.split(",") + [""])[:2]  # $TMUX is socket,server pid,session
+    # only tmux's own socket folder, which the sandbox cannot write: the value comes from the state file, which it can, and
+    # a tmux server can make its client run a command
+    home = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+    if os.path.dirname(os.path.realpath(socket)) != os.path.realpath(home):
+        return False
     base = ["tmux", "-S", socket]
     if _quiet([*base, "display-message", "-p", "#{pid}"])[1] != pid:
         return False  # the session's server is gone; a new one on the socket reuses pane ids
@@ -198,19 +208,19 @@ def notify(cwd, n):
     """Send ticket n's pending notifications, once each; never raises. Call it only outside the sandbox (hooks, cw ci,
     review, sync, restack): inside, no channel is reachable and the pending mark would be lost."""
     try:
-        if not load(cwd, n).get("notify_pending"):
+        if not _queue(load(cwd, n)):
             return
         d = state_dir(cwd)
         with open(d / f"{n}.notify.lock", "w") as lock:  # one sender at a time; update() does not wait for it
             fcntl.flock(lock, fcntl.LOCK_EX)
-            while pending := (s := load(cwd, n)).get("notify_pending"):
+            while pending := _queue(s := load(cwd, n)):
                 try:
                     if needs_user(pending[0]):  # again here: the state file is writable from the sandbox
                         send(f"{n} {pending[0]}", s.get("tmux"), s.get("tmux_pane"), f"{n}!")
                 finally:  # dropped after its one try; the rest stay queued until theirs
                     with _state_lock(d, n):
                         s = load(cwd, n)
-                        _write(d, n, {**s, "notify_pending": s.get("notify_pending", [])[1:]})
+                        _write(d, n, {**s, "notify_pending": _queue(s)[1:]})
     except Exception as e:  # a notification never stops a session
         print(f"cw: notify failed: {e}", file=sys.stderr)
 

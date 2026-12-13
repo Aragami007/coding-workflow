@@ -2090,7 +2090,8 @@ grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt"
 o=$(dg 004); B=$(echo "$o" | head -n 1)
 grep -q 'review base' "$B/git.txt" && ! sed -n '/(review base)/,$p' "$B/git.txt" | grep -q a.txt && ok "diagnose: a stacked ticket keeps its blocker's branch as review base" || bad "diagnose stacked base: $(cat "$B/git.txt")"
 # 036: notify on pr and blocked-*. Stub curl, notify-send and tmux log their arguments; the pane tty is a file.
-NR=$T/ny; NB=$T/nybin; NL=$T/ny.log; NC=$T/nycfg; NTTY=$T/nytty; NS=$T/nysock; mkdir -p "$NB" "$NR/docs/tickets"
+NR=$T/ny; NB=$T/nybin; NL=$T/ny.log; NC=$T/nycfg; NTTY=$T/nytty; NS=$T/nytmux/tmux-$(id -u)/default; mkdir -p "$NB" "$NR/docs/tickets" "${NS%/*}"
+export TMUX_TMPDIR=$T/nytmux   # where this user's tmux sockets are
 git init -q -b main "$NR"; git -C "$NR" config user.email t@t; git -C "$NR" config user.name t
 cp "$T/docs/tickets/001-demo.md" "$NR/docs/tickets/"; git -C "$NR" add -A; git -C "$NR" commit -qm ticket
 git -C "$NR" worktree add -q -b ticket/001 "$NR/.worktrees/ticket-001" main; NW="$NR/.worktrees/ticket-001"
@@ -2135,6 +2136,12 @@ nyr; ny status set 001 phase=blocked-rebase >/dev/null; TMUXPID=999 nyh pre-bash
 [ "$(nyrename)" = 0 ] && [ ! -s "$NTTY" ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux server that is not the session's is left alone" || bad "notify other server: $(cat "$NL")"
 nyr; ny status set 001 phase=blocked-SELECT-secret >/dev/null; nyh pre-bash >/dev/null
 [ ! -s "$NL" ] && ok "a made-up blocked- phase sends nothing: no session text reaches ntfy" || bad "notify made-up phase: $(cat "$NL")"
+nyset() { python3 -c 'import sys,json; sys.path.insert(0, sys.argv[1]); import cwlib as L; L.update(sys.argv[2], "001", **json.loads(sys.argv[3]))' "$P/scripts" "$NR" "$1"; }   # a session writing the state file itself
+nyr; nyset "{\"tmux\":\"$T/own.sock,4242,0\",\"phase\":\"pr\"}"; nyh pre-bash >/dev/null
+[ "$(grep -c '^tmux' "$NL")" = 0 ] && [ "$(nyc notify-send)" = 1 ] && ok "a tmux socket outside the user's socket folder is never contacted" || bad "notify foreign socket: $(cat "$NL")"
+nyr; nyset '{"notify_pending":"pr","phase":"fixing"}'; nyset '{"phase":"blocked-ci"}'; nyh pre-bash >/dev/null
+[ "$(nyc notify-send)" = 1 ] && grep -qx 'notify-send 001 blocked-ci' "$NL" && ok "a queue that is not a list is replaced, not a crash" || bad "notify bad queue: $(cat "$NL")"
+nyset "{\"tmux\":\"$NS,4242,0\"}"
 held=""; for k in tmux=x tmux_pane=%1 notify_pending=pr; do o=$(ny status set 001 "$k") && held="$held $k"; echo "$o" | grep -q 'Nothing was written' || held="$held $k"; done
 [ -z "$held" ] && ok "cw status set refuses the keys the unsandboxed hook sends with" || bad "status set took:$held"
 python3 -c 'import re,sys,pathlib; sys.path.insert(0, sys.argv[1]+"/scripts"); import cwlib as L
