@@ -475,12 +475,24 @@ def _ticket_path_at(root, n, ref):
     return next((x for x in out.splitlines() if re.fullmatch(rf"docs/tickets/{re.escape(n)}-[^/]*\.md", x)), None)
 
 
+def fetch(cwd, *args):
+    """git fetch -q origin [args], retried for a few seconds while another fetch holds a ref lock (cw run starts several
+    tickets at once, and cw watch fetches too). The last CompletedProcess."""
+    for i in range(6):
+        r = subprocess.run(["git", "fetch", "-q", "origin", *args], cwd=cwd, capture_output=True, text=True)
+        err = r.stderr + r.stdout
+        if r.returncode == 0 or not ("cannot lock ref" in err or ".lock" in err):
+            return r
+        time.sleep(0.5 + i * 0.5)
+    return r
+
+
 def fresh_base(root, n):
     """Fetch, then return (commit, label, ticket_text) to base a new ticket worktree on.
     main is fast-forwarded to origin/main when behind; a diverged main raises NoBase.
     Raises NoBase when docs/tickets/<n>-*.md is not on the chosen commit."""
     if sh(["git", "remote", "get-url", "origin"], root)[0] == 0:
-        r = subprocess.run(["git", "fetch", "-q", "origin"], cwd=root, capture_output=True, text=True)
+        r = fetch(root)
         if r.returncode:
             raise NoBase(f"git fetch origin failed: {(r.stderr or r.stdout).strip()}")
     tf = ticket_file(root, n)
