@@ -216,6 +216,8 @@ def watch(n=None, once=False, auto_sync=True):
         ss = states(root)
         if tick % 6 == 0 and shutil.which("gh"):  # poll gh every ~30s
             for s in ss:
+                if s.get("merged"):  # final: polling it every 30 s spent the API rate limit on a long project (sim-run)
+                    continue
                 pr = pr_of(root, s["ticket"])
                 if pr:
                     L.update(root, s["ticket"], pr=pr["number"], review=pr.get("reviewDecision") or "",

@@ -238,6 +238,11 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["daemon"]:
         daemon()
     else:
+        try:  # the cw command that called gh (run, watch, ci, ...), for the rate check
+            parent = open(f"/proc/{os.getppid()}/cmdline").read().split("\0")
+            caller = next((parent[i + 1] for i, x in enumerate(parent) if x.endswith("scripts/cw") and i + 1 < len(parent)), "other")
+        except OSError:
+            caller = "other"
         with open(SIM / "gh.log", "a") as f:
-            f.write(f"{time.time():.2f} {os.getcwd()} gh {' '.join(sys.argv[1:])}\n")
+            f.write(f"{time.time():.2f} [{caller}] {os.getcwd()} gh {' '.join(sys.argv[1:])}\n")
         sys.exit(gh(sys.argv[1:]))

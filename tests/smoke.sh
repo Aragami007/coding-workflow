@@ -1749,6 +1749,14 @@ mkdir -p "$T/fbbin"; printf '#!/bin/sh\ncase "$*" in *"--head ticket/001"*) echo
 fbb() { PATH="$T/fbbin:$PATH" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; print(L.fingerprint_base(sys.argv[2], "002"))' "$P/scripts" "$FB/.worktrees/ticket-002"; }
 A=$(fbb); git -C "$FB" fetch -q origin; B=$(fbb)
 [ -n "$A" ] && [ "$A" = "$B" ] && ok "the fingerprint base of a ticket whose blocker just merged is the same before and after a fetch" || bad "fingerprint base moved with a fetch: $A then $B"
+# sim-run 2: cw watch polls gh for open tickets only: a merged one was polled every 30 s forever (the API rate limit)
+mkdir -p "$T/wgbin"; printf '#!/bin/sh\necho "$*" >> "%s/wg.log"\necho "[]"\n' "$T" > "$T/wgbin/gh"; chmod +x "$T/wgbin/gh"; : > "$T/wg.log"
+(cd "$RN" && python3 "$P/scripts/cw" status set 001 phase=merged merged=true >/dev/null && python3 "$P/scripts/cw" status set 002 phase=pr >/dev/null)
+(cd "$RN" && PATH="$T/wgbin:$PATH" python3 "$P/scripts/cw" status show >/dev/null 2>&1)
+grep -q 'head ticket/002' "$T/wg.log" && ! grep -q 'head ticket/001' "$T/wg.log" && ok "cw watch does not poll gh for a merged ticket" || bad "watch polls merged: $(cat "$T/wg.log")"
+rm -rf "$RN/.git/coding-workflow/state"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; sys.exit(not all(L.transient(x) for x in ("HTTP 403: API rate limit exceeded for user ID 1.", "HTTP 429: Too Many Requests", "You have exceeded a secondary rate limit")))' "$P/scripts" \
+  && ok "a GitHub rate limit is a passing error, waited out, not a missing token" || bad "rate limit not transient"
 # sim-run 2: a stacked branch with no commit yet points at its blocker's tip; once a merge commit brings that tip into main,
 # the stacked ticket is still unmerged (it was counted merged and dropped from the loop)
 RM=$T/rnm; git clone -q "$RN" "$RM"; git -C "$RM" config user.email t@t; git -C "$RM" config user.name t

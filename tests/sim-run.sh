@@ -293,9 +293,9 @@ sc_fuzz() { # seeded random runs (tests/sim/plan.py): SIM_SEEDS="1 2 3" by defau
     local name="16: fuzz seed $seed ($(echo $FUZZ_ALL | wc -w) tickets, --max $FUZZ_MAX${FUZZ_SQUASH:+, squash}${FUZZ_DELETE:+, deleted branches}${SIM_PJ:+, plugin.json}, outage ${FUZZ_OUTAGE}s)"
     if until_ 600 merged_all "$FUZZ_ALL"; then
       summary_check "$name" "$FUZZ_ALL"
-      local over n; over=$(probe starts-over "$FUZZ_MAX"); n=$(echo $FUZZ_ALL | wc -w)
-      [ -z "$over" ] && pinged "cw run: $n/$n merged" && ok "$name: all merged, no start at the limit, done ping" \
-        || bad "$name: started at the limit: '$over'; notes: $(tail -2 "$SIM/notes" | tr '\n' ';')"
+      local over n rate; over=$(probe starts-over "$FUZZ_MAX"); n=$(echo $FUZZ_ALL | wc -w); rate=$(probe gh-rate)
+      [ -z "$over" ] && pinged "cw run: $n/$n merged" && [ "$rate" -le 3000 ] && ok "$name: all merged, no start at the limit, done ping, ~$rate GitHub API calls/h at real intervals" \
+        || bad "$name: started at the limit: '$over'; GitHub API ~$rate calls/h; notes: $(tail -2 "$SIM/notes" | tr '\n' ';')"
     else
       bad "$name: merged $(probe merged | wc -w)/$(echo $FUZZ_ALL | wc -w); open $(probe open-prs); phases $(probe phases); log: $(tail -4 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"
     fi

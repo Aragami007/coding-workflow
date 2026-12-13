@@ -905,7 +905,8 @@ def gh_auth(root):
 
 
 TRANSIENT = re.compile(r"HTTP 5\d\d|\b50[234]\b|timed? ?out|timeout|connection (?:reset|refused)|could not resolve|"
-                       r"temporarily unavailable|unexpected EOF|TLS handshake|no such host|network is unreachable", re.I)
+                       r"temporarily unavailable|unexpected EOF|TLS handshake|no such host|network is unreachable|"
+                       r"rate limit|HTTP 429|too many requests", re.I)
 
 
 def transient(text):
