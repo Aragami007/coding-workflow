@@ -187,6 +187,9 @@ _Avoid_: dump, report, log bundle
 `/code:troubleshoot NNN`: from the evidence bundle, prove one cause of a stuck ticket in a scratch fixture and fix it where it lives, stopping after 3 hypotheses that did not hold.
 _Avoid_: debug session
 
+**Sandbox probe**:
+`cw doctor --sandbox`: one headless Claude session in a scratch repo that checks which commands leave the sandbox and which writes it refuses.
+
 **Shim**:
 `scripts/cw-shim`, installed as `~/.local/bin/cw`, which runs the newest installed plugin version's `cw`.
 _Avoid_: wrapper, launcher
