@@ -91,12 +91,22 @@ def update(cwd, n, **kw):
     d = state_dir(cwd)
     if not d:
         return
-    s = load(cwd, n)
-    s.update(kw)
-    s["ticket"] = n
-    tmp = d / f".{n}.tmp"
-    tmp.write_text(json.dumps(s, indent=1))
-    os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
+    with open(d / f"{n}.state.lock", "w") as lock:  # not ticket_lock: cw pr and cw review call this while holding it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        s = load(cwd, n)
+        phase = kw.get("phase")
+        if s.get("phase") in LIMIT_PHASES:  # only cw start (which passes blocked_from) and a merge lift a limit block
+            if phase and phase != "merged" and "blocked_from" not in kw:
+                del kw["phase"]
+                if phase in PR_OPEN:  # any other later phase (a sync or CI block, a fix) must not hide that the PR exists
+                    kw["blocked_from"] = phase
+        elif phase in LIMIT_PHASES:
+            kw["blocked_from"] = s.get("phase")  # read under the lock: a phase written during a Usage recount counts
+        s.update(kw)
+        s["ticket"] = n
+        tmp = d / f".{n}.tmp"
+        tmp.write_text(json.dumps(s, indent=1))
+        os.replace(tmp, d / f"{n}.json")  # atomic: parallel tickets never share a file
 
 
 @contextlib.contextmanager
@@ -252,6 +262,7 @@ def blockers_of(main_root, n, text=None):
     return re.findall(r"#?(\d+)", m.group(1)) if m else []
 
 
+PR_OPEN = ("pr", "ci", "ci-pass")  # the build's own phases once its PR is open
 PR_LATE = ("pr", "ci", "ci-pass", "blocked-ci", "merged")  # phases that mean the ticket's PR exists (cw run: far enough to stack on)
 
 
@@ -589,6 +600,55 @@ def usage_total(s):
         except (OSError, TypeError):
             continue
     return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS} if readable else None
+
+
+LIMITS = {"Timeout": (1, 240), "Budget": (100_000, 20_000_000)}  # minutes, tokens; lint-tickets.py has a standalone copy
+LIMIT_PHASES = ("blocked-timeout", "blocked-budget")
+LIMIT_KEYS = ("timeout", "budget", "limit_start", "usage", "usage_at", "transcripts", "blocked_from")  # no session sets these
+
+
+def limit_value(name, text):
+    """A Timeout (minutes) or a Budget (tokens: 3M, 800k or a plain number) as an int inside LIMITS, or None."""
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([kM]?)", text)
+    if not m or (name == "Timeout" and (m[2] or "." in m[1])):
+        return None
+    v = round(float(m[1]) * {"": 1, "k": 1000, "M": 1_000_000}[m[2]])
+    lo, hi = LIMITS[name]
+    return v if lo <= v <= hi else None
+
+
+def build_phase(s):
+    """The phase the build had reached: of a ticket blocked on a limit, the one before the block. cw sync and cw run
+    go by it, so a PR stays in the queue."""
+    return s.get("blocked_from") if s.get("phase") in LIMIT_PHASES else s.get("phase")
+
+
+def limit_hit(cwd, n, transcript=None, recount=False):
+    """The blocked-timeout or blocked-budget phase of a ticket past a limit (recording it), else None.
+    A ticket with no limits is never read further or written. Usage is counted at most once a minute, unless `recount`."""
+    s = load(cwd, n)
+    if s.get("phase") in LIMIT_PHASES:
+        return s["phase"]
+    if not (s.get("timeout") or s.get("budget")):
+        return None
+    t, kw, hit = now(), {}, None
+    ts = transcripts_of(s)
+    if transcript and transcript not in ts:
+        ts = kw["transcripts"] = ts + [transcript]
+    if s.get("timeout") and t - s.get("limit_start", t) >= s["timeout"] * 60:
+        hit = "blocked-timeout"
+    elif s.get("budget"):
+        usage = s.get("usage")
+        if recount or t - s.get("usage_at", 0) >= 60:
+            usage = usage_total({"transcripts": ts})
+            kw.update(usage=usage, usage_at=t)
+        if usage and sum(usage.values()) >= s["budget"]:
+            hit = "blocked-budget"
+    if hit:
+        kw.update(phase=hit, last_activity=t)
+    if kw:
+        update(cwd, n, **kw)
+    return hit
 
 
 def tok(n):

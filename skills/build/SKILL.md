@@ -6,6 +6,8 @@ argument-hint: "NNN [--same-vendor-review]"
 ---
 Build ticket NNN, the first word of `$ARGUMENTS` (file `docs/tickets/NNN-*.md`). Track progress with `${CLAUDE_PLUGIN_ROOT}/scripts/cw status set NNN phase=<step>` at each step.
 
+**Limits.** The ticket's `Timeout:` and `Budget:` are enforced by the hooks. When a call is denied with `blocked-timeout` or `blocked-budget`, write one paragraph on where the ticket stands (done, left, next step) to `<state_dir>/NNN.stop.md` with the Write tool, and end. Do not look for another way. The user resumes with `cw start NNN --extend <minutes|tokens>`.
+
 0. **Worktree check.** Run `pwd`. It must contain `/.worktrees/ticket-NNN`. If not, stop and print: `cw start NNN`. If `$ARGUMENTS` contains `--resume-ci`, the PR is open and CI is running: skip to step 8.
 1. **Review base.** Run `cw status base NNN`. The commit it prints is the review base: derived from the merge-base with `main` (or the blocker's branch), so it is the same after a restart. Run `cw status set NNN phase=start`.
 2. **Data shape.** Confirm it against the ticket; fix the ticket file if wrong. A new domain term gets a one-line entry in `GLOSSARY.md` in the same commit. `phase=shape`.

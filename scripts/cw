@@ -27,9 +27,23 @@ def repo():
 pr_of = L.pr_of
 
 
-def start(n, flags=()):
+def start(n, flags=(), extend=None):
     root = repo()
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
+    st = L.load(root, n)
+    blocked = st.get("phase") if st.get("phase") in L.LIMIT_PHASES else None
+    more = None
+    if blocked:  # refuse before anything is created or written
+        name = "Timeout" if blocked == "blocked-timeout" else "Budget"
+        if extend is None:
+            sys.exit(f"cw: ticket {n} is {blocked} (summary: {L.state_dir(root) / f'{n}.stop.md'}). "
+                     f"Resume with: cw start {n} --extend <{'minutes' if name == 'Timeout' else 'tokens'}>")
+        more = L.limit_value(name, extend)
+        if more is None:
+            sys.exit(f"cw: --extend for {blocked} takes {L.LIMITS[name][0]} to {L.LIMITS[name][1]} "
+                     f"{'minutes' if name == 'Timeout' else 'tokens (800k, 3M)'}, got '{extend}'")
+    elif extend is not None:
+        sys.exit(f"cw: ticket {n} is not blocked on a limit; --extend has nothing to raise")
     base, builder, effort, txt = None, "claude", "medium", None
     new_branch = not wt.exists() and L.sh(["git", "rev-parse", "--verify", f"ticket/{n}"], root)[0] != 0
     if new_branch:
@@ -47,6 +61,12 @@ def start(n, flags=()):
         effort = e.group(1) if e else effort
     if effort not in EFFORTS:
         sys.exit(f"cw: ticket {n}: Effort must be one of {'|'.join(EFFORTS)}, got '{effort}'")
+    limits = {}
+    for name, (lo, hi) in L.LIMITS.items():
+        m = re.search(rf"^{name}:[ \t]*(.*?)[ \t]*$", txt or "", re.M)
+        limits[name.lower()] = L.limit_value(name, m[1]) if m else None
+        if m and limits[name.lower()] is None:
+            sys.exit(f"cw: ticket {n}: {name} must be {lo} to {hi}, got '{m[1]}'")
     if builder == "claude":
         for var in ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
             if os.environ.get(var):
@@ -66,9 +86,22 @@ def start(n, flags=()):
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
     advisor = "opus" if builder == "claude" else None
-    resume = L.load(root, n).get("phase") == "ci"  # PR is open and CI is running: build step 8 only
+    # PR is open and CI is running, or a limit blocked the build after its PR: build step 8 only.
+    # A failed review needs the whole build, which fixes it.
+    resume = st.get("blocked_from") in L.PR_OPEN and st.get("spec_verdict") != "fail" if blocked else st.get("phase") == "ci"
+    keep = resume or blocked  # the same build goes on: its transcripts, and so its usage, stay
+    if keep:  # an earlier --extend stays
+        limits["budget"] = max(limits["budget"] or 0, st.get("budget") or 0) or None
+    if blocked == "blocked-budget":  # this many more tokens than are already used
+        used = sum((L.usage_total(st) or {}).values())
+        limits["budget"] = max(st.get("budget") or 0, used) + more
+    elif blocked:  # this many minutes from now
+        limits["timeout"] = more
+    state = {"phase": "ci" if resume else "queued"}
+    if not keep:
+        state.update(transcripts=[], advisor_calls=0)
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", advisor=advisor, effort=effort,
-             **({} if resume else dict(phase="queued", transcripts=[], advisor_calls=0)))
+             limit_start=L.now(), usage_at=0, blocked_from=None, **limits, **state)
     os.chdir(wt)
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}  # it would override --effort
     cmd = ["claude", "--model", "sonnet", "--effort", effort] + (["--advisor", advisor] if advisor else [])
@@ -148,7 +181,7 @@ def sync_on_move(root):
         return None
     f = d / "origin-main.tip"
     last, *seen = f.read_text().split() if f.exists() else [""]
-    eligible = [x["ticket"] for x in states(root) if x.get("phase") in SYNC_PHASES]
+    eligible = [x["ticket"] for x in states(root) if L.build_phase(x) in SYNC_PHASES]
     lines, deferred = None, False
     if last and (tip != last or set(eligible) - set(seen)):
         try:
@@ -172,7 +205,7 @@ def watch(n=None, once=False, auto_sync=True):
                 pr = pr_of(root, s["ticket"])
                 if pr:
                     L.update(root, s["ticket"], pr=pr["number"], review=pr.get("reviewDecision") or "",
-                             merged=pr["state"] == "MERGED", phase="merged" if pr["state"] == "MERGED" else s.get("phase"),
+                             merged=pr["state"] == "MERGED", **({"phase": "merged"} if pr["state"] == "MERGED" else {}),  # never write back a phase read before the gh call
                              held=pr["state"] == "OPEN" and any(x.get("name") == L.HOLD for x in pr.get("labels") or []))
             ss = states(root)
         for s in ss:  # count from the transcript each refresh; cheap, and keeps the state file honest
@@ -468,7 +501,7 @@ def restack(n):
     print(f"old tip {old}\nnew tip {new}\nPR: {prs[0].get('url', '') if prs else 'no open PR'}")
 
 
-SYNC_PHASES = ("pr", "ci", "ci-pass")
+SYNC_PHASES = L.PR_OPEN
 
 
 def version_only_merge(wt, ver):
@@ -513,7 +546,7 @@ def sync_ticket(root, n):
     out, branch, s = [], f"ticket/{n}", L.load(root, n)
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     say = lambda m: out.append(f"{n}: {m}")
-    phase = s.get("phase") or "none"
+    phase = L.build_phase(s) or "none"
     if phase not in SYNC_PHASES:
         say(f"skipped: phase is {phase}; sync handles {', '.join(SYNC_PHASES)}")
         return out, True
@@ -598,9 +631,11 @@ def sync_merge(root, n, wt, phase, say, out):
         rollback()
         L.update(root, n, phase="blocked-sync", last_activity=L.now())
         now = L._rev(wt, "HEAD")
+        limited = L.load(root, n).get("phase") in L.LIMIT_PHASES  # status set cannot change that phase
+        nxt = f"cw start {n} --extend <minutes|tokens>" if limited else f"cw status set {n} phase={phase}"
         out.extend([f"{n}: blocked: {why}", f"{n}: PR: {url}",
-                    f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: cw status set {n} phase={phase}" if now == old
-                    else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog (git reset --hard {old} undoes the sync), then: cw status set {n} phase={phase}"])
+                    f"{n}: {branch} is as it was ({old[:9]}). Fix it by hand, then: {nxt}" if now == old
+                    else f"{n}: WARNING: {branch} is at {now[:9]}, not its old tip {old}; check git reflog (git reset --hard {old} undoes the sync), then: {nxt}"])
         return out, False
 
     clash = [f for f in git("diff", "--name-only", "--no-renames", "--diff-filter=A", old, m)[1].splitlines() if (wt / f).exists()]
@@ -1265,6 +1300,9 @@ def status(args):
         owned = [k for k in kv if k.strip().lower().startswith("spec_")]
         if owned:  # the spec compliance record is the reviewer's: only cw review writes it, never a session
             sys.exit(f"cw: status set refuses {', '.join(owned)}: the spec_* keys belong to cw review. Nothing was written.")
+        held = [k for k in kv if k in L.LIMIT_KEYS or (k == "phase" and L.load(root, args[1]).get("phase") in L.LIMIT_PHASES)]
+        if held:  # a session cannot lift its own time limit or token budget
+            sys.exit(f"cw: status set refuses {', '.join(held)}: the limits are lifted only by cw start --extend. Nothing was written.")
         if kv.get("phase") == "blocked-build":  # it lets the Stop hook pass with a failing check
             sys.exit("cw: status set refuses phase=blocked-build: only cw codex writes it. Nothing was written.")
         L.update(root, args[1], last_activity=L.now(), **kv)
@@ -1301,7 +1339,8 @@ def run_ready(root, n, named, over=None):
              if over.get(b) != "merged" and run_unmerged(root, b, b in named)]
     if len(open_) > 1:
         return False, "waits for " + ", ".join(f"#{b}" for b in open_) + " (not merged)", open_
-    ph = over.get(open_[0]) or L.load(root, open_[0]).get("phase") or "not started" if open_ else None
+    st = L.load(root, open_[0]) if open_ else {}
+    ph = over.get(open_[0]) or L.build_phase(st) or st.get("phase") or "not started" if open_ else None
     if open_ and ph not in L.PR_LATE:
         return False, f"waits for #{open_[0]} (phase {ph}, no PR yet)", open_
     return True, "", open_
@@ -1311,7 +1350,7 @@ def run_waves(root, nums):
     """([wave, ...], left over): the waves cw run would start, each wave being the tickets ready once the wave before has
     reached pr and the one before that has merged. A pure read of the Blocked by: lines and phases."""
     named, over, waves, prev = set(nums), {}, [], []
-    todo = [n for n in nums if run_unmerged(root, n, True) and L.load(root, n).get("phase") not in L.PR_LATE]
+    todo = [n for n in nums if run_unmerged(root, n, True) and L.build_phase(L.load(root, n)) not in L.PR_LATE]
     while todo:
         wave = [n for n in todo if run_ready(root, n, named, over)[0]]
         if not wave and not prev:
@@ -1367,7 +1406,7 @@ def run(args):
 
     def moves(n):  # will n reach merged without cw run starting anything new?
         s = L.load(root, n); ph = s.get("phase", "")
-        if n in running or ph in ("pr", "ci", "ci-pass") or live(s):
+        if n in running or L.build_phase(s) in ("pr", "ci", "ci-pass") or live(s):
             return True
         if n not in named or n in started or ph in L.PR_LATE or ph.startswith("blocked-") or (Path(root) / ".worktrees" / f"ticket-{n}").exists():
             return False
@@ -1385,7 +1424,7 @@ def run(args):
             wid = wins.get(n) or wins.get(n + "!")
             if not wid:
                 continue
-            if ph not in L.PR_LATE:
+            if L.build_phase(s) not in L.PR_LATE:
                 running.append(n)
             fresh = n in started and L.now() - started[n] < 600
             key = ph if ph.startswith("blocked-") else "stalled" if ph and stalled(s) and not fresh else None
@@ -1580,7 +1619,10 @@ def diagnose(n):
 def main():
     a = sys.argv[1:] or ["watch"]
     c = a[0]
-    if c == "start" and len(a) >= 2: start(pad(a[1]), [f for f in a[2:] if f == "--same-vendor-review"])
+    if c == "start" and len(a) >= 2:
+        rest = a[2:]
+        extend = (rest[rest.index("--extend") + 1:] or [""])[0] if "--extend" in rest else None
+        start(pad(a[1]), [f for f in rest if f == "--same-vendor-review"], extend)
     elif c == "clean": clean("--closed" in a)
     elif c == "status" and len(a) > 1: status(a[1:2] + [pad(a[2])] + a[3:] if a[1] in ("set", "base") and len(a) > 2 else [pad(a[1])] + a[2:] if a[1] not in ("set", "base", "line", "show") else a[1:])
     elif c == "pr" and len(a) == 3 and a[1] == "--docs": pr_docs(a[2])
@@ -1600,7 +1642,7 @@ def main():
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
+    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":

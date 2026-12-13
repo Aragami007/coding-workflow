@@ -1693,6 +1693,173 @@ rr; o=$(rn 001 --max ² --once); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q -- '--max' && ! echo "$o" | grep -q Traceback && ok "--max with a non-ASCII digit is refused cleanly" || bad "run --max ² (rc=$rc): $o"
 rr; o=$(rn 001 003 004 --dry-run); rc=$?
 [ $rc = 0 ] && echo "$o" | grep -q '^wave 1: 001$' && echo "$o" | grep -q '^wave 2: 003$' && [ ! -s "$TM/log" ] && ok "--dry-run prints the waves in order and calls no tmux" || bad "run dry-run (rc=$rc): $o"
+# 035: per-ticket time limit and token budget
+mkdir -p "$T/ltr/docs/specs"; : > "$T/ltr/docs/specs/demo.md"
+lt35() { printf '# %s: t\nBlocked by: none\nBuilder: claude\n%b\nSpec: docs/specs/demo.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" > "$LT/$1-x.md"; }
+rm -f "$LT"/*; lt35 018 "Timeout: 90\nBudget: 3M"
+python3 "$P/scripts/lint-tickets.py" "$LT" && ok "lint accepts Timeout: 90 and Budget: 3M" || bad "lint rejected valid limits"
+for bad_line in 'Timeout: 300' 'Timeout: 0' 'Budget: 300M' 'Budget: 99k' 'Budget: abc'; do
+  rm -f "$LT"/*; lt35 019 "$bad_line"
+  o=$(python3 "$P/scripts/lint-tickets.py" "$LT" 2>&1); [ $? -ne 0 ] && echo "$o" | grep -q '019-x.md' && echo "$o" | grep -q "${bad_line#*: }" && ok "lint rejects $bad_line naming file and value" || bad "lint $bad_line: $o"
+done
+rm -f "$LT"/*
+python3 - "$P" <<'PY' && ok "lint and cwlib read limits the same way" || bad "limit parsers differ"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+src = open(sys.argv[1] + "/scripts/lint-tickets.py").read().split("\nbad = 0\n")[0]
+sys.argv = [sys.argv[0], sys.argv[1] + "/scripts"]
+ns = {}; exec(src, ns)
+assert ns["LIMITS"] == L.LIMITS
+for name in L.LIMITS:
+    for v in ("1", "90", "240", "241", "0", "100k", "800k", "1.5M", "20M", "21M", "100000", "3m", "1.5", "abc", ""):
+        assert ns["limit_value"](name, v) == L.limit_value(name, v), (name, v)
+assert L.limit_value("Budget", "800k") == 800000 and L.limit_value("Budget", "3000000") == 3000000
+PY
+LM="$T/lm"; mkdir -p "$LM/docs/tickets" "$LM/src"; git init -q -b main "$LM"; git -C "$LM" config user.email t@t; git -C "$LM" config user.name t
+lmt() { printf '# %s: t\nBlocked by: none\nBuilder: claude\n%b## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' "$1" "$2" > "$LM/docs/tickets/$1-t.md"; }
+lmt 001 'Timeout: 90\nBudget: 3M\n'; lmt 002 ''; lmt 003 'Timeout: 300\n'; git -C "$LM" add -A; git -C "$LM" commit -qm tickets
+lms() { (cd "$LM" && PATH="$T/bin:$PATH" python3 "$P/scripts/cw" start "$@" 2>&1); }
+LS="$LM/.git/coding-workflow/state"; LW="$LM/.worktrees/ticket-001"
+lmg() { python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get(sys.argv[2])))' "$LS/$1.json" "$2"; }
+lmset() { python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); s.update(json.loads(sys.argv[2])); json.dump(s,open(f,"w"))' "$LS/$1.json" "$2"; }
+o=$(lms 001); [ "$(lmg 001 timeout)" = 90 ] && [ "$(lmg 001 budget)" = 3000000 ] && [ "$(lmg 001 limit_start)" -gt 0 ] && ok "cw start records the limits and the start time" || bad "start limits: $o"
+o=$(lms 003); [ $? -ne 0 ] && echo "$o" | grep -q 300 && ok "cw start refuses a Timeout out of range" || bad "start bad timeout: $o"
+lms 002 >/dev/null
+lmh() { printf '{"cwd":"%s","transcript_path":"%s","tool_name":"%s","tool_input":%s}' "$LW" "$LM/tr.jsonl" "$1" "$2" | $H limit; }   # $1 = tool name
+lmb() { lmh Bash "{\"command\":$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")}"; }
+usage() { printf '{"message":{"id":"%s","usage":{"input_tokens":%s}}}\n' "$1" "$2" >> "$LM/tr.jsonl"; }
+: > "$LM/tr.jsonl"; usage m1 1000
+expect "under both limits: no denial" 0 lmb ls
+[ "$(lmg 001 phase)" = '"queued"' ] && ok "under both limits: phase unchanged" || bad "phase: $(lmg 001 phase)"
+usage m2 4000000
+expect "usage is checked at most once a minute" 0 lmb ls
+lmset 001 '{"usage_at":0}'
+o=$(lmb ls 2>&1); rc=$?; [ $rc = 2 ] && echo "$o" | grep -q "001.stop.md" && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "past the budget: blocked-budget, denied, told to write the summary" || bad "budget (rc=$rc): $o"
+o=$(lms 001); [ $? -ne 0 ] && echo "$o" | grep -q -- '--extend' && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "cw start refuses a blocked ticket without --extend and leaves it" || bad "start blocked: $o"
+o=$(lms 001 --extend abc); [ $? -ne 0 ] && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "cw start refuses a bad --extend value" || bad "extend abc: $o"
+o=$(lms 001 --extend 1M | grep ARGS)
+[ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001" ] && [ "$(lmg 001 phase)" = '"queued"' ] && [ "$(lmg 001 budget)" = 5001000 ] && lmg 001 transcripts | grep -q tr.jsonl && ok "--extend raises the budget above the tokens used, keeps the transcripts and resumes" || bad "extend budget: '$o' $(cat "$LS/001.json")"
+expect "resumed ticket runs again" 0 lmb ls
+o=$(lms 001 --extend 1M); [ $? -ne 0 ] && ok "--extend on a ticket that is not blocked is refused" || bad "extend unblocked: $o"
+lms 001 >/dev/null; [ "$(lmg 001 budget)" = 3000000 ] && [ "$(lmg 001 transcripts)" = '[]' ] && ok "a fresh cw start takes the ticket's limits again" || bad "fresh: $(cat "$LS/001.json")"
+: > "$LM/tr.jsonl"; lmset 001 '{"limit_start":1,"phase":"green"}'
+o=$(lmb ls 2>&1); rc=$?; [ $rc = 2 ] && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && ok "a hook call past the timeout sets blocked-timeout and denies" || bad "timeout (rc=$rc): $o"
+expect "the next edit is denied" 2 lmh Write "{\"file_path\":\"$LW/src/a.py\"}"
+expect "the next read is denied" 2 lmh Read "{\"file_path\":\"$LW/src/a.py\"}"
+expect "the canonical cw review is denied" 2 lmb "python3 \"$P/scripts/cw\" review 001"
+expect "writing the summary is allowed" 0 lmh Write "{\"file_path\":\"$LS/001.stop.md\"}"
+expect "reading the summary is allowed" 0 lmh Read "{\"file_path\":\"$LS/001.stop.md\"}"
+for tool in Agent Grep Glob WebFetch mcp__x__y; do expect "a $tool call past the limit is denied" 2 lmh "$tool" '{}'; done
+expect "the scope guard lets the summary be written" 0 sh -c "echo '$(j "$LW" "$LS/001.stop.md")' | $H pre-edit"
+python3 - "$P/hooks/hooks.json" <<'PY' && ok "one PreToolUse hook runs the limit check for every tool" || bad "hooks.json lacks the catch-all limit hook"
+import json, sys
+pre = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+assert [h["matcher"] for h in pre if any(x["command"].endswith('hook.py" limit') for x in h["hooks"])] == ["*"]
+PY
+expect "cw status is allowed" 0 lmb "python3 \"$P/scripts/cw\" status 001"
+expect "bare cw status is allowed" 0 lmb "cw status 001"
+expect "a command chained after cw status is denied" 2 lmb "cw status 001 && ls"
+for kv in phase=green timeout=999 budget=999999999 limit_start=9999999999 usage_at=9999999999; do
+  o=$(cd "$LM" && python3 "$P/scripts/cw" status set 001 $kv 2>&1); [ $? -ne 0 ] && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && ok "a blocked session cannot lift its limit with $kv" || bad "status set $kv: $o"
+done
+echo y > "$LW/stray.txt"
+expect "stop lets a blocked session stop" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
+rm "$LW/stray.txt"
+lmset 001 '{"phase":"green"}'
+o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 2 ] && echo "$o" | grep -q '001.stop.md' && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && ok "stop past the timeout asks for the summary" || bad "stop timeout (rc=$rc): $o"
+expect "the second stop goes through" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
+lmset 001 '{"phase":"ci-pass"}'
+expect "a finished ticket stops" 0 sh -c "echo '{\"cwd\":\"$LW\"}' | $H stop"
+[ "$(lmg 001 phase)" = '"ci-pass"' ] && ok "a finished ticket is not turned into blocked-timeout at stop" || bad "ci-pass phase: $(lmg 001 phase)"
+for ph in pr ci; do
+  lmset 001 "{\"phase\":\"$ph\"}"
+  o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 2 ] && [ "$(lmg 001 phase)" = '"blocked-timeout"' ] && [ "$(lmg 001 blocked_from)" = "\"$ph\"" ] && ok "stop past the limit at $ph blocks too, and remembers $ph" || bad "stop at $ph (rc=$rc phase=$(lmg 001 phase)): $o"
+done
+lmset 001 '{"phase":"green"}'
+expect "cw status as the first call past the limit is allowed" 0 lmb "cw status 001"
+[ "$(lmg 001 phase)" = '"green"' ] && ok "an allowed call records no block, so the summary is still asked for" || bad "status recorded: $(lmg 001 phase)"
+o=$(lmb ls 2>&1); [ $? = 2 ] && echo "$o" | grep -q '001.stop.md' && ok "the first denied call asks for the summary" || bad "first deny: $o"
+: > "$LM/tr.jsonl"; usage m9 4000000
+lmset 001 "{\"phase\":\"green\",\"limit_start\":$(date +%s),\"usage\":{\"input\":1},\"usage_at\":$(date +%s),\"transcripts\":[\"$LM/tr.jsonl\"]}"
+o=$(echo "{\"cwd\":\"$LW\"}" | $H stop 2>&1); rc=$?; [ $rc = 2 ] && [ "$(lmg 001 phase)" = '"blocked-budget"' ] && ok "stop counts usage again, so an overrun in the last minute is caught" || bad "stop stale usage (rc=$rc phase=$(lmg 001 phase)): $o"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci-pass"}'
+o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q -- '--resume-ci' && ok "a ticket blocked after ci-pass resumes at step 8" || bad "extend ci-pass: '$o'"
+# cw watch: the gh poll must not write back the phase it read before a hook blocked the ticket
+mkdir -p "$T/racebin"; cat > "$T/racebin/gh" <<SH
+#!/bin/sh
+case "\$*" in *'--head ticket/001 '*)
+  python3 -c 'import json; f="$LS/001.json"; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))'
+  echo '[{"number":9,"state":"OPEN","labels":[]}]' ;;
+*) echo '[]' ;;
+esac
+SH
+chmod +x "$T/racebin/gh"; lmset 001 '{"phase":"ci"}'
+(cd "$LM" && PATH="$T/racebin:$PATH" python3 "$P/scripts/cw" watch --once >/dev/null 2>&1)
+[ "$(lmg 001 phase)" = '"blocked-timeout"' ] && [ "$(lmg 001 pr)" = 9 ] && ok "cw watch keeps a block set while it polled gh" || bad "watch race: $(lmg 001 phase)"
+# cw sync and cw run treat a ticket blocked on a limit after its PR as a PR ticket
+mksy "$T/sy35" 0 clean; : > "$RSD/pushes"
+python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))' "$S/.git/coding-workflow/state/001.json"
+o=$(sy); rc=$?
+[ $rc = 0 ] && pushed001 && [ "$(syst phase)" = blocked-timeout ] && ok "sync still handles a ticket blocked on a limit after its PR, and keeps the block" || bad "sync blocked: rc=$rc $o"
+rr; mkdir -p "$RN/.git/coding-workflow/state"; echo '{"ticket":"001","phase":"blocked-budget","blocked_from":"pr"}' > "$RN/.git/coding-workflow/state/001.json"; o=$(rn 003 --once)
+[ "$(nw)" = 1 ] && ok "a blocker blocked on a limit after its PR still unblocks the next wave" || bad "run blocked blocker: $o"
+# a later block (here a sync conflict) never replaces a limit block, or cw start would resume without --extend
+mksy "$T/sy35b" 0 real
+python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); s.update(phase="blocked-timeout", blocked_from="ci"); json.dump(s,open(f,"w"))' "$S/.git/coding-workflow/state/001.json"
+o=$(sy)
+[ "$(syst phase)" = blocked-timeout ] && [ "$(syst blocked_from)" = ci ] && echo "$o" | grep -q -- 'cw start 001 --extend' && ok "a sync conflict keeps the limit block and names --extend" || bad "sync over limit block: $(syst phase) $o"
+python3 - "$P" "$LM" <<'PY' && ok "parallel state writes of one ticket lose nothing" || bad "state writes are not locked"
+import subprocess, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+code = "import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L\nfor i in range(30): L.update(sys.argv[2], '009', **{sys.argv[3] + str(i): i})"
+ps = [subprocess.Popen([sys.executable, "-c", code, sys.argv[1] + "/scripts", sys.argv[2], f"w{w}_"], stderr=subprocess.DEVNULL) for w in range(8)]
+assert [p.wait() for p in ps] == [0] * 8
+assert len(L.load(sys.argv[2], "009")) == 8 * 30 + 1
+PY
+rm -f "$LS/009.json"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci"}'
+o=$(lms 001 --extend 30 | grep ARGS); [ "$o" = "ARGS: --model sonnet --effort medium --advisor opus /code:build 001 --resume-ci" ] && [ "$(lmg 001 timeout)" = 30 ] && [ "$(lmg 001 phase)" = '"ci"' ] && ok "--extend of a ticket blocked at ci resumes step 8 with the new minutes" || bad "extend ci: '$o'"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"pr"}'
+o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q -- '--resume-ci' && [ "$(lmg 001 phase)" = '"ci"' ] && ok "a ticket blocked at pr resumes at step 8" || bad "extend pr: '$o'"
+lmset 001 '{"phase":"blocked-timeout","blocked_from":"ci","spec_verdict":"fail"}'
+o=$(lms 001 --extend 30 | grep ARGS); echo "$o" | grep -q '/code:build 001' && ! echo "$o" | grep -q -- '--resume-ci' && ok "a review that failed on a blocked ticket is fixed by a build, not skipped" || bad "extend spec fail: '$o'"
+lmset 001 '{"spec_verdict":"pass"}'
+python3 - "$P" "$LM" <<'PY' && ok "a later phase moves the resume point of a limit block only to a PR phase" || bad "later phase over a limit block"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+d = sys.argv[2]
+def state(**kw):
+    L.update(d, "009", **kw)
+    s = L.load(d, "009")
+    return s.get("phase"), s.get("blocked_from")
+L.update(d, "009", phase="ci")
+assert state(phase="blocked-timeout") == ("blocked-timeout", "ci")
+for later in ("blocked-sync", "blocked-rebase", "blocked-ci", "fixing", "blocked-budget"):
+    assert state(phase=later) == ("blocked-timeout", "ci"), later
+assert state(phase="ci-pass") == ("blocked-timeout", "ci-pass")
+assert state(phase="merged")[0] == "merged"
+PY
+rm -f "$LS/009.json"
+python3 - "$P" "$LM" <<'PY' && ok "a phase written during the usage recount is the one a limit block remembers" || bad "stale blocked_from"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import cwlib as L
+d = sys.argv[2]
+L.update(d, "009", phase="ci", budget=100, transcripts=[])
+def slow_count(state):
+    L.update(d, "009", phase="ci-pass")
+    return {"input": 500}
+L.usage_total = slow_count
+assert L.limit_hit(d, "009") == "blocked-budget"
+assert L.load(d, "009")["blocked_from"] == "ci-pass"
+PY
+rm -f "$LS/009.json"
+LW="$LM/.worktrees/ticket-002"; lmset 002 '{"limit_start":1}'
+expect "a ticket with no limits is never denied" 0 lmb ls
+[ "$(lmg 002 phase)" = '"queued"' ] && ok "no limits: phase unchanged" || bad "no limits phase: $(lmg 002 phase)"
 # 034: cw codex. A stub node answers the companion's task, status, result and cancel. CX is the job's status, CX_FAIL fails the launch, CX_CANCEL_FAIL the cancel.
 CR="$T/cx"; CW1="$CR/.worktrees/ticket-001"; CXS="$CR/.git/coding-workflow/state"
 git init -qb main "$CR"; git -C "$CR" config user.email t@t; git -C "$CR" config user.name t; mkdir -p "$CR/docs/tickets"
