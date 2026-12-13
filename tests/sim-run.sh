@@ -44,8 +44,12 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   git init -q "$SIM_REPO" && cd "$SIM_REPO" || exit 1
   mkdir -p docs/tickets docs/specs src .github/workflows; echo "# sim" > docs/specs/sim.md; echo "# cw-pilot" > README.md
   printf 'on: pull_request\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps: [{run: ./check}]\n' > .github/workflows/check.yml
-  ticket 001 none "one"; ticket 002 none "two"; ticket 003 none "three"
-  ticket 004 "#001" "four, stacked on 001"; ticket 005 "#002, #003" "five, blocked by 002 and 003"; ticket 006 none "six, added mid-run"
+  if [ -n "${SIM_DAG:-}" ]; then   # fuzz: NNN:#AAA,#BBB ...
+    for t in $SIM_DAG; do ticket "${t%%:*}" "$(echo "${t#*:}" | sed 's/,/, /g')" "fuzz ${t%%:*}"; done
+  else
+    ticket 001 none "one"; ticket 002 none "two"; ticket 003 none "three"
+    ticket 004 "#001" "four, stacked on 001"; ticket 005 "#002, #003" "five, blocked by 002 and 003"; ticket 006 none "six, added mid-run"
+  fi
   [ -n "${SIM_PJ:-}" ] && { mkdir -p .claude-plugin; printf '{\n  "name": "pilot",\n  "version": "0.1.0"\n}\n' > .claude-plugin/plugin.json; }   # a repo with a plugin version
   git add -A && git commit -qm "pilot tickets" && git remote add origin "$SIM_ORIGIN" && git push -q origin main && git fetch -q origin
   SESS=cw-cw-pilot
@@ -275,6 +279,31 @@ sc_limit() { # 002 hits its time limit while CI runs (blocked-timeout, after the
   teardown limit
 }
 
+sc_fuzz() { # seeded random runs (tests/sim/plan.py): SIM_SEEDS="1 2 3" by default; SIM_SEEDS=17 replays one plan
+  local seed
+  for seed in ${SIM_SEEDS:-1 2 3}; do
+    eval "$(python3 "$P/tests/sim/plan.py" "$seed")"
+    setup
+    echo "$FUZZ_CI_FAIL" > "$SIM/ci-fail"; [ -n "$FUZZ_SQUASH" ] && : > "$SIM/squash"; [ -n "$FUZZ_DELETE" ] && : > "$SIM/delete-branches"
+    start_run $FUZZ_FIRST --max "$FUZZ_MAX"; tmux detach-client -s "$SESS" 2>/dev/null
+    until_ 180 any_pr
+    feed | script -qfec "cd $SIM_REPO && python3 $P/scripts/cw run $FUZZ_ADD" "$SIM/second.tty" >/dev/null 2>&1 & disown
+    sleep 3; tmux detach-client -s "$SESS" 2>/dev/null
+    [ "$FUZZ_OUTAGE" != 0 ] && { : > "$SIM/gh-down"; sleep "$FUZZ_OUTAGE"; rm -f "$SIM/gh-down"; }
+    local name="16: fuzz seed $seed ($(echo $FUZZ_ALL | wc -w) tickets, --max $FUZZ_MAX${FUZZ_SQUASH:+, squash}${FUZZ_DELETE:+, deleted branches}${SIM_PJ:+, plugin.json}, outage ${FUZZ_OUTAGE}s)"
+    if until_ 600 merged_all "$FUZZ_ALL"; then
+      summary_check "$name" "$FUZZ_ALL"
+      local over n; over=$(probe starts-over "$FUZZ_MAX"); n=$(echo $FUZZ_ALL | wc -w)
+      [ -z "$over" ] && pinged "cw run: $n/$n merged" && ok "$name: all merged, no start at the limit, done ping" \
+        || bad "$name: started at the limit: '$over'; notes: $(tail -2 "$SIM/notes" | tr '\n' ';')"
+    else
+      bad "$name: merged $(probe merged | wc -w)/$(echo $FUZZ_ALL | wc -w); open $(probe open-prs); phases $(probe phases); log: $(tail -4 "$SIM_REPO/.git/coding-workflow/state/run.log" | tr '\n' ' ')"
+    fi
+    unset SIM_DAG SIM_FLAKY SIM_CRASH SIM_FAIL_WT SIM_SLOW SIM_PJ
+    teardown "fuzz-$seed"
+  done
+}
+
 sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the others go on, and 002 starts again
   setup
   export SIM_FAIL_WT=002
@@ -293,11 +322,11 @@ sc_failstart() { # scenario 5: 002's cw start fails once (git worktree add); the
   teardown failstart
 }
 
-for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit}"; do
+for s in "${@:-max2 full failstart afk reboot conflict squash plugin outage ci limit fuzz}"; do
   for x in $s; do
     case $x in
-      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
-      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit ...]"; exit 2 ;;
+      max2) sc_max 2 ;; max3) sc_max 3 ;; full) sc_full ;; failstart) sc_failstart ;; afk) sc_afk ;; reboot) sc_reboot ;; conflict) sc_conflict ;; fuzz) sc_fuzz ;; squash) sc_squash ;; plugin) sc_plugin ;; outage) sc_outage ;; ci) sc_ci ;; limit) sc_limit ;;
+      *) echo "usage: bash tests/sim-run.sh [max2|max3|full|failstart|afk|reboot|conflict|squash|plugin|outage|ci|limit|fuzz ...]"; exit 2 ;;
     esac
   done
 done

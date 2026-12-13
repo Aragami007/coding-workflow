@@ -460,6 +460,15 @@ def restack(n):
         sys.exit(f"cw: origin/{branch} has commits that {branch} lacks (someone pushed). Nothing changed; merge or reset first.")
     pr_url = lambda: next(iter(L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], root, [])), {}).get("url", "no open PR")
     already = anc(m, old) and (not blocker or anc(blocker, m) or not anc(blocker, old))
+    refs = [r for r in (oid and rev(oid), rev(f"origin/ticket/{b}"), rev(f"ticket/{b}")) if r]
+    mine = set(git("rev-list", old, f"^{m}")[1].split())
+    theirs = set(git("rev-list", *refs, f"^{m}")[1].split()) if refs else set()
+    targets = next(iter(L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName", "--limit", "1"], root, [])), {}).get("baseRefName")
+    if not already and not (mine & theirs) and targets != f"ticket/{b}":
+        # started from main after the blocker merged (cw start bases it on main): nothing of the blocker's own to move (sim-run)
+        print(f"cw: {branch} is not stacked on blocker {b}: it started from main after {b} merged. Nothing to restack; "
+              f"cw sync merges main into its PR when it falls behind.")
+        return
     if not already:
         if not blocker:
             sys.exit(f"cw: cannot find the tip of blocker {b}; fetch it, then rerun")

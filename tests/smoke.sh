@@ -1307,6 +1307,12 @@ echo new > "$W2/new.txt"; o=$(rs 002); rc=$?; rm "$W2/new.txt"
 git -C "$W2" switch -q -c side; echo s > "$W2/s"; git -C "$W2" add s; git -C "$W2" commit -qm side; git -C "$W2" switch -q ticket/002; git -C "$W2" merge -q --no-ff -m "merge side" side
 OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -q 'merge commits' && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack refuses a ticket history with merge commits" || bad "restack merges: rc=$rc $o"
+# sim-run 2: a ticket started from main after its blocker merged is not stacked: restack has nothing to do (a session that ran
+# it, as the build skill says for a merged blocker, stopped on "holds commits of origin/main")
+mkrs "$T/rs10" 0; git -C "$W2" reset -q --hard origin/main; echo c > "$W2/c"; git -C "$W2" add c; git -C "$W2" commit -qm c; git -C "$W2" push -q -f origin ticket/002
+echo z > "$S/z"; git -C "$S" add z; git -C "$S" commit -qm "main moves"; git -C "$S" push -q origin main; git -C "$S" fetch -q origin
+echo '[{"number":9,"url":"u","baseRefName":"main"}]' > "$RSD/open"; : > "$RSD/pushes"; OLDH=$(git -C "$W2" rev-parse HEAD); o=$(rs 002); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q 'not stacked' && [ "$(git -C "$W2" rev-parse HEAD)" = "$OLDH" ] && [ ! -s "$RSD/pushes" ] && ok "restack of a ticket started from main after its blocker merged does nothing and exits 0" || bad "restack not stacked: rc=$rc $o"
 # the blocker advanced after 002 started: its own commits are still the only ones replayed
 mkrs "$T/rs9" 0; git -C "$S" worktree add -q "$T/rs9b" -b adv "$(cat "$RSD/b_oid")"; echo late > "$T/rs9b/late"; git -C "$T/rs9b" add late; git -C "$T/rs9b" commit -qm late
 git -C "$T/rs9b" rev-parse HEAD > "$RSD/b_oid"; git -C "$S" fetch -q "$T/rs9b" adv   # the merged PR's head is a commit 002 never had
@@ -1731,6 +1737,18 @@ rm -f "$T/gwc"; o=$(cd "$RN" && CW_GH_WAIT=20 PATH="$GW:$PATH" python3 "$P/scrip
 [ $rc = 0 ] && [ "$(cat "$T/gwc")" = 3 ] && ok "need_gh waits out a passing GitHub error, then goes on" || bad "need_gh transient (rc=$rc): $o"
 rm -f "$T/gwc"; o=$(cd "$RN" && GWN=99 CW_GH_WAIT=1 PATH="$GW:$PATH" python3 "$P/scripts/cw" issues 2>&1); rc=$?
 [ $rc != 0 ] && echo "$o" | grep -qi 'unreachable' && ! echo "$o" | grep -q 'insecure-storage' && ok "a GitHub outage is reported as unreachable, not as a missing token" || bad "need_gh outage (rc=$rc): $o"
+# sim-run 2: a blocker merged after this checkout last fetched: the fingerprint base must not depend on that fetch
+# (a plugin repo's stacked ticket looped on "the review is stale" as other processes fetched between cw review and cw pr)
+FB=$T/fb; git init -q --bare -b main "$FB.git"; git clone -q "$FB.git" "$FB" 2>/dev/null; git -C "$FB" config user.email t@t; git -C "$FB" config user.name t
+mkdir -p "$FB/docs/tickets"; printf '# 001: a\nBlocked by: none\nBuilder: claude\n' > "$FB/docs/tickets/001-a.md"; printf '# 002: b\nBlocked by: #001\nBuilder: claude\n' > "$FB/docs/tickets/002-b.md"
+git -C "$FB" add -A; git -C "$FB" commit -qm t; git -C "$FB" push -q origin HEAD:main 2>/dev/null; git -C "$FB" branch -q -M main; git -C "$FB" fetch -q origin
+git -C "$FB" switch -qc ticket/001; echo a > "$FB/a"; git -C "$FB" add a; git -C "$FB" commit -qm a; git -C "$FB" push -q origin ticket/001; git -C "$FB" switch -q main
+git -C "$FB" worktree add -q -b ticket/002 "$FB/.worktrees/ticket-002" ticket/001; echo b > "$FB/.worktrees/ticket-002/b"; git -C "$FB/.worktrees/ticket-002" add b; git -C "$FB/.worktrees/ticket-002" commit -qm b
+git clone -q "$FB.git" "$FB.o"; git -C "$FB.o" -c user.email=o@o -c user.name=o merge -q --no-ff -m "Merge 001" origin/ticket/001; git -C "$FB.o" push -q origin main   # merged on GitHub; $FB has not fetched
+mkdir -p "$T/fbbin"; printf '#!/bin/sh\ncase "$*" in *"--head ticket/001"*) echo "[{\\"number\\": 1, \\"state\\": \\"MERGED\\", \\"headRefOid\\": \\"%s\\", \\"baseRefName\\": \\"main\\"}]";; *) echo "[]";; esac\n' "$(git -C "$FB" rev-parse ticket/001)" > "$T/fbbin/gh"; chmod +x "$T/fbbin/gh"
+fbb() { PATH="$T/fbbin:$PATH" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cwlib as L; print(L.fingerprint_base(sys.argv[2], "002"))' "$P/scripts" "$FB/.worktrees/ticket-002"; }
+A=$(fbb); git -C "$FB" fetch -q origin; B=$(fbb)
+[ -n "$A" ] && [ "$A" = "$B" ] && ok "the fingerprint base of a ticket whose blocker just merged is the same before and after a fetch" || bad "fingerprint base moved with a fetch: $A then $B"
 # sim-run 2: a stacked branch with no commit yet points at its blocker's tip; once a merge commit brings that tip into main,
 # the stacked ticket is still unmerged (it was counted merged and dropped from the loop)
 RM=$T/rnm; git clone -q "$RN" "$RM"; git -C "$RM" config user.email t@t; git -C "$RM" config user.name t

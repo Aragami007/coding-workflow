@@ -626,7 +626,13 @@ def fingerprint_base(root, n):
     """The commit a ticket's fingerprint and review are taken against: merge-base(origin/<base>, HEAD), as CI computes it
     (origin/main for a PR into main, origin/ticket/MMM for a stacked PR). Without that remote ref: the review base."""
     t = ticket_of(root)
-    rc, out = sh(["git", "merge-base", f"origin/{base_branch(t[2] if t else root, n)}", "HEAD"], root)
+    main_root = t[2] if t else root
+    b = base_branch(main_root, n)
+    if b == "main":  # a blocker counted merged (gh) whose tip this branch holds but origin/main lacks: fetch, or the base moves
+        tips = [_rev(root, f"{w}ticket/{x.zfill(3)}") for x in blockers_of(main_root, n, ticket_text(main_root, n) or "") for w in ("origin/", "")]
+        if any(x and _is_ancestor(root, x, "HEAD") and not _is_ancestor(root, x, "origin/main") for x in tips):
+            fetch(root, "main")  # still missing after it: a squash merge, which cw restack handles (sim-run)
+    rc, out = sh(["git", "merge-base", f"origin/{b}", "HEAD"], root)
     return out if rc == 0 and out else review_base(root, n)
 
 
