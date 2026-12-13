@@ -103,6 +103,7 @@ Enforced every time:
 - **Deny rules:** `.env*`, secrets, generated folders, lockfiles, dependency folders, `gh pr merge` and `git push` to `main`.
 - **Sandbox:** `/sandbox` on for build sessions, confining shell commands, including Codex launched through the plugin, at the OS level (confirmed in phase 0).
 - **Codex review gate:** off unless you're watching. It can burn quota in long loops.
+- **Sandbox probe:** `cw doctor --sandbox`, run by you outside the sandbox, builds a scratch repo with `setup.py` and starts one headless Claude session in it, so the template's settings apply. Stand-ins for `cw`, the Codex companion and `gh pr create` (at paths or names the exclusions match), and a `git push` to a scratch remote, must each write outside the sandbox. Each command has the form the skills call, and a subcommand the workflow needs is probed even when the template lost its exclusion. A write outside the repo, to `.git/config` and to `~/.ssh` must fail, after `cw` showed it can write there itself; `gh auth status` must work. `cw` judges each probe from the files and exit codes left behind, never from the session's reply. A pass records the Claude Code version in `~/.config/coding-workflow/sandbox-probed`; plain `cw doctor` suggests the probe when the installed version differs. `tests/e2e.sh real` runs it first.
 
 Set outside the plugin, once:
 

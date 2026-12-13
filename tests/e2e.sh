@@ -129,6 +129,8 @@ NODE
   chmod +x "$T/bin/claude" "$T/bin/node" "$T/bin/uv" "$T/bin/codex"
 else
   [ -n "$REAL_CLAUDE" ] || { echo "FAIL claude not found on PATH" >&2; exit 1; }
+  # first, while gh and claude on PATH are still the real ones: a moved sandbox boundary would fail the build below
+  python3 "$P/scripts/cw" doctor --sandbox || { echo "e2e real: FAIL cw doctor --sandbox"; exit 1; }
   echo "fixture: $T   (watch: tail -f $T/claude.json)"
 fi
 export PATH=$T/bin:$PATH

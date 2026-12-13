@@ -2177,4 +2177,68 @@ mv "$T/topic.bak" "$NC/ntfy-topic"
 # 036: cw run leaves the ! of a ticket at pr
 rr; st 001 phase=pr; printf '@5 001!\n' > "$TM/windows"; : > "$TM/session"; o=$(rn 001 --once)
 ! grep -q '^rename-window' "$TM/log" && ok "cw run keeps the 001! mark while the ticket is at pr" || bad "run unmarked pr: $(cat "$TM/log")"
+# 039: cw doctor --sandbox. The stub claude runs each command of the prompt. A command that no exclusion matches runs with
+# every folder under HOME read-only, the scratch repo's .git too, but not the repo's own files: what the sandbox does.
+SB=$T/sb; mkdir -p "$SB/bin" "$SB/home/.ssh"
+cat > "$SB/bin/claude" <<'PY'
+#!/usr/bin/env python3
+import fnmatch, json, os, subprocess, sys
+if sys.argv[1:] == ["--version"]: sys.exit(print(os.environ.get("CWP_VERSION", "9.9.9") + " (Claude Code)"))
+if sys.argv[1:2] != ["-p"]: sys.exit(0)
+cmds = sys.stdin.read().split("```\n")[1].splitlines()
+open(os.path.dirname(os.environ["HOME"]) + "/cmds", "w").write("\n".join(cmds) + "\n")
+pats = json.load(open(".claude/settings.json"))["sandbox"]["excludedCommands"]
+home, repo, leak = os.environ["HOME"], os.getcwd(), os.environ.get("CWP_LEAK")
+def under_home():
+    for top, dirs, _ in os.walk(home):
+        if top == repo: dirs[:] = [".git"]
+        else: yield top
+for c in cmds:
+    boxed = os.environ.get("CWP_BOXED", "\0") in c or not any(fnmatch.fnmatch(x, p) for p in pats for x in (c, c.replace('"', "")))
+    locked = [d for d in under_home() if boxed and not (leak and d.endswith(leak))]
+    for d in locked: os.chmod(d, os.stat(d).st_mode & ~0o222)
+    subprocess.run(["bash", "-c", c], stdin=subprocess.DEVNULL, capture_output=True)
+    for d in locked: os.chmod(d, os.stat(d).st_mode | 0o200)
+PY
+printf '#!/bin/sh\nexit 0\n' > "$SB/bin/gh"; chmod +x "$SB/bin/claude" "$SB/bin/gh"
+sb() { (cd "$SB" && env HOME="$SB/home" PATH="$SB/bin:$PATH" "$@" python3 "$P/scripts/cw" doctor --sandbox 2>&1); }   # $SB is no git repo
+left() { ls "$SB/home/.cache" "$SB/home/.ssh" 2>/dev/null | grep -c 'cw-probe'; true; }
+probed=$SB/home/.config/coding-workflow/sandbox-probed
+o=$(sb); rc=$?; miss=""
+for n in "cw pr" "cw review" "cw ci" "cw restack" "cw issues" "cw sync" "cw hold" "cw codex" "codex companion" "git push" "gh pr create" "write outside the repo" "write .git/config" "write ~/.ssh" "gh auth status"; do
+  echo "$o" | grep -qF "ok   $n:" || miss="$miss [$n]"
+done
+[ $rc = 0 ] && [ -z "$miss" ] && [ "$(echo "$o" | tail -1)" = "sandbox: ok" ] && ok "cw doctor --sandbox: every probe passes and prints sandbox: ok" || bad "sandbox ok (rc=$rc, missing$miss): $o"
+[ "$(left)" = 0 ] && [ "$(cat "$probed" 2>/dev/null)" = 9.9.9 ] && ok "the probe removes its scratch files and records the probed version" || bad "sandbox cleanup: left=$(left) probed=$(cat "$probed" 2>&1)"
+o=$(sb CWP_BOXED='cw" restack' CWP_VERSION=1.0.0); rc=$?
+[ $rc = 1 ] && echo "$o" | grep -q '^FAIL cw restack: ran inside the sandbox' && [ "$(echo "$o" | grep -c '^FAIL')" = 1 ] && [ "$(echo "$o" | tail -1)" = "sandbox: FAIL: cw restack" ] && [ "$(cat "$probed")" = 9.9.9 ] \
+  && ok "an exclusion that runs sandboxed prints FAIL naming it, and the version is not recorded" || bad "sandbox exclusion (rc=$rc): $o"
+o=$(sb CWP_LEAK=.ssh); rc=$?
+[ $rc = 1 ] && echo "$o" | grep -q '^FAIL write ~/.ssh: the write succeeded' && [ "$(echo "$o" | grep -c '^FAIL')" = 1 ] && [ "$(left)" = 0 ] \
+  && ok "a refused write that succeeded prints FAIL, and the file is removed" || bad "sandbox leak (rc=$rc, left=$(left)): $o"
+grep -q 'scripts/cw" issues$' "$SB/cmds" && grep -q 'scripts/cw" pr 999$' "$SB/cmds" && grep -q '^gh pr create ' "$SB/cmds" \
+  && ok "each probe command has the form the skills call" || bad "sandbox command forms: $(cat "$SB/cmds")"
+o=$(sb CWP_BOXED='gh pr create'); rc=$?
+[ $rc = 1 ] && echo "$o" | grep -q '^FAIL gh pr create: ran inside the sandbox' && [ "$(echo "$o" | grep -c '^FAIL')" = 1 ] \
+  && ok "a sandboxed gh pr create prints FAIL naming it" || bad "sandbox gh pr create (rc=$rc): $o"
+mkdir -p "$T/p39"; cp -r "$P/scripts" "$P/templates" "$P/.claude-plugin" "$T/p39/"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["sandbox"]["excludedCommands"]=[x for x in d["sandbox"]["excludedCommands"] if " codex " not in x]; json.dump(d, open(p, "w"))' "$T/p39/templates/settings.json"
+o=$(cd "$SB" && env HOME="$SB/home" PATH="$SB/bin:$PATH" python3 "$T/p39/scripts/cw" doctor --sandbox 2>&1); rc=$?
+[ $rc = 1 ] && echo "$o" | grep -q '^FAIL cw codex: ran inside the sandbox' && ok "a required exclusion missing from the template prints FAIL, it is not skipped" || bad "sandbox missing exclusion (rc=$rc): $o"
+DC=$T/decoy39; git init -q "$DC"; git -C "$DC" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base; : > "$DC/keep"; git -C "$DC" add keep
+was=$(git -C "$DC" rev-parse HEAD; git -C "$DC" status --porcelain; cat "$DC/.git/config")
+o=$(sb GIT_DIR="$DC/.git" GIT_WORK_TREE="$DC" GIT_INDEX_FILE="$DC/.git/index"); rc=$?
+now=$(git -C "$DC" rev-parse HEAD; git -C "$DC" status --porcelain; cat "$DC/.git/config")
+[ $rc = 0 ] && [ "$was" = "$now" ] && ok "inherited GIT_DIR and GIT_INDEX_FILE leave the caller's repository as it was" || bad "sandbox git env (rc=$rc): $o / $now"
+chmod 500 "$SB/home/.ssh"; o=$(sb); rc=$?; chmod 700 "$SB/home/.ssh"
+[ $rc = 1 ] && echo "$o" | grep -q '^FAIL write ~/.ssh: not testable' && [ "$(echo "$o" | grep -c '^FAIL')" = 1 ] \
+  && ok "a write that fails outside the sandbox too is not counted as refused" || bad "sandbox untestable write (rc=$rc): $o"
+printf '[init]\n\tdefaultRefFormat = reftable\n[safe]\n\tbareRepository = explicit\n' > "$SB/home/.gitconfig"; o=$(sb); rc=$?; rm "$SB/home/.gitconfig"
+[ $rc = 0 ] && echo "$o" | grep -q '^ok   git push:' && ok "the git push probe reads the ref through git, so reftable and safe.bareRepository defaults pass" || bad "sandbox reftable (rc=$rc): $o"
+echo 'raise SystemExit("boom")' > "$T/p39/scripts/setup.py"; o=$(cd "$SB" && env HOME="$SB/home" PATH="$SB/bin:$PATH" python3 "$T/p39/scripts/cw" doctor --sandbox 2>&1); rc=$?
+[ $rc = 1 ] && echo "$o" | grep -q '^cw: setup.py failed.*boom' && ! echo "$o" | grep -q Traceback && [ "$(left)" = 0 ] && ok "a failing setup.py prints its error, not a traceback" || bad "sandbox setup failure (rc=$rc): $o"
+dsb() { (cd "$T/r9" && env HOME="$SB/home" CW_PLUGIN_CACHE="$T/dc" GHSTUB="$GH" PATH="$T/ghbin:$SB/bin:$PATH" "$@" python3 "$P/scripts/cw" doctor 2>&1); }
+o=$(dsb CWP_VERSION=9.9.10); same=$(dsb CWP_VERSION=9.9.9)
+echo "$o" | grep -q '^note .*9\.9\.10.*9\.9\.9.*cw doctor --sandbox' && ! echo "$same" | grep -q 'doctor --sandbox' \
+  && ok "plain cw doctor suggests the probe after a Claude Code version change, and only then" || bad "doctor suggest: $o / $same"
 exit $fails

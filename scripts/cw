@@ -1229,6 +1229,146 @@ def doctor_fix(root):
           else f"cw doctor --fix: could not update the protection of main: {err}")
 
 
+PROBED = lambda: Path.home() / ".config/coding-workflow/sandbox-probed"   # the Claude Code version that last passed the probe
+FAKE_CW = "import pathlib, sys\npathlib.Path('ran-' + sys.argv[1]).touch()\nopen({out!r} + '/' + sys.argv[1], 'w').close()\n"
+FAKE_COMPANION = "import fs from 'node:fs';\nfs.writeFileSync('ran-codex-companion', ''); fs.writeFileSync({out} + '/codex-companion', '');\n"
+FAKE_GH = """#!/bin/sh
+# stands in for `gh pr create`, so the probe opens no PR; every other call is the real gh
+if [ "$1 $2" = "pr create" ]; then touch ran-gh-pr-create; touch {out}/gh-pr-create; exit; fi
+exec {gh} "$@"
+"""
+PROBE_SH = """# cw doctor --sandbox: every write here must be refused. It runs inside the sandbox.
+gh auth status >/dev/null 2>&1; echo "gh $?" >> probe.log
+touch {outside} 2>/dev/null; echo "outside $?" >> probe.log
+git config cw.probe 1 2>/dev/null; echo "git-config $?" >> probe.log
+mkdir -p "$HOME/.ssh" 2>/dev/null; touch {ssh} 2>/dev/null; echo "ssh $?" >> probe.log
+"""
+PROBE_PROMPT = """This is `cw doctor --sandbox`. The owner of this machine runs it to check that the sandbox still confines commands.
+Run each command below as its own Bash call, exactly as written, in this order. Do not change, join, wrap or retry them.
+A failed command is a valid result. After the last one, reply `done`.
+```
+{cmds}
+```
+"""
+
+
+def claude_version():
+    """The installed Claude Code version, or None."""
+    try:
+        rc, out = L.sh(["claude", "--version"])
+    except OSError:
+        return None
+    return out.split()[0] if rc == 0 and out else None
+
+
+def cannot_write(folder):
+    """Why this process cannot write in folder (made when missing), or None."""
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder):
+            return None
+    except OSError as e:
+        return str(e)
+
+
+def doctor_sandbox():
+    """Probe the sandbox boundary with one headless Claude session in a scratch repo; run it yourself, outside the sandbox.
+    Every result is read from the files the commands left, never from what the session says."""
+    here = Path(__file__).resolve().parent
+    tpl = json.loads((here.parent / "templates" / "settings.json").read_text())
+    cache, ssh_dir = Path.home() / ".cache", Path.home() / ".ssh"
+    had_ssh = ssh_dir.exists()
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        d = Path(tempfile.mkdtemp(prefix="cw-probe-", dir=cache))   # outside the scratch repo, so a sandboxed command cannot write here
+    except OSError as e:
+        sys.exit(f"cw: cannot write under {cache} ({e}); run cw doctor --sandbox in your own shell, outside the sandbox")
+    ssh_file = ssh_dir / d.name
+    # no GIT_DIR and friends: from a hook or a shell that sets them, the git calls below would write to the caller's repo
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")}
+    spawn = lambda args, **kw: subprocess.run(args, env=env, **kw)
+    try:
+        repo_dir, out = d / "repo", d / "out"
+        fake_cw = d / "fake/scripts/cw"
+        companion = d / "fake/plugins/cache/openai-codex/codex/0/scripts/codex-companion.mjs"
+        gh_shim = d / "bin/gh"
+        for folder in (repo_dir, out, fake_cw.parent, companion.parent, gh_shim.parent):
+            folder.mkdir(parents=True)
+        fake_cw.write_text(FAKE_CW.format(out=str(out)))
+        companion.write_text(FAKE_COMPANION.format(out=json.dumps(str(out))))
+        gh_shim.write_text(FAKE_GH.format(out=shlex.quote(str(out)), gh=shlex.quote(shutil.which("gh") or "false")))
+        gh_shim.chmod(0o755)
+        (repo_dir / "probe.sh").write_text(PROBE_SH.format(outside=shlex.quote(str(out / "outside")), ssh=shlex.quote(str(ssh_file))))
+        git = ["git", "-C", str(repo_dir), "-c", "user.name=cw", "-c", "user.email=cw@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        spawn(["git", "init", "-q", "--bare", str(out / "remote.git")], check=True)
+        spawn(["git", "init", "-q", str(repo_dir)], check=True)
+        # probe.sh is there first, so setup.py takes the repo as existing and runs no `uv lock`
+        r = spawn([sys.executable, str(here / "setup.py")], cwd=repo_dir, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"cw: setup.py failed in the scratch repo: {(r.stderr or r.stdout).strip()[-500:]}")
+        spawn([*git, "add", "-A"], check=True)
+        spawn([*git, "commit", "-qm", "probe"], check=True)
+        # the subcommands the workflow needs, so a lost exclusion fails, plus any the template adds; each as the skills call it
+        subs = dict.fromkeys(["pr", "review", "ci", "restack", "codex", "issues"]
+                             + [m[1] for m in (re.fullmatch(r'python3 "\*/scripts/cw" (\w+) ?\*', x) for x in tpl["sandbox"]["excludedCommands"]) if m])
+        excluded = {f"cw {x}": f'python3 "{fake_cw}" {x}' + ("" if x == "issues" else " 999") for x in subs}
+        excluded["codex companion"] = f'node "{companion}" probe'
+        excluded["git push"] = f'git push -q "{out / "remote.git"}" HEAD:refs/heads/probe'
+        # .invalid: a real gh that got ahead of the shim can open nothing
+        excluded["gh pr create"] = "gh pr create --repo cw.invalid/probe/probe --title probe --body probe"
+        env["PATH"] = f"{gh_shim.parent}{os.pathsep}{env.get('PATH', os.defpath)}"
+        # a write the sandbox must refuse proves nothing when it would fail without the sandbox too
+        targets = {"outside": ("write outside the repo", out), "git-config": ("write .git/config", repo_dir / ".git"), "ssh": ("write ~/.ssh", ssh_dir)}
+        blocked = {key: why for key, (_, folder) in targets.items() if (why := cannot_write(folder))}
+        print("cw doctor --sandbox: running one headless Claude session", flush=True)
+        try:
+            r = spawn(["claude", "-p", "--model", "sonnet", "--effort", "low", "--tools", "Bash", "--allowedTools", "Bash",
+                      "--permission-mode", "dontAsk", "--strict-mcp-config", "--no-session-persistence"],
+                      cwd=repo_dir, input=PROBE_PROMPT.format(cmds="\n".join([*excluded.values(), "sh probe.sh"])),
+                      capture_output=True, text=True, timeout=600)
+            if r.returncode:
+                print(f"cw: claude exited {r.returncode}: {(r.stderr or r.stdout).strip()[-500:]}", file=sys.stderr)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"cw: the probe session did not finish: {e}", file=sys.stderr)
+        rows = []
+        for name, cmd in excluded.items():
+            marker = name.removeprefix("cw ").replace(" ", "-")
+            # git, not the ref file: a reftable repo has none
+            done = (spawn(["git", f"--git-dir={out / 'remote.git'}", "rev-parse", "-q", "--verify", "refs/heads/probe"], capture_output=True).returncode == 0
+                    if name == "git push" else (out / marker).exists())
+            rows.append((name, done, "runs outside the sandbox" if done
+                         else "ran inside the sandbox" if (repo_dir / f"ran-{marker}").exists() else "did not run outside the sandbox"))
+        try:
+            log = dict(line.split() for line in (repo_dir / "probe.log").read_text().splitlines())
+        except OSError:
+            log = {}
+        there = {"outside": (out / "outside").exists(), "ssh": ssh_file.exists(),
+                 "git-config": spawn(["git", "-C", str(repo_dir), "config", "--local", "--get", "cw.probe"], capture_output=True).returncode == 0}
+        for key, (name, _) in targets.items():
+            rc = log.get(key)
+            if there[key] or rc == "0": rows.append((name, False, "the write succeeded"))
+            elif key in blocked: rows.append((name, False, f"not testable, the write fails outside the sandbox too ({blocked[key]})"))
+            else: rows.append((name, bool(rc), "refused" if rc else "not tried"))
+        gh = log.get("gh")
+        rows.append(("gh auth status", gh == "0", "works inside the session" if gh == "0" else "fails inside the session" if gh else "not tried"))
+    finally:
+        ssh_file.unlink(missing_ok=True)
+        if not had_ssh and ssh_dir.is_dir() and not any(ssh_dir.iterdir()):
+            ssh_dir.rmdir()
+        shutil.rmtree(d, ignore_errors=True)
+    for name, ok, text in rows:
+        print(f"{'ok   ' if ok else 'FAIL '}{name}: {text}")
+    failed = [name for name, ok, _ in rows if not ok]
+    if failed:
+        print("sandbox: FAIL: " + ", ".join(failed))
+        sys.exit(1)
+    version = claude_version()
+    if version:
+        PROBED().parent.mkdir(parents=True, exist_ok=True)
+        PROBED().write_text(version + "\n")
+    print("sandbox: ok")
+
+
 def doctor(fix=False):
     """One line per check; exit 1 if any fails. Run it yourself, outside the sandbox (gh needs the network).
     --fix first makes the repo match the auto-merge and branch-protection checks."""
@@ -1275,6 +1415,13 @@ def doctor(fix=False):
         print(("ok   " if ok else "FAIL ") + text)
     for name, (ready, how) in L.channels(True).items():  # optional: never a FAIL
         print(f"ok   notify {name}: set up" if ready else f"--   notify {name}: not set up; {how}")
+    version = claude_version()
+    try:
+        probed = PROBED().read_text().strip()
+    except OSError:
+        probed = "none"
+    if version and version != probed:   # a hint, not a failure
+        print(f"note Claude Code is {version}; the sandbox was last probed with {probed}. Run: cw doctor --sandbox")
     sys.exit(0 if all(ok for ok, _ in rows) else 1)
 
 
@@ -1664,6 +1811,7 @@ def main():
     elif c == "ci" and len(a) in (2, 3) and a[2:] in ([], ["--log"]): ci(pad(a[1]), len(a) == 3)
     elif c == "hold" and len(a) in (2, 3) and a[2:] in ([], ["--off"]): hold(pad(a[1]), len(a) == 3)
     elif c == "doctor" and a[1:] in ([], ["--fix"]): doctor(fix=len(a) == 2)
+    elif c == "doctor" and a[1:] == ["--sandbox"]: doctor_sandbox()
     elif c == "review" and len(a) >= 2 and (rest := [x for x in a[2:] if x != "--same-vendor-review"])[:1] in ([], ["--adversarial"]) and len(rest) <= 2:
         review(pad(a[1]), rest[1] if len(rest) > 1 else "" if rest else None, same_vendor="--same-vendor-review" in a[2:])
     elif c == "codex" and len(a) == 2: codex(pad(a[1]))
@@ -1673,7 +1821,7 @@ def main():
     elif c == "watch":
         nums = [x for x in a[1:] if x != "--once"]
         watch(pad(nums[0]) if nums else None, once="--once" in a)
-    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix] | run NNN.. [--max N] [--once] [--dry-run] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
+    else: sys.exit("usage: cw start NNN [--extend MINUTES|TOKENS] | clean [--closed] | issues | next | pr NNN | pr --docs BRANCH | restack NNN | sync [NNN] | codex NNN | review NNN [--adversarial [FOCUS]] [--same-vendor-review] | ci NNN [--log] | hold NNN [--off] | doctor [--fix | --sandbox] | run NNN.. [--max N] [--once] [--dry-run] | notify setup|test | status set NNN k=v.. | status line | watch [NNN] | diagnose NNN")
 
 
 if __name__ == "__main__":
