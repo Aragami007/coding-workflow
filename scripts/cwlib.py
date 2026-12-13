@@ -427,15 +427,23 @@ def stack_ref(main_root, b):
     return None
 
 
+def _merged_into(root, tip, m):
+    """Did a merge bring commit `tip` into branch `m`? It is an ancestor of m but not on m's first-parent line: a tip on that
+    line is a commit of m itself, which is where a just-started ticket branch points before its first commit."""
+    if not (tip and _rev(root, m) and _is_ancestor(root, tip, m)):
+        return False
+    return tip not in sh(["git", "rev-list", "--first-parent", m], root)[1].split()
+
+
 def _unmerged_ref(main_root, b, offline=False):
     """The branch of blocker b while its PR is not merged, else None.
-    Merged is read from git first (blocker tip is in main or origin/main), so the
-    answer holds inside the sandbox, where gh may have no token; gh covers squash merges."""
+    Merged is read from git first (a merge commit brought the blocker's tip into main or origin/main), so the
+    answer holds inside the sandbox, where gh may have no token; gh covers squash, rebase and fast-forward merges."""
     ref = stack_ref(main_root, b)
     if not ref:
         return None
     tip = _rev(main_root, ref)
-    if tip and any(_rev(main_root, m) and _is_ancestor(main_root, tip, m) for m in ("origin/main", "main")):
+    if any(_merged_into(main_root, tip, m) for m in ("origin/main", "main")):
         return None
     if offline:  # no gh: a squash merge is known only from the state file
         return None if load(main_root, b).get("merged") or load(main_root, b).get("phase") == "merged" else ref

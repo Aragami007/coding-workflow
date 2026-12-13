@@ -15,11 +15,11 @@ The vendor that writes a ticket's code, set per ticket by its `Builder:` line: `
 _Avoid_: implementer, coder
 
 **Reviewer**:
-The vendor that did not build a ticket and reviews its diff. `cw review NNN` picks it from the ticket's builder: Codex for a Claude build, a headless Claude with the `reviewer` agent's rules for a Codex build.
+The vendor that reviews a ticket's diff in a fresh context. By default the builder's own vendor: a headless Claude with the `reviewer` agent's rules for a Claude build, Codex for a Codex build. `cw review NNN --cross-vendor` picks the other one.
 _Avoid_: checker, auditor
 
 **Cross-vendor review**:
-The review of a ticket's diff by the vendor that did not build it; required before a PR unless the user types `--same-vendor-review`.
+The review of a ticket's diff by the vendor that did not build it. Optional: only when the user asks, with `cw start NNN --cross-vendor-review` or `cw review NNN --cross-vendor`, because it spends the other vendor's quota.
 _Avoid_: code review, peer review
 
 **Advisor**:
@@ -80,7 +80,7 @@ A hash of a ticket's own diff against its Review base (three lines of context, n
 _Avoid_: hash, checksum, patch id
 
 **Spec compliance**:
-The cross-vendor reviewer's verdict that a ticket's diff does what its Delivers, May edit and Check, and its spec, say. It ends the review as one line, `spec: pass` or `spec: fail: <reasons>`; `cw review` records it with the fingerprint, and `cw pr` puts `Spec compliance: pass <fingerprint>` or `Spec compliance: fail: <reasons>` in the PR body. A fail goes to `fixing` and, after 1 fix attempt, to `blocked-review`.
+The reviewer's verdict that a ticket's diff does what its Delivers, May edit and Check, and its spec, say. It ends the review as one line, `spec: pass` or `spec: fail: <reasons>`; `cw review` records it with the fingerprint, and `cw pr` puts `Spec compliance: pass <fingerprint>` or `Spec compliance: fail: <reasons>` in the PR body. A fail goes to `fixing` and, after 1 fix attempt, to `blocked-review`.
 _Avoid_: approval, sign-off
 
 **Targeted re-review**:
