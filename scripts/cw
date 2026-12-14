@@ -485,7 +485,9 @@ def restack(n):
     mine = set(git("rev-list", old, f"^{m}")[1].split())
     theirs = set(git("rev-list", *refs, f"^{m}")[1].split()) if refs else set()
     targets = next(iter(L.gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", "baseRefName", "--limit", "1"], root, [])), {}).get("baseRefName")
-    if not already and not (mine & theirs) and targets != f"ticket/{b}":
+    fork = git("merge-base", old, m)[1]  # a ticket started from main forks from main's own line; a stacked one from the blocker
+    on_main = bool(fork) and fork in git("rev-list", "--first-parent", m)[1].split()
+    if not already and on_main and not (mine & theirs) and targets != f"ticket/{b}":
         # started from main after the blocker merged (cw start bases it on main): nothing of the blocker's own to move (sim-run)
         print(f"cw: {branch} is not stacked on blocker {b}: it started from main after {b} merged. Nothing to restack; "
               f"cw sync merges main into its PR when it falls behind.")
