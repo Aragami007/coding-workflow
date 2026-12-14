@@ -200,3 +200,46 @@ Met by ticket 024. `cw status` and `cw watch` sum the four `usage` counts (input
 - Also: the loop logs to `<state dir>/run.log` and sends `cw run: M/N merged` at its end. Test knobs: `CW_RUN_RETRY`, `CW_RUN_WATCH_GRACE`, `CW_GH_WAIT`, `CW_PR_TTL`, `CW_WATCH_POLL`.
 - Not covered by the sim (a real run must show): the model's own judgment (a real session may stop, ask or wander where the fake follows the skill), GitHub's real event timing, and a laptop that sleeps.
 
+## Antigravity CLI (`agy 1.5.28`) verification spike
+
+Verified against `agy 1.5.28` (`antigravity.google/docs/{cli/reference,cli/headless,hooks,permissions,sandbox,plugins,build-plugins,skills,rules,subagents}.md`) and live runs.
+
+1. **Headless and interactive sessions**
+   - Interactive with first prompt in a dir: `agy --model <model> --effort <effort> --sandbox --settings <file> -i "/build NNN ..."` in the worktree. Both `-i` and `-p` take the prompt as their immediate argument: placing another flag right after `-p` failed live (`Error: -p took "--model" as its prompt`, exit 2). Interactive TUI prompts `"Do you trust the contents of this project?"` in a new directory unless `trustedWorkspaces` in `--settings` contains that directory (verified live in tmux).
+   - Headless one-shot: `agy -p "<prompt>" --model <model> --effort <effort> --output-format text|json|stream-json --disable-slash-commands`. No `--append-system-prompt` or `--tools` CLI flag exists.
+   - Read-only review: a custom agent Markdown file (`.agents/agents/<name>.md` with `mainAgent: true`, `tools: [read_file]`, and system prompt in its body) selected with `--agent <name>` drops write and shell tools from the model's toolset (verified live: `run_command` and `write_file` unavailable). Pairing `--settings` with `permissions.deny: ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"]` also hard-denies shell and writes while permitting `read_file` (verified live).
+   - No-tools mode: custom agent with `excludeDefaultComponents: true` and `tools: []` replied `NOTOOLS_OK` with no tools available.
+2. **Hooks**
+   - Locations: `.agents/hooks.json` (workspace), `~/.gemini/config/hooks.json` (global), or `<plugin-root>/hooks.json` (native plugin; must sit at plugin root, not `hooks/hooks.json`; hook `cwd` is `<plugin-root>`, so relative `./scripts/...` paths are used).
+   - Native events (6 total, verified via `agy plugin validate --json` and live runs): `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`. `Notification` and `UserPromptSubmit` in native `hooks.json` emit validation warnings as unknown events and are ignored (`UserPromptSubmit` exists only in Agent Plugins 1.1.0 portable `hooks.json`, which lacks `matcher` and `overwrite`).
+   - Stdin JSON uses camelCase: common fields `hookEventName`, `cwd`, `conversationId`, `rootConversationId`, `workspacePaths`, `transcriptPath`, `artifactDirectoryPath`, `modelName`, `lastUserInput`; tool events add `toolCall: {id, name, args}`, `stepIdx` (and `PostToolUse` adds `result`, `error`); `PreInvocation`/`PostInvocation` add `invocationNum`, `initialNumSteps`; `Stop` adds `executionNum`, `terminationReason`, `fullyIdle`, `continuationActive`, `error`.
+   - Blocking and rewriting: user/workspace/plugin hooks MUST exit `0` and print JSON on stdout; non-zero exit fails open. Verified live:
+     - `PreToolUse` deny: `{"decision": "deny", "reason": "..."}`
+     - `PreToolUse` rewrite: `{"decision": "allow", "overwrite": {"CommandLine": "..."}}` (`PostToolUse` sees the rewritten args)
+     - `PostToolUse` result replace: `{"overwriteResult": "..."}` (CLI `v1.5.21+`)
+     - `Stop` block: `{"decision": "continue", "reason": "..."}` (next `Stop` receives `continuationActive: true`)
+   - Tool names and arg keys (verified live in transcript & hooks): `run_command` (`CommandLine`), `read_file` (`Path`, `StartLine`, `EndLine`, `ByteOffset`), `write_file` (`Path`, `Content`), `edit_file` (`Path`, `Target`, `Replacement`, `Edits`).
+   - Claude-to-Antigravity mapping: `SessionStart` -> `SessionStart`; `PreToolUse` (`*`, `Bash`, `Edit|Write|MultiEdit`, `Read`) -> `PreToolUse` (`*`, `run_command`, `edit_file|write_file`, `read_file`); `PostToolUse` -> `PostToolUse`; `Stop` -> `Stop`; `UserPromptSubmit` -> `PreInvocation` (`invocationNum == 0`); `Notification` -> missing.
+3. **Waiting signal**
+   - `agy` has no `Notification` hook.
+   - Fallback: on an allowed `Stop` with `fullyIdle: true`, mark `idle_at`; if `build_phase(s)` is not in `PR_LATE` and not `blocked-*` or `merged`, also set `waiting="idle_prompt"` and notify `<n> waiting`. `PreInvocation` (`invocationNum == 0`) and `PostToolUse` clear `waiting` and `idle_at`.
+   - Limitation: cannot catch a mid-turn interactive permission prompt (`Stop` fires only at turn end). Unattended sessions must avoid permission prompts via `--sandbox` and `--settings` (`accept-edits`, `proceed-in-sandbox`, explicit `permissions.allow`).
+4. **Sandbox and permissions**
+   - OS terminal sandbox on Linux uses kernel namespaces (`--sandbox` / `enableTerminalSandbox: true`); macOS uses `sandbox-exec`, Windows uses AppContainer.
+   - Fine-grained permission engine (`Deny > Ask > Allow`) supports `command(...)`, `read_file(...)`, `write_file(...)`, `read_url(...)`, `execute_url(...)`, `mcp(...)`.
+   - No workspace `.agents/settings.json` is auto-loaded; pass session-only settings with `--settings <file>`.
+   - Verified live in a git worktree: `--sandbox --settings <file>` with `enableTerminalSandbox: true`, `toolPermission: "proceed-in-sandbox"`, `agentMode: "accept-edits"`, `trustedWorkspaces: [wt]`, `permissions.allow: ["write_file(<main>/.git)", ...]`, `permissions.deny: ["command(gh pr merge)", "command(git push origin main)"]` permitted `edit_file`, `git commit`, and writes under `<main>/.git/coding-workflow/state/`, while denying `gh pr merge 1`. On hosts without unprivileged user namespaces, hooks are the sole enforcement.
+5. **Skills and plugins**
+   - Multi-tool plugin layout: `.antigravity-plugin/plugin.json` + root `hooks.json` coexist with `.claude-plugin/plugin.json` + `hooks/hooks.json`; skills in `skills/<name>/SKILL.md` are invoked as `/<name> <args>` (verified live: `/echo-arg 001` delivered `001`). Rules auto-load from `AGENTS.md` and `GEMINI.md` at repo root.
+   - `agy plugin install <path>` installs to `~/.gemini/config/plugins/<name>/`; `agy plugin list --json` outputs `name`, `enabled`, `version`, `path`, `skills`, `agents`, `hooks`; `agy plugin validate --json <path>` validates manifests and hooks.
+6. **Usage and limits**
+   - Transcripts live at `~/.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript.jsonl` (passed in `transcriptPath`).
+   - Verified live: summing `input_tokens`, `output_tokens`, `cache_read_tokens` across `PLANNER_RESPONSE` entries matches `agy -p --output-format json`'s `usage` object (`cache_write = 0`). Both `Timeout:` and `Budget:` limits work for Antigravity.
+7. **Models**
+   - `agy models` lists slugs such as `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`.
+   - Verified live: `--model gemini-4-hydrogen --effort low` succeeds, while `--model gemini-4-hydrogen-medium --effort low` exits 1 (`conflicts with --effort=low`). Pass a base model with `--effort`, or omit `--effort` when the model slug already encodes a tier. No advisor (`advisor = None`).
+8. **Environment**
+   - Verified live from `env -i`: `agy` exports `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_AGENTAPI_EXE`, `ANTIGRAVITY_APP_DATA_DIR`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_LS_VERSION`, `ANTIGRAVITY_PROJECT_ID`, `ANTIGRAVITY_SOURCE_METADATA`, `ANTIGRAVITY_TRAJECTORY_ID` (and parent/app sessions also export `ANTIGRAVITY_ROOT_CONVERSATION_ID`, `ANTIGRAVITY_AUTH_SUCCESS_APP`, `ANTIGRAVITY_VSCODE_HOST`). Strip `ANTIGRAVITY_*` before nested calls.
+   - Config/data dirs: `~/.gemini/antigravity-cli/` and `~/.gemini/config/`. Auth check: `agy login --status` (exit 0 when signed in). Version: `agy --version` (`1.5.28`).
+
+
