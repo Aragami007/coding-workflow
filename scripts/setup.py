@@ -11,9 +11,23 @@ import providers as P
 T = here.parent / "templates"
 root = Path.cwd()
 added = []
-refresh = "--refresh" in sys.argv[1:]
-args = [a for a in sys.argv[1:] if a != "--refresh"]
-prov = P.for_repo(root)
+raw_args = sys.argv[1:]
+refresh = "--refresh" in raw_args
+provider_arg = None
+args = []
+it = iter(raw_args)
+for a in it:
+    if a == "--refresh":
+        continue
+    if a == "--provider":
+        provider_arg = next(it, "")
+    elif a.startswith("--provider="):
+        provider_arg = a.split("=", 1)[1]
+    else:
+        args.append(a)
+if provider_arg and provider_arg not in P.VALID_PROVIDERS:
+    sys.exit(f"setup: unknown provider '{provider_arg}' (expected: {', '.join(P.VALID_PROVIDERS)})")
+prov = P.get(provider_arg) if provider_arg else P.for_repo(root)
 
 
 updated = []

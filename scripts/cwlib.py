@@ -768,12 +768,38 @@ USAGE_KEYS = (("input", "input_tokens"), ("output", "output_tokens"),
               ("cache_write", "cache_creation_input_tokens"), ("cache_read", "cache_read_input_tokens"))
 
 
+def _is_agy_transcript(path):
+    try:
+        with open(path, "rb") as f:
+            for _ in range(10):
+                raw = f.readline()
+                if not raw:
+                    break
+                if b'"PLANNER_RESPONSE"' in raw or b'"USER_INPUT"' in raw or b'"TOOL_RESULT"' in raw or (
+                    (b'"input_tokens"' in raw or b'"tool_calls"' in raw) and b'"message"' not in raw
+                ):
+                    return True
+                if b'"message"' in raw:
+                    return False
+    except (OSError, TypeError):
+        pass
+    return False
+
+
 def usage_total(s):
     """Token counts over the ticket's transcripts, or None when none can be read.
     A message id counts once across all transcripts (last line wins). Unreadable files and half-written lines are skipped."""
-    if _providers:
-        return _providers.get("claude").usage_total(transcripts_of(s))
-    return None
+    if not _providers:
+        return None
+    paths = transcripts_of(s)
+    cl_paths = [p for p in paths if not _is_agy_transcript(p)]
+    ag_paths = [p for p in paths if _is_agy_transcript(p)]
+    cl = _providers.get("claude").usage_total(cl_paths) if cl_paths else None
+    ag = _providers.get("antigravity").usage_total(ag_paths) if ag_paths else None
+    if cl is None and ag is None:
+        return None
+    keys = ("input", "output", "cache_write", "cache_read")
+    return {k: (cl or {}).get(k, 0) + (ag or {}).get(k, 0) for k in keys}
 
 
 LIMITS = {"Timeout": (1, 240), "Budget": (100_000, 20_000_000)}  # minutes, tokens; lint-tickets.py has a standalone copy
@@ -845,10 +871,11 @@ def mask(text):
 
 
 def transcript_calls(path):
-    """(lines, Bash calls, hook messages, secret ids) of one transcript."""
-    if _providers:
-        return _providers.get("claude").transcript_calls(path)
-    return [], [], [], set()
+    """(lines, shell calls, hook messages, secret ids) of one transcript."""
+    if not _providers:
+        return [], [], [], set()
+    prov = _providers.get("antigravity" if _is_agy_transcript(path) else "claude")
+    return prov.transcript_calls(path)
 
 
 def tickets(root):

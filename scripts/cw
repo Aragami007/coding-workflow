@@ -1117,7 +1117,7 @@ def claude_review(wt, n, base, focus, tip, prev=None):
 
 def provider_review(prov, wt, n, base, focus, tip, prev=None, root=None):
     """A read-only headless provider review: (exit code, its output), for the caller to print verbatim."""
-    agent = (Path(__file__).resolve().parent.parent / "agents" / "reviewer.md").read_text()
+    agent = (Path(__file__).resolve().parent.parent / ".claude-plugin" / "reviewer.md").read_text()
     rules = agent.split("---", 2)[2].strip() if agent.startswith("---") else agent
     model = (re.search(r"^model:\s*(\S+)", agent, re.M) or [None, "sonnet"])[1]
     tf, spec = L.ticket_file(wt, n), spec_of(wt, n)
@@ -1366,6 +1366,8 @@ def cannot_write(folder):
 def doctor_sandbox():
     """Probe the sandbox boundary with one headless Claude session in a scratch repo; run it yourself, outside the sandbox.
     Every result is read from the files the commands left, never from what the session says."""
+    if L.sh(["git", "rev-parse", "--show-toplevel"])[0] == 0 and P.repo_provider(repo()) != "claude":
+        sys.exit("cw doctor --sandbox probes Claude Code's sandbox and is not used by the antigravity provider.")
     here = Path(__file__).resolve().parent
     tpl = json.loads((here.parent / "templates" / "settings.json").read_text())
     cache, ssh_dir = Path.home() / ".cache", Path.home() / ".ssh"

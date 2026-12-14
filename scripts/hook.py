@@ -29,7 +29,7 @@ def stop_file(cwd, n):
 
 def limit_msg(cwd, n, phase):
     what = "time limit" if phase == "blocked-timeout" else "token budget"
-    return (f"Ticket {n} is {phase}: it passed its {what}. Stop the work now. With the Write tool, write one paragraph on "
+    return (f"Ticket {n} is {phase}: it passed its {what}. Stop the work now. With the Write or write_file tool, write one paragraph on "
             f"where the ticket stands to {stop_file(cwd, n)}, then end your turn. Only `cw status` and that file are "
             f"allowed. The user resumes with `cw start {n} --extend <minutes|tokens>`.")
 
@@ -71,14 +71,17 @@ WAIT_TYPES = ("permission_prompt", "elicitation_dialog", "agent_needs_input")  #
 
 
 def waiting(cwd, n, ev, ne):
-    """Notification: mark ticket n waiting (a prompt, a question, or idle at the prompt before its PR: the build stopped) and
+    """Notification/Stop: mark ticket n waiting (a prompt, a question, or idle at the prompt before its PR: the build stopped) and
     send '<n> waiting' once; the next tool call (after) or prompt clears it. The message text never leaves: ntfy is public."""
     s = L.load(cwd, n)
-    if ev != "notification":
+    if ev == "prompt" and ne.get("invocation_num") not in (0, None):
+        return  # Antigravity PreInvocation fires before every model call; only clear on user turn start (0)
+    if ev not in ("notification", "stop"):
         if s.get("waiting") or s.get("idle_at"):
             L.update(cwd, n, waiting=None, idle_at=None)
         return
-    kind, ph = ne["notification_type"], L.build_phase(s) or ""
+    kind = "idle_prompt" if ev == "stop" else ne["notification_type"]
+    ph = L.build_phase(s) or ""
     if kind == "idle_prompt" and not s.get("idle_at"):  # idle at any phase: cw sync may merge into its worktree
         L.update(cwd, n, idle_at=L.now())
     if s.get("waiting") or ph == "merged" or s.get("phase", "").startswith("blocked-"):
@@ -91,10 +94,15 @@ def waiting(cwd, n, ev, ne):
             print(f"cw: notify failed: {e}", file=sys.stderr)
 
 
+_LAST_PROV = None
+
+
 def main():
+    global _LAST_PROV
     ev = sys.argv[1]
     d = json.load(sys.stdin) if not sys.stdin.isatty() else {}
     prov = P.get(P.detect_hook_provider(d))
+    _LAST_PROV = prov
     ne = prov.normalize_hook(ev, d)
     cwd = ne["cwd"]
     t = L.ticket_of(cwd)
@@ -150,10 +158,14 @@ def main():
         L.notify(cwd, n)
 
     if ev == "session-start":
+        s = L.load(cwd, n)
+        ts = L.transcripts_of(s)
+        tp = ne["transcript_path"]
+        kw = {"transcripts": ts + [tp]} if tp and tp not in ts else {}
         L.update(cwd, n, claimed=True, pid=os.getppid(), started=L.now(), last_activity=L.now(),
                  branch=L.sh(["git", "branch", "--show-current"], root)[1],
-                 worktree=str(root), builder=L.load(cwd, n).get("builder", prov.DEFAULT_BUILDER),
-                 tmux=os.environ.get("TMUX"), tmux_pane=os.environ.get("TMUX_PANE"))
+                 worktree=str(root), builder=s.get("builder", prov.DEFAULT_BUILDER),
+                 tmux=os.environ.get("TMUX"), tmux_pane=os.environ.get("TMUX_PANE"), **kw)
         allow()
     elif ev == "pre-edit":
         p = Path(ne["file_path"]).resolve()
@@ -186,10 +198,13 @@ def main():
         r = run_check(root, "fast", p, capture=True)
         if r and r.returncode:
             prov.format_post_edit_fail((r.stderr or r.stdout).strip(), ne["tool_result"])
+            return
         allow()
     elif ev == "stop":
         phase = L.load(cwd, n).get("phase", "")
         if phase.startswith("blocked-"):
+            if prov.NAME == "antigravity" and ne["fully_idle"] is not False:
+                waiting(cwd, n, "stop", ne)
             allow()
             return  # the build stopped on purpose; the user decides the next move
         if phase not in ("ci-pass", "merged"):  # a finished ticket has nothing left to stop
@@ -215,6 +230,8 @@ def main():
                                capture_output=True) if which("notify-send") else None
             prov.format_block(ev, (r.stderr or r.stdout).strip()[:2000] or "check failed")
         L.update(cwd, n, check="pass", fails=0, first_fail="", last_activity=L.now())
+        if prov.NAME == "antigravity" and ne["fully_idle"] is not False:
+            waiting(cwd, n, "stop", ne)
         allow()
     elif ev == "pre-bash":
         cmd = ne["command"]
@@ -288,7 +305,10 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:  # a crashing hook must still block a stop, never fail open
-        if sys.argv[1] == "stop":
+        ev = sys.argv[1] if len(sys.argv) > 1 else ""
+        if _LAST_PROV and _LAST_PROV.NAME == "antigravity" and ev in ("stop", "limit", "pre-edit", "read-guard", "pre-bash"):
+            _LAST_PROV.format_block(ev, f"hook crashed: {e}")
+        if ev == "stop":
             print(f"hook crashed: {e}", file=sys.stderr)
             sys.exit(2)
         print(f"hook error: {e}", file=sys.stderr)

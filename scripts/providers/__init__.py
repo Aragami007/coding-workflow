@@ -2,10 +2,11 @@
 import json
 from pathlib import Path
 
-from . import claude
+from . import antigravity, claude
 
 _PROVIDERS = {
     "claude": claude,
+    "antigravity": antigravity,
 }
 VALID_PROVIDERS = tuple(_PROVIDERS)
 
@@ -35,4 +36,9 @@ def for_repo(root):
 
 def detect_hook_provider(payload):
     """Infer which provider emitted hook stdin JSON `payload`."""
+    if any(k in payload for k in (
+        "hookEventName", "toolCall", "conversationId", "rootConversationId",
+        "transcriptPath", "continuationActive", "invocationNum", "fullyIdle",
+    )):
+        return "antigravity"
     return "claude"

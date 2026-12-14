@@ -1,0 +1,29 @@
+{
+  "enableTerminalSandbox": true,
+  "toolPermission": "proceed-in-sandbox",
+  "agentMode": "accept-edits",
+  "permissions": {
+    "deny": [
+      "command(gh pr merge)",
+      "command(git push origin main)",
+      "command(regex:.*git push .* main(?: .*)?)",
+      "command(regex:.*git push .* HEAD:main.*)",
+      "command(rtk gh pr merge)",
+      "command(rtk proxy gh pr merge)",
+      "command(rtk git push origin main)",
+      "command(regex:.*rtk (?:proxy )?git push .* main(?: .*)?)",
+      "command(regex:.*rtk (?:proxy )?git push .* HEAD:main.*)"
+    ],
+    "allow": [
+      "command(git push)",
+      "command(gh pr create)",
+      "command(rtk git push)",
+      "command(rtk gh pr create)",
+      "command(regex:(?:rtk )?python3 \"?[^\"]*scripts/cw\"? (?:pr|review|issues|restack|ci|sync|hold|status)(?: .*)?)",
+      "read_url(github.com)",
+      "read_url(api.github.com)",
+      "read_url(pypi.org)",
+      "read_url(files.pythonhosted.org)"
+    ]
+  }
+}
