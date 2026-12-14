@@ -9,7 +9,8 @@ jobs:
       - run: ./check full
       - run: bash tests/e2e.sh stub
       - run: command -v tmux >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq tmux; }
-      - run: SIM_SEEDS=1 bash tests/sim-run.sh full afk conflict squash fuzz   # cw run end to end, a quick set (~8 min); AGENTS.md: the whole suite
+      - run: SIM_PROVIDER=claude SIM_SEEDS=1 bash tests/sim-run.sh full afk conflict squash fuzz   # cw run end to end, a quick set (~3.5 min per provider); AGENTS.md: the whole suite
+      - run: SIM_PROVIDER=antigravity SIM_SEEDS=1 bash tests/sim-run.sh full afk conflict squash fuzz
   fresh-repo:
     runs-on: ubuntu-latest
     steps:

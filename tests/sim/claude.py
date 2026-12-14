@@ -87,22 +87,40 @@ def main():
                                    text=True).stdout.strip()) / "coding-workflow" / "state" / f"{n}.pr.md"
         if not body.exists():
             body.write_text(f"## Summary\nSim build of ticket {n}.\n## Evidence\nBefore: fail. After: pass.\n## Merge Danger\nNone.\n")
-        text = next(Path("docs/tickets").glob(f"{n}-*.md")).read_text()
-        bl = re.search(r"^Blocked by:(.*)$", text, re.M)
-        for b in re.findall(r"#?(\d+)", bl[1] if bl else ""):  # skill step 7: a blocker that merged means cw restack first
-            merged = subprocess.run(["gh", "pr", "list", "--head", f"ticket/{b.zfill(3)}", "--state", "merged", "--json", "number"],
-                                    capture_output=True, text=True).stdout.strip()
-            if merged not in ("", "[]"):
-                r = cw("restack", n)
-                if r.returncode and "needs none" not in r.stderr + r.stdout and "nothing to restack" not in r.stderr + r.stdout:
-                    say("restack failed; stopping as the skill says")
-                    return False
+        def maybe_restack():
+            text = next(Path("docs/tickets").glob(f"{n}-*.md")).read_text()
+            bl = re.search(r"^Blocked by:(.*)$", text, re.M)
+            op = subprocess.run(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "open", "--json", "baseRefName", "--limit", "1"],
+                                capture_output=True, text=True).stdout.strip()
+            try:
+                prs = json.loads(op) if op else []
+            except ValueError:
+                prs = []
+            base_ref = prs[0].get("baseRefName", "") if prs else ""
+            check_blockers = ([base_ref.removeprefix("ticket/")] if base_ref.startswith("ticket/")
+                              else [b.zfill(3) for b in re.findall(r"#?(\d+)", bl[1] if bl else "")])
+            for b in check_blockers:  # skill step 7: a blocker that merged means cw restack first
+                merged = subprocess.run(["gh", "pr", "list", "--head", f"ticket/{b}", "--state", "merged", "--json", "number"],
+                                        capture_output=True, text=True).stdout.strip()
+                if merged not in ("", "[]"):
+                    r = cw("restack", n)
+                    if r.returncode and "needs none" not in r.stderr + r.stdout and "nothing to restack" not in r.stderr + r.stdout:
+                        say("restack failed; stopping as the skill says")
+                        return False
+                    break
+            return True
+
+        if not maybe_restack():
+            return False
+        for _ in range(3):
+            r = cw("pr", n)
+            if not r.returncode:
                 break
-        r = cw("pr", n)
-        if r.returncode and "review is stale" in r.stderr:  # what the message says: review again, then pr
-            if cw("review", n).returncode or cw("pr", n).returncode:
+            if "review is stale" not in r.stderr:  # what the message says: review (and restack if blocker merged), then pr
                 return False
-        elif r.returncode:
+            if not maybe_restack() or cw("review", n).returncode:
+                return False
+        else:
             return False
         phase("pr")
         return True

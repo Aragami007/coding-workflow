@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "code",
+  "displayName": "Coding Workflow",
+  "version": "0.2.38",
+  "description": "Provider-agnostic ticket workflow: grill, spec, tickets, worktree builds, review gates, hooks, and status dashboard.",
+  "logo": "assets/icon.png",
+  "author": {
+    "name": "Aragami007",
+    "url": "https://github.com/Aragami007"
+  },
+  "homepage": "https://github.com/Aragami007/coding-workflow",
+  "repository": "https://github.com/Aragami007/coding-workflow",
+  "license": "MIT"
+}

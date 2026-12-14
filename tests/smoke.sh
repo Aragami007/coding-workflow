@@ -947,7 +947,7 @@ expect "pre-bash passes a pipe that does not end in tail or head" 0 pb 'head -c 
 expect "main checkout allows | tail" 0 pm 'pytest -q | tail -5'
 # 014: cw doctor and cw next compare the running plugin version with the newest installed one
 for v in 0.2.0-rc5 0.2.0-rc10; do
-  mkdir -p "$T/dc/$v/scripts" "$T/dc/$v/.claude-plugin"; cp "$P/scripts/cw" "$P/scripts/cwlib.py" "$T/dc/$v/scripts/"; echo "{\"version\":\"$v\"}" > "$T/dc/$v/.claude-plugin/plugin.json"
+  mkdir -p "$T/dc/$v/scripts" "$T/dc/$v/.claude-plugin"; cp -r "$P/scripts/cw" "$P/scripts/cwlib.py" "$P/scripts/providers" "$T/dc/$v/scripts/"; echo "{\"version\":\"$v\"}" > "$T/dc/$v/.claude-plugin/plugin.json"
 done
 cwv() { (cd "$T/r9" && CW_PLUGIN_CACHE="$T/dc" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$T/dc/$1/scripts/cw" "${@:2}" 2>&1); }
 o=$(cwv 0.2.0-rc5 doctor); rc=$?
@@ -955,7 +955,7 @@ o=$(cwv 0.2.0-rc5 doctor); rc=$?
 o=$(cwv 0.2.0-rc10 doctor)
 echo "$o" | grep -q '^ok .*version' && ok "cw doctor passes the version line from the newest version" || bad "doctor newest: $o"
 echo "$o" | grep -qi 'shim' && echo "$o" | grep -qi 'codex' && echo "$o" | grep -q 'gh auth' && echo "$o" | grep -qi 'branch protection' && ok "cw doctor prints the shim, codex, gh and branch protection lines" || bad "doctor lines: $o"
-mkdir -p "$T/dc2/0.2.0/scripts" "$T/dc2/0.2.0/.claude-plugin"; cp "$P/scripts/cw" "$P/scripts/cwlib.py" "$T/dc2/0.2.0/scripts/"; echo '{"version":"0.2.0"}' > "$T/dc2/0.2.0/.claude-plugin/plugin.json"
+mkdir -p "$T/dc2/0.2.0/scripts" "$T/dc2/0.2.0/.claude-plugin"; cp -r "$P/scripts/cw" "$P/scripts/cwlib.py" "$P/scripts/providers" "$T/dc2/0.2.0/scripts/"; echo '{"version":"0.2.0"}' > "$T/dc2/0.2.0/.claude-plugin/plugin.json"
 o=$(cd "$T/r9" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$T/dc2/0.2.0/scripts/cw" doctor 2>&1)
 echo "$o" | grep -q '^FAIL.*version.*none' && ok "cw doctor fails the version line when no version is installed" || bad "doctor empty cache: $o"
 cwv 0.2.0-rc5 next | grep -q 'cw doctor' && ok "cw next says to run cw doctor when cw is older" || bad "next old: $(cwv 0.2.0-rc5 next)"
@@ -2553,4 +2553,229 @@ mkdir -p "$T/clrace"; cp "$T/clbin/gh" "$T/clrace/gh"
 printf '#!/bin/sh\n[ "$1 $2" = "worktree remove" ] && %s -C "$3" commit -q --allow-empty -m race\nexec %s "$@"\n' "$REAL_GIT" "$REAL_GIT" > "$T/clrace/git"; chmod +x "$T/clrace/git"
 clnew; o=$(cd "$CL" && PATH="$T/clrace:$PATH" HOME="$T/home" CL_STATE=MERGED CL_OID=$H1 python3 "$P/scripts/cw" clean 2>&1)
 [ "$(git -C "$CL" log -1 --format=%s refs/heads/ticket/001 2>&1)" = race ] && ok "clean keeps a branch that got a commit during cleanup" || bad "clean race: $o"
+# 042: Antigravity provider, hooks, setup, doctor, diagnose, review, shim
+AG="$T/ag"; mkdir -p "$AG/docs/tickets" "$AG/docs/specs" "$AG/src" "$T/agbin" "$T/agh"
+git init -q -b main "$AG"; git -C "$AG" config user.email t@t; git -C "$AG" config user.name t
+echo "# spec" > "$AG/docs/specs/s.md"
+cat > "$AG/check" <<'SH'
+#!/bin/sh
+exit ${AG_CHECK_RC:-0}
+SH
+chmod +x "$AG/check"
+printf '# 001: agy\nBlocked by: none\nBuilder: antigravity\nSpec: docs/specs/s.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$AG/docs/tickets/001-agy.md"
+printf '# 002: cl\nBlocked by: none\nBuilder: claude\nSpec: docs/specs/s.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$AG/docs/tickets/002-cl.md"
+printf '# 003: cx\nBlocked by: none\nBuilder: codex\nSpec: docs/specs/s.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' > "$AG/docs/tickets/003-cx.md"
+echo "pass" > "$AG/src/init.py"
+git -C "$AG" add -A; git -C "$AG" commit -qm init
+# lint-tickets accepts Builder: antigravity
+python3 "$P/scripts/lint-tickets.py" "$AG/docs/tickets" >/dev/null 2>&1 && ok "lint-tickets accepts Builder: antigravity" || bad "lint-tickets rejected antigravity"
+sed 's/^Builder: antigravity/Builder: invalid/' "$AG/docs/tickets/001-agy.md" > "$T/bad_b.md"
+mkdir -p "$T/bad_td"; mv "$T/bad_b.md" "$T/bad_td/001-bad.md"
+python3 "$P/scripts/lint-tickets.py" "$T/bad_td" >/dev/null 2>&1 && bad "lint-tickets accepted invalid builder" || ok "lint-tickets rejects invalid builder"
+# fake agy + gh (no claude on PATH)
+cat > "$T/agbin/agy" <<'PY'
+#!/usr/bin/env python3
+import json, os, pathlib, sys
+a = sys.argv[1:]
+if a == ["--version"]:
+    print("1.5.28"); sys.exit(0)
+if a == ["login", "--status"]:
+    print("Signed in as test@example.com"); sys.exit(0)
+if a[:3] == ["plugin", "list", "--json"]:
+    print(json.dumps([{"name": os.environ.get("AG_PNAME", "code"), "enabled": os.environ.get("AG_PENABLED", "1") == "1",
+                       "version": os.environ.get("AG_PVER", "0.2.38"), "hooks": int(os.environ.get("AG_PHOOKS", "1"))}]))
+    sys.exit(0)
+log = os.environ.get("AG_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps({
+            "argv": a, "cwd": os.getcwd(),
+            "anti_env": sorted(k for k in os.environ if k.startswith("ANTIGRAVITY_")),
+            "agent_md": (pathlib.Path.cwd() / ".agents/agents/cw-reviewer.md").read_text() if (pathlib.Path.cwd() / ".agents/agents/cw-reviewer.md").is_file() else "",
+            "settings_text": pathlib.Path(a[a.index("--settings") + 1]).read_text() if "--settings" in a else "",
+        }) + "\n")
+if "-p" in a:
+    if os.environ.get("AG_COMMIT"):
+        p = pathlib.Path(os.environ["AG_COMMIT"]) / "src/moved.py"; p.parent.mkdir(exist_ok=True); p.write_text("m\n")
+        import subprocess; subprocess.run(["git", "-C", os.environ["AG_COMMIT"], "add", "src"], check=True)
+        subprocess.run(["git", "-C", os.environ["AG_COMMIT"], "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "moved"], check=True)
+    print(os.environ.get("AG_SPEC", "Reviewed.\nspec: pass"))
+    sys.exit(int(os.environ.get("AG_RC", "0")))
+sys.exit(0)
+PY
+cat > "$T/agbin/gh" <<'SH'
+#!/bin/sh
+case "$1 $2" in
+  "auth status") echo "Logged in to github.com account agy"; exit 0 ;;
+  "pr list"|"label list") echo "[]"; exit 0 ;;
+  *) echo "{}"; exit 0 ;;
+esac
+SH
+printf '#!/bin/sh\nexit 99\n' > "$T/agbin/claude"
+chmod +x "$T/agbin/"*
+# setup --provider antigravity
+o=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/setup.py" --provider antigravity 2>&1); rc=$?
+[ $rc = 0 ] && [ -f "$AG/.code/config.json" ] && grep -q '"antigravity"' "$AG/.code/config.json" && [ -f "$AG/.code/antigravity-settings.json" ] && [ ! -f "$AG/.claude/settings.json" ] \
+  && ok "setup --provider antigravity writes config.json and antigravity-settings.json without .claude" || bad "agy setup (rc=$rc): $o"
+# provider selection & invalid provider
+python3 - "$P/scripts" "$AG" <<'PY' && ok "provider registry selects antigravity and rejects unknown provider" || bad "provider registry"
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import providers as P
+assert P.repo_provider(sys.argv[2]) == "antigravity"
+assert P.for_repo(sys.argv[2]).NAME == "antigravity"
+try:
+    P.get("bogus"); raise AssertionError("expected ValueError")
+except ValueError:
+    pass
+PY
+# cw start builder/provider checks & agy session_cmd
+AGW="$AG/.worktrees/ticket-001"
+o=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" start 002 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi "Builder 'claude'" && ok "antigravity repo refuses Builder: claude" || bad "agy start claude (rc=$rc): $o"
+o=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" start 003 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi "Builder 'codex'" && ok "antigravity repo refuses Builder: codex" || bad "agy start codex (rc=$rc): $o"
+: > "$T/ag.log"
+o=$(cd "$AG" && ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=abc AG_LOG="$T/ag.log" PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" start 001 2>&1); rc=$?
+[ $rc = 0 ] && python3 - "$T/ag.log" "$AGW" "$AG" <<'PY' && ok "cw start antigravity passes -i prompt, --sandbox, --settings with trustedWorkspaces, strips ANTIGRAVITY_*" || bad "agy start argv: $(cat "$T/ag.log")"
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text().splitlines()[-1])
+argv, wt, root = d["argv"], sys.argv[2], sys.argv[3]
+assert d["cwd"] == wt, d["cwd"]
+assert d["anti_env"] == [], d["anti_env"]
+assert "--sandbox" in argv and "--effort" in argv and "medium" in argv, argv
+i = argv.index("-i")
+assert argv[i + 1] == "/build 001", argv
+s = json.loads(d["settings_text"])
+assert wt in s.get("trustedWorkspaces", []), s
+assert any(str(pathlib.Path(root) / ".git") in x for x in s.get("permissions", {}).get("allow", [])), s
+PY
+: > "$T/ag.log"
+CW_AGY_MODEL=gemini-4-hydrogen-medium bash -c "cd '$AG' && AG_LOG='$T/ag.log' PATH='$T/agbin:$PATH' python3 '$P/scripts/cw' start 001" >/dev/null 2>&1
+python3 - "$T/ag.log" <<'PY' && ok "cw start omits --effort when model slug includes tier" || bad "agy tier model: $(cat "$T/ag.log")"
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text().splitlines()[-1])
+assert "--effort" not in d["argv"] and "gemini-4-hydrogen-medium" in d["argv"], d["argv"]
+PY
+# per-session Antigravity settings and stray 001.*.json files never crash states() (KeyError: 'ticket')
+printf '{"not":"a ticket"}\n' > "$AG/.git/coding-workflow/state/001.extra.json"
+o=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" status show 2>&1); rc=$?
+o2=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" sync 2>&1); rc2=$?
+[ $rc = 0 ] && [ $rc2 = 0 ] && [ -f "$AG/.git/coding-workflow/state/agy/001.json" ] && [ ! -f "$AG/.git/coding-workflow/state/001.agy-settings.json" ] \
+  && ok "states() ignores agy settings and non-ticket 001.*.json files" || bad "states collision (rc=$rc/$rc2): $o | $o2"
+rm -f "$AG/.git/coding-workflow/state/001.extra.json"
+# claude repo refuses Builder: antigravity
+CL2="$T/cl2"; mkdir -p "$CL2/docs/tickets" "$CL2/docs/specs"; git init -q -b main "$CL2"; git -C "$CL2" config user.email t@t; git -C "$CL2" config user.name t
+echo "# s" > "$CL2/docs/specs/s.md"; cp "$AG/docs/tickets/001-agy.md" "$CL2/docs/tickets/"; git -C "$CL2" add -A; git -C "$CL2" commit -qm init
+o=$(cd "$CL2" && python3 "$P/scripts/cw" start 001 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi "Builder 'antigravity'" && ok "claude repo refuses Builder: antigravity" || bad "cl start agy (rc=$rc): $o"
+# cw review in antigravity repo (no claude on PATH)
+echo "x = 1" > "$AGW/src/a.py"; git -C "$AGW" add src/a.py; git -C "$AGW" commit -qm "add a"
+o=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" review 001 --cross-vendor 2>&1); rc=$?
+[ $rc != 0 ] && echo "$o" | grep -qi "cross-vendor" && ok "antigravity repo refuses --cross-vendor review" || bad "agy cross-vendor (rc=$rc): $o"
+: > "$T/ag.log"
+o=$(cd "$AG" && ANTIGRAVITY_AGENT=1 AG_LOG="$T/ag.log" PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q "spec: pass" && python3 - "$T/ag.log" "$AGW" <<'PY' && ok "cw review antigravity runs read-only agent outside worktree and records spec: pass" || bad "agy review (rc=$rc): $o $(cat "$T/ag.log")"
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text().splitlines()[-1])
+argv, wt = d["argv"], sys.argv[2]
+assert d["cwd"] != wt and d["anti_env"] == [], d
+assert "--agent" in argv and "cw-reviewer" in argv and "--add-dir" in argv and wt in argv and "--disable-slash-commands" in argv, argv
+assert "tools:" in d["agent_md"] and "read_file" in d["agent_md"] and "You never edit" in d["agent_md"], d["agent_md"]
+s = json.loads(d["settings_text"])
+deny = s.get("permissions", {}).get("deny", [])
+assert "command(*)" in deny and "write_file(*)" in deny, deny
+PY
+o=$(cd "$AG" && AG_SPEC=$'bad\nspec: fail: missing test' PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" review 001 2>&1); rc=$?
+[ $rc = 0 ] && echo "$o" | grep -q "spec: fail: missing test" && ok "cw review antigravity records spec: fail" || bad "agy review fail (rc=$rc): $o"
+# Every Antigravity hook path via hook.py (camelCase JSON, exit 0 + stdout JSON)
+agh() { PATH="$T/agbin:$PATH" TMUX="/tmp/agtm,123,0" TMUX_PANE="%9" $H "$1"; }
+o=$(printf '{"hookEventName":"SessionStart","cwd":"%s","conversationId":"c1","transcriptPath":"%s/agtr.jsonl"}' "$AGW" "$T" | agh session-start); rc=$?
+[ $rc = 0 ] && [ "$o" = "{}" ] && python3 -c "import json; d=json.load(open('$AG/.git/coding-workflow/state/001.json')); assert d['claimed'] and d['builder']=='antigravity' and d['tmux_pane']=='%9'" \
+  && ok "agy SessionStart claims ticket with builder=antigravity and prints {}" || bad "agy session-start (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t1","name":"read_file","args":{"Path":"%s/package-lock.json"}}}' "$AGW" "$AGW" | agh read-guard); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny"' "$o" && ok "agy read_file lockfile denies with exit 0 JSON" || bad "agy read lock (rc=$rc): $o"
+seq 1 20000 > "$AGW/src/big.txt"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t2","name":"read_file","args":{"Path":"%s/src/big.txt"}}}' "$AGW" "$AGW" | agh read-guard); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny"' "$o" && ok "agy read_file >50KB without range denies with exit 0 JSON" || bad "agy read big (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t3","name":"read_file","args":{"Path":"%s/src/big.txt","StartLine":1,"EndLine":20}}}' "$AGW" "$AGW" | agh read-guard); rc=$?
+[ $rc = 0 ] && [ "$o" = "{}" ] && ok "agy read_file with StartLine/EndLine allows" || bad "agy read range (rc=$rc): $o"
+rm -f "$AGW/src/big.txt"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t4","name":"edit_file","args":{"Path":"%s/README.md","Target":"a","Replacement":"b"}}}' "$AGW" "$AGW" | agh pre-edit); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny"' "$o" && ok "agy edit_file outside May edit denies with exit 0 JSON" || bad "agy pre-edit scope (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t5","name":"write_file","args":{"Path":"%s/README.md","Content":"x"}}}' "$AGW" "$AG" | agh pre-edit); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny"' "$o" && ok "agy write_file in main checkout denies with exit 0 JSON" || bad "agy pre-edit main (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t6","name":"write_file","args":{"Path":"%s/.git/coding-workflow/state/001.pr.md","Content":"x"}}}' "$AGW" "$AG" | agh pre-edit); rc=$?
+[ $rc = 0 ] && [ "$o" = "{}" ] && ok "agy write_file allows 001.pr.md" || bad "agy pre-edit pr.md (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t7","name":"run_command","args":{"CommandLine":"gh pr merge 1"}}}' "$AGW" | agh pre-bash); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny"' "$o" && ok "agy run_command denies gh pr merge with exit 0 JSON" || bad "agy pre-bash merge (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t8","name":"run_command","args":{"CommandLine":"cw pr 001"}}}' "$AGW" | agh pre-bash); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny"' "$o" && ok "agy run_command denies non-canonical cw" || bad "agy pre-bash cw (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t9","name":"run_command","args":{"CommandLine":"python3 \\"/p/scripts/cw\\" pr 001"}}}' "$AGW" | agh pre-bash); rc=$?
+[ $rc = 0 ] && [ "$o" = "{}" ] && ok "agy run_command leaves canonical cw unwrapped" || bad "agy pre-bash canon (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","toolCall":{"id":"t10","name":"run_command","args":{"CommandLine":"echo hi"}}}' "$AGW" | agh pre-bash); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="allow" and "[exit $rc]" in d["overwrite"]["CommandLine"]' "$o" \
+  && ok "agy run_command rewrites command via overwrite.CommandLine" || bad "agy pre-bash wrap (rc=$rc): $o"
+# post-edit + transcript + limit (Budget with Antigravity PLANNER_RESPONSE transcript)
+cat > "$T/agtr.jsonl" <<'JSONL'
+{"step_index":0,"type":"USER_INPUT","content":"build 001"}
+{"step_index":1,"type":"PLANNER_RESPONSE","input_tokens":70000,"output_tokens":30000,"cache_read_tokens":50000,"tool_calls":[{"name":"run_command","args":{"CommandLine":"echo secret_check && echo .env"}}]}
+{"step_index":2,"type":"TOOL_RESULT","content":"Command exited with code 0.\n\nCommand output:\nok\n"}
+{"step_index":3,"type":"PLANNER_RESPONSE","input_tokens":10000,"output_tokens":5000,"cache_read_tokens":0,"tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest"}}]}
+{"step_index":4,"type":"TOOL_RESULT","content":"Command exited with code 1.\n\nCommand output:\n1 failed\n"}
+JSONL
+o=$(AG_CHECK_RC=1 printf '{"hookEventName":"PostToolUse","cwd":"%s","transcriptPath":"%s/agtr.jsonl","result":"edited","toolCall":{"id":"t11","name":"edit_file","args":{"Path":"%s/src/a.py"}}}' "$AGW" "$T" "$AGW" | AG_CHECK_RC=1 agh post-edit); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert "overwriteResult" in d and "edited" in d["overwriteResult"]' "$o" \
+  && ok "agy post-edit surfaces check fast failure via overwriteResult" || bad "agy post-edit fail (rc=$rc): $o"
+python3 -c "import sys; sys.path.insert(0,'$P/scripts'); import cwlib as L; L.update('$AG', '001', budget=120000, phase='red', blocked_from=None)"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","transcriptPath":"%s/agtr.jsonl","toolCall":{"id":"t12","name":"run_command","args":{"CommandLine":"ls"}}}' "$AGW" "$T" | agh limit); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="deny" and "blocked-budget" in d["reason"]' "$o" \
+  && ok "agy limit gate enforces Budget from PLANNER_RESPONSE transcript with exit 0 JSON deny" || bad "agy limit budget (rc=$rc): $o"
+o=$(printf '{"hookEventName":"PreToolUse","cwd":"%s","transcriptPath":"%s/agtr.jsonl","toolCall":{"id":"t13","name":"run_command","args":{"CommandLine":"cw status 001"}}}' "$AGW" "$T" | agh limit); rc=$?
+[ $rc = 0 ] && [ "$o" = "{}" ] && ok "agy limit allows cw status" || bad "agy limit status (rc=$rc): $o"
+# Stop block on check fail, then pass -> idle_at + waiting, then PreInvocation(0) clears while PreInvocation(1) preserves
+python3 -c "import sys; sys.path.insert(0,'$P/scripts'); import cwlib as L; L.update('$AG', '001', phase='red', budget=None, blocked_from=None, waiting=None, idle_at=None)"
+o=$(AG_CHECK_RC=1 printf '{"hookEventName":"Stop","cwd":"%s","fullyIdle":true,"continuationActive":false,"transcriptPath":"%s/agtr.jsonl"}' "$AGW" "$T" | AG_CHECK_RC=1 agh stop); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="continue"' "$o" && ok "agy Stop blocks with decision=continue on check fail" || bad "agy stop fail (rc=$rc): $o"
+o=$(printf '{"hookEventName":"Stop","cwd":"%s","fullyIdle":true,"continuationActive":false,"transcriptPath":"%s/agtr.jsonl"}' "$AGW" "$T" | agh stop); rc=$?
+[ $rc = 0 ] && [ "$o" = "{}" ] && python3 -c "import json; d=json.load(open('$AG/.git/coding-workflow/state/001.json')); assert d.get('idle_at') and d.get('waiting')=='idle_prompt'" \
+  && ok "agy Stop pass sets idle_at and waiting=idle_prompt before PR" || bad "agy stop pass (rc=$rc): $o"
+printf '{"hookEventName":"PreInvocation","cwd":"%s","invocationNum":1}' "$AGW" | agh prompt >/dev/null
+python3 -c "import json; d=json.load(open('$AG/.git/coding-workflow/state/001.json')); assert d.get('waiting')=='idle_prompt'" \
+  && ok "agy PreInvocation(invocationNum=1) preserves waiting" || bad "agy preinv 1 cleared waiting"
+printf '{"hookEventName":"PreInvocation","cwd":"%s","invocationNum":0}' "$AGW" | agh prompt >/dev/null
+python3 -c "import json; d=json.load(open('$AG/.git/coding-workflow/state/001.json')); assert not d.get('waiting') and not d.get('idle_at')" \
+  && ok "agy PreInvocation(invocationNum=0) clears waiting and idle_at" || bad "agy preinv 0 kept waiting"
+# Antigravity hook crash in stop still emits exit 0 continue JSON (never fails open)
+o=$(PYTHONPATH="$P/scripts" python3 -c '
+import io, json, sys, runpy
+scripts_dir, cwd = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts_dir)
+import cwlib as L
+L.load = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+sys.argv = [scripts_dir + "/hook.py", "stop"]
+sys.stdin = io.StringIO(json.dumps({"hookEventName":"Stop","cwd":cwd}))
+sys.stdin.isatty = lambda: False
+runpy.run_path(scripts_dir + "/hook.py", run_name="__main__")
+' "$P/scripts" "$AGW" 2>/dev/null); rc=$?
+[ $rc = 0 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["decision"]=="continue" and "boom" in d["reason"]' "$o" \
+  && ok "agy Stop hook crash emits exit 0 continue JSON (never fails open)" || bad "agy stop crash (rc=$rc): $o"
+# cw doctor, cw diagnose, cw next (no claude on PATH)
+mkdir -p "$T/agsh/bin"; cp "$T/agbin/gh" "$T/agbin/agy" "$T/agsh/bin/"; ln -sf "$(command -v git)" "$T/agsh/bin/git"; ln -sf "$(command -v python3)" "$T/agsh/bin/python3"
+o=$(cd "$AG" && HOME="$T/agh" PATH="$T/agsh/bin" python3 "$P/scripts/cw" doctor 2>&1)
+echo "$o" | grep -q 'agy CLI:.*1.5.28' && echo "$o" | grep -q 'agy auth: signed in' && echo "$o" | grep -q 'agy hooks:.*loaded' && ! echo "$o" | grep -q 'codex plugin' \
+  && ok "cw doctor checks agy CLI, auth and hooks with no claude installed" || bad "agy doctor: $o"
+o=$(cd "$AG" && HOME="$T/agh" PATH="$T/agsh/bin" python3 "$P/scripts/cw" diagnose 001 2>&1); rc=$?
+[ $rc = 0 ] && B=$(echo "$o" | head -n 1) && [ -f "$B/commands.txt" ] && grep -q 'withheld' "$B/commands.txt" && grep -q 'exit 1: pytest' "$B/commands.txt" \
+  && ok "cw diagnose parses Antigravity transcript and withholds .env without claude" || bad "agy diagnose (rc=$rc): $o"
+# cw-shim discovers Antigravity plugin dir when CW_PLUGIN_CACHE is unset
+mkdir -p "$T/agh/.gemini/config/plugins/code/.antigravity-plugin" "$T/agh/.gemini/config/plugins/code/scripts"
+echo '{"name":"code","version":"0.2.99"}' > "$T/agh/.gemini/config/plugins/code/.antigravity-plugin/plugin.json"
+printf 'import sys; print("AGY_SHIM", *sys.argv[1:])\n' > "$T/agh/.gemini/config/plugins/code/scripts/cw"
+o=$(HOME="$T/agh" env -u CW_PLUGIN_CACHE python3 "$P/scripts/cw-shim" next 2>&1); rc=$?
+[ $rc = 0 ] && [ "$o" = "AGY_SHIM next" ] && ok "cw-shim finds Antigravity plugin dir when CW_PLUGIN_CACHE unset" || bad "agy shim (rc=$rc): $o"
+# cw next formats skills without /code: for antigravity
+AGNX="$T/agnx"; mkdir -p "$AGNX/.code" "$AGNX/docs/specs"; git -C "$AGNX" init -q -b main; echo '{"provider":"antigravity"}' > "$AGNX/.code/config.json"
+o=$(cd "$AGNX" && PATH="$T/agsh/bin" python3 "$P/scripts/cw" next 2>&1)
+echo "$o" | grep -q '`/grill-with-docs`' && ! echo "$o" | grep -q '/code:' && ok "cw next omits /code: prefix for antigravity" || bad "agy next: $o"
 exit $fails

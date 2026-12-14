@@ -4,6 +4,7 @@ import fcntl, hashlib, json, os, re, secrets, shlex, shutil, subprocess, sys, te
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import cwlib as L
+import providers as P
 
 
 EFFORTS = L.EFFORTS
@@ -44,7 +45,8 @@ def start(n, flags=(), extend=None):
                      f"{'minutes' if name == 'Timeout' else 'tokens (800k, 3M)'}, got '{extend}'")
     elif extend is not None:
         sys.exit(f"cw: ticket {n} is not blocked on a limit; --extend has nothing to raise")
-    base, builder, effort, txt = None, "claude", "medium", None
+    prov = P.for_repo(root)
+    base, builder, effort, txt = None, prov.DEFAULT_BUILDER, "medium", None
     new_branch = not wt.exists() and L.sh(["git", "rev-parse", "--verify", f"ticket/{n}"], root)[0] != 0
     if new_branch:
         try:
@@ -59,6 +61,9 @@ def start(n, flags=(), extend=None):
         builder = b.group(1) if b else builder
         e = re.search(r"^Effort:\s*(\S+)", txt, re.M)
         effort = e.group(1) if e else effort
+    if builder not in prov.VALID_BUILDERS:
+        sys.exit(f"cw: ticket {n}: Builder '{builder}' is not supported by provider '{prov.NAME}' "
+                 f"(expected: {', '.join(prov.VALID_BUILDERS)})")
     if effort not in EFFORTS:
         sys.exit(f"cw: ticket {n}: Effort must be one of {'|'.join(EFFORTS)}, got '{effort}'")
     limits = {}
@@ -67,10 +72,9 @@ def start(n, flags=(), extend=None):
         limits[name.lower()] = L.limit_value(name, m[1]) if m else None
         if m and limits[name.lower()] is None:
             sys.exit(f"cw: ticket {n}: {name} must be {lo} to {hi}, got '{m[1]}'")
-    if builder == "claude":
-        for var in ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
-            if os.environ.get(var):
-                sys.exit(f"cw: {var} is set; it disables the advisor. Unset it to build ticket {n} with Claude.")
+    err = prov.pre_start_checks(n, builder)
+    if err:
+        sys.exit(err)
     if not wt.exists():
         args = ["git", "worktree", "add"] + (["-b", f"ticket/{n}", str(wt), base] if new_branch else [str(wt), f"ticket/{n}"])
         if subprocess.run(args, cwd=root).returncode:
@@ -85,10 +89,10 @@ def start(n, flags=(), extend=None):
                 shutil.copy2(src, wt / line)
     if (wt / "pyproject.toml").exists() and shutil.which("uv"):  # deps resolved here, outside the sandbox
         subprocess.run(["uv", "sync", "-q"], cwd=wt)
-    advisor = "opus" if builder == "claude" else None
     # PR is open and CI is running, or a limit blocked the build after its PR: build step 8 only.
     # A failed review needs the whole build, which fixes it.
     resume = st.get("blocked_from") in L.PR_OPEN and st.get("spec_verdict") != "fail" if blocked else st.get("phase") == "ci"
+    exe, cmd, env, advisor = prov.session_cmd(n, root, wt, builder, effort, flags, resume, os.environ)
     keep = resume or blocked  # the same build goes on: its transcripts, and so its usage, stay
     if keep:  # an earlier --extend stays
         limits["budget"] = max(limits["budget"] or 0, st.get("budget") or 0) or None
@@ -103,9 +107,7 @@ def start(n, flags=(), extend=None):
     L.update(str(wt), n, builder=builder, worktree=str(wt), branch=f"ticket/{n}", advisor=advisor, effort=effort,
              limit_start=L.now(), usage_at=0, blocked_from=None, **limits, **state)
     os.chdir(wt)
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_EFFORT_LEVEL"}  # it would override --effort
-    cmd = ["claude", "--model", "sonnet", "--effort", effort] + (["--advisor", advisor] if advisor else [])
-    os.execvpe("claude", cmd + [" ".join([f"/code:build {n}", *flags, *(["--resume-ci"] if resume else [])])], env)
+    os.execvpe(exe, cmd, env)
 
 
 def clean(closed):
@@ -145,8 +147,7 @@ def clean(closed):
 
 def states(root):
     d = L.state_dir(root)
-    return [json.loads(f.read_text()) for f in sorted(d.glob("[0-9]*.json"))
-            if not f.name.endswith(".cmd.log")] if d else []
+    return [json.loads(f.read_text()) for f in sorted(d.glob("[0-9]*.json")) if f.stem.isdigit()] if d else []
 
 
 def live(s):
@@ -1049,6 +1050,7 @@ def review(n, focus=None, cross=False):
     The first review of a ticket is full; a later one gets the previous findings and the diff since the last reviewed commit.
     cross (the user's --cross-vendor only) picks the vendor that did not build it."""
     root = repo()
+    prov = P.for_repo(root)
     wt = Path(root) / ".worktrees" / f"ticket-{n}"
     if not wt.is_dir():
         sys.exit(f"cw: no worktree for ticket {n}; run cw start {n}")
@@ -1058,7 +1060,9 @@ def review(n, focus=None, cross=False):
         base = L.fingerprint_base(wt, n)  # the reviewer reads the diff the fingerprint and CI cover
     except L.NoBase as e:
         sys.exit(f"cw: {e}")
-    builder = L.load(root, n).get("builder") or "claude"
+    builder = L.load(root, n).get("builder") or prov.DEFAULT_BUILDER
+    if prov.NAME != "claude" and cross:
+        sys.exit(f"cw: --cross-vendor review is only supported with the claude provider (current provider: {prov.NAME})")
     reviewer = ("claude" if builder == "codex" else "codex") if cross else builder
     half_merge(wt)
     stray = L.stray(wt)
@@ -1094,7 +1098,7 @@ def review(n, focus=None, cross=False):
         with L.ticket_lock(root, n):
             record_verdict(root, wt, n, steps[-1] if steps and isinstance(steps[-1], str) else "", tip, "entry", base, findings_text(res))  # the last entry, as one string
         return
-    rc, out = claude_review(wt, n, base, focus, tip, prev)
+    rc, out = provider_review(prov, wt, n, base, focus, tip, prev, root=root)
     sys.stdout.write(out)
     if rc or focus is not None:
         sys.exit(rc)
@@ -1102,15 +1106,17 @@ def review(n, focus=None, cross=False):
         sys.exit(f"cw: the branch moved while ticket {n} was reviewed ({tip[:9]} -> {tip_of(wt)[:9]}); nothing recorded. Run the review again.")
     body = out.strip().splitlines()
     with L.ticket_lock(root, n):
-        record_verdict(root, wt, n, out, tip, "claude", base, "\n".join(body[:-1]) if body and VERDICT_LINE.fullmatch(re.sub(r"[`*]", "", body[-1]).strip()) else out)  # cw reads the final line itself
+        record_verdict(root, wt, n, out, tip, prov.NAME, base, "\n".join(body[:-1]) if body and VERDICT_LINE.fullmatch(re.sub(r"[`*]", "", body[-1]).strip()) else out)  # cw reads the final line itself
 
 
 def claude_review(wt, n, base, focus, tip, prev=None):
-    """A read-only headless Claude review: (exit code, its output), for the caller to print verbatim. It runs from a scratch folder, not the worktree,
-    so the ticket hooks (scope guard, Stop backstop) stay out of it; it reads the worktree through --add-dir. The diff it is
-    given ends at `tip`, the commit cw captured for the verdict, never at the live HEAD. `prev` (a later round): the previous
-    findings and the diff since the last reviewed commit instead of the whole diff."""
-    agent = (Path(__file__).resolve().parent.parent / "agents" / "reviewer.md").read_text()
+    """Backwards-compatible entry point for tests calling cw.claude_review directly."""
+    return provider_review(P.get("claude"), wt, n, base, focus, tip, prev)
+
+
+def provider_review(prov, wt, n, base, focus, tip, prev=None, root=None):
+    """A read-only headless provider review: (exit code, its output), for the caller to print verbatim."""
+    agent = (Path(__file__).resolve().parent.parent / ".claude-plugin" / "reviewer.md").read_text()
     rules = agent.split("---", 2)[2].strip() if agent.startswith("---") else agent
     model = (re.search(r"^model:\s*(\S+)", agent, re.M) or [None, "sonnet"])[1]
     tf, spec = L.ticket_file(wt, n), spec_of(wt, n)
@@ -1127,16 +1133,13 @@ def claude_review(wt, n, base, focus, tip, prev=None):
               + "Also check spec compliance. End your report with one final line, exactly `spec: pass` or `spec: fail: <reasons>`.\n"
               + (f"Adversarial focus: {focus or 'the riskiest change'}. Look hard for ways this breaks.\n" if focus is not None else "")
               + shown)
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")}
-    cmd = ["claude", "-p", "--model", model, "--append-system-prompt", rules, "--tools", "Read,Grep,Glob",
-           "--allowedTools", "Read,Grep,Glob", "--add-dir", str(wt), "--strict-mcp-config",
-           "--disable-slash-commands", "--no-session-persistence"]
     with tempfile.TemporaryDirectory(prefix="cw-review-") as tmp:
+        cmd, env, stdin_text = prov.review_cmd(wt, n, base, focus, tip, prev, rules, model, tmp, prompt, root=root)
         try:
-            r = subprocess.run(cmd, cwd=tmp, input=prompt, text=True, env=env, stdout=subprocess.PIPE)
+            r = subprocess.run(cmd, cwd=tmp, input=stdin_text, text=True, env=env, stdout=subprocess.PIPE)
             return r.returncode, r.stdout
         except OSError as e:
-            print(f"cw: cannot run claude for the review: {e}", file=sys.stderr)
+            print(f"cw: cannot run {prov.NAME} for the review: {e}", file=sys.stderr)
             return 1, ""
 
 
@@ -1261,31 +1264,8 @@ def codex_wait(root, wt, n, comp, job, wait, cap, started, fail, cancel_and_fail
 
 
 def settings_missing(root):
-    """Count template entries the repo's .claude/settings.json lacks (lists: items; scalars: absent keys)."""
-    try:
-        tpl = json.loads((Path(__file__).resolve().parent.parent / "templates" / "settings.json").read_text())
-    except (OSError, ValueError):
-        return 0  # no template next to this cw: nothing to compare
-    sp = Path(root) / ".claude" / "settings.json"
-    if not sp.exists():
-        cur = {}
-    else:
-        try:
-            cur = json.loads(sp.read_text())
-        except (OSError, ValueError):
-            return None  # unreadable or invalid: refresh cannot fix it
-    def count(c, t):
-        n = 0
-        for k, v in t.items():
-            have = c.get(k) if isinstance(c, dict) else None
-            if isinstance(v, dict):
-                n += count(have if isinstance(have, dict) else {}, v)
-            elif isinstance(v, list):
-                n += sum(1 for x in v if not isinstance(have, list) or x not in have)
-            elif not isinstance(c, dict) or k not in c:
-                n += 1
-        return n
-    return count(cur, tpl)
+    """Count template entries the repo's settings lack."""
+    return P.for_repo(root).settings_missing(root, Path(__file__).resolve().parent.parent / "templates")
 
 
 def gh_api(root, path, method=None, body=None, field=None):
@@ -1369,11 +1349,7 @@ A failed command is a valid result. After the last one, reply `done`.
 
 def claude_version():
     """The installed Claude Code version, or None."""
-    try:
-        rc, out = L.sh(["claude", "--version"])
-    except OSError:
-        return None
-    return out.split()[0] if rc == 0 and out else None
+    return P.get("claude").cli_version(L.sh)
 
 
 def cannot_write(folder):
@@ -1389,6 +1365,8 @@ def cannot_write(folder):
 def doctor_sandbox():
     """Probe the sandbox boundary with one headless Claude session in a scratch repo; run it yourself, outside the sandbox.
     Every result is read from the files the commands left, never from what the session says."""
+    if L.sh(["git", "rev-parse", "--show-toplevel"])[0] == 0 and P.repo_provider(repo()) != "claude":
+        sys.exit("cw doctor --sandbox probes Claude Code's sandbox and is not used by the antigravity provider.")
     here = Path(__file__).resolve().parent
     tpl = json.loads((here.parent / "templates" / "settings.json").read_text())
     cache, ssh_dir = Path.home() / ".cache", Path.home() / ".ssh"
@@ -1489,13 +1467,14 @@ def doctor_sandbox():
 def doctor(fix=False):
     """One line per check; exit 1 if any fails. Run it yourself, outside the sandbox (gh needs the network).
     --fix first makes the repo match the auto-merge and branch-protection checks."""
-    run, new = L.running_version(), L.newest_installed()
+    root = repo()
+    prov = P.for_repo(root)
+    run, new = L.running_version(), L.newest_installed(root)
     shim = Path.home() / ".local/bin/cw"
     try:
         is_shim = "# cw-shim" in shim.read_text()
     except (OSError, UnicodeDecodeError):
         is_shim = False
-    root = repo()
     auth_ok, auth_out = L.gh_auth(root)
     keyring = "keyring" in auth_out.lower()
     if fix:
@@ -1506,8 +1485,12 @@ def doctor(fix=False):
     lacking = [c for c in L.required_checks(root) if c not in have]
     problems = ["it does not require branches to be up to date"] * (not strict) + [f"it lacks required checks: {', '.join(lacking)}"] * bool(lacking)
     auto = (repo_info or {}).get("allow_auto_merge")
+    prov_rows, settings_row, opt_lines, prov_notes = prov.doctor_checks(
+        root, run, new, L.ver_key, Path(__file__).resolve().parent.parent / "templates",
+        L.codex_companion(), L.sh, PROBED(),
+    )
     rows = [
-        (bool(new) and L.ver_key(run) >= L.ver_key(new[0]), f"plugin version: cw runs from {run}; newest installed is {new[0] if new else 'none; install the code plugin (/plugin install code@coding-workflow)'}"),
+        *prov_rows,
         (is_shim, f"~/.local/bin/cw is {'the shim' if is_shim else 'not the shim: install -m755 <plugin dir>/scripts/cw-shim ~/.local/bin/cw'}"),
         (auth_ok and not keyring, "gh auth: " + ("logged in, token in a file the sandbox can read" if auth_ok and not keyring
                                                  else "token in the system keyring, which the sandbox cannot read; run gh auth login --insecure-storage" if auth_ok
@@ -1524,22 +1507,15 @@ def doctor(fix=False):
                  "git identity: " + (f"{local_email or global_email or 'unset'}" if not local_email or local_email == global_email
                                      else f"{root}/.git/config sets user.email {local_email} (global is {global_email or 'unset'}); every worktree commits as it."
                                           " If that is not you, run: git config --local --unset-all user.email && git config --local --unset-all user.name")))
-    miss = settings_missing(root)
-    rows.append((miss == 0, "settings: " + ("match the template" if miss == 0 else f"{root}/.claude/settings.json is not valid JSON; fix it, then run setup.py --refresh" if miss is None
-                                          else f"lack {miss} template entries; in {root} run: python3 <plugin dir>/scripts/setup.py --refresh")))
+    rows.append(settings_row)
     for ok, text in rows:
         print(("ok   " if ok else "FAIL ") + text)
-    print("ok   codex plugin: found" if L.codex_companion() else  # optional: Codex runs only when you ask for it
-          "--   codex plugin: not installed; optional, needed only for Builder: codex or --cross-vendor (/plugin install codex@openai-codex)")
+    for line in opt_lines:
+        print(line)
     for name, (ready, how) in L.channels(True).items():  # optional: never a FAIL
         print(f"ok   notify {name}: set up" if ready else f"--   notify {name}: not set up; {how}")
-    version = claude_version()
-    try:
-        probed = PROBED().read_text().strip()
-    except OSError:
-        probed = "none"
-    if version and version != probed:   # a hint, not a failure
-        print(f"note Claude Code is {version}; the sandbox was last probed with {probed}. Run: cw doctor --sandbox")
+    for note in prov_notes:
+        print(note)
     sys.exit(0 if all(ok for ok, _ in rows) else 1)
 
 
@@ -1909,12 +1885,10 @@ def run(args):
         time.sleep(float(os.environ.get("CW_RUN_POLL", 30)))
 
 
-def transcripts(s, wt):
-    """The transcript files of a ticket, oldest first: from its state and from the worktree's project folder (the state lists
-    a transcript only after the first edit)."""
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    found = [Path(x) for x in L.transcripts_of(s)] + list((home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(wt))).glob("*.jsonl"))
-    return sorted({x for x in found if x.is_file()}, key=lambda x: x.stat().st_mtime)
+def transcripts(s, wt, prov=None):
+    """The transcript files of a ticket, oldest first."""
+    prov = prov or P.get("claude")
+    return prov.transcripts(s, wt, L.transcripts_of)
 
 
 def out_of(args, cwd, timeout=60):
@@ -1936,15 +1910,15 @@ def gh_data(root, args):
         return None
 
 
-def two_keys(text):
+def two_keys(text, keys=("sandbox", "permissions")):
     """The sandbox and permissions keys of a settings JSON; never `env`, which can hold keys."""
     try:
-        return json.dumps({k: x for k, x in json.loads(text).items() if k in ("sandbox", "permissions")})
+        return json.dumps({k: x for k, x in json.loads(text).items() if k in keys})
     except (ValueError, AttributeError):
         return "[unreadable]"
 
 
-def launch_overrides(pid, modes):
+def launch_overrides(pid, modes, flags=None, keys=("sandbox", "permissions")):
     """What can override the settings files: the permission modes the transcripts record, and the permission flags of the
     session's command line while it runs."""
     out = [f"permission modes in the transcripts: {', '.join(sorted(modes)) or 'none recorded'}"]
@@ -1952,16 +1926,15 @@ def launch_overrides(pid, modes):
         argv = Path(f"/proc/{int(pid)}/cmdline").read_text().split("\0")
     except (OSError, TypeError, ValueError):
         return out + ["session command line: not running, so its launch flags are unknown"]
-    flags = ("--permission-mode", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--settings",
-             "--allowedTools", "--disallowedTools")
+    flags = flags or P.get("claude").launch_flag_names()
     for i, a in enumerate(argv):
         if a.split("=")[0] in flags:
             v = a.partition("=")[2] or ("" if "skip-permissions" in a else argv[i + 1] if i + 1 < len(argv) else "")
             if v.lstrip().startswith("{"):  # inline settings can hold env values: keep the two keys
-                v = two_keys(v)
+                v = two_keys(v, keys)
             elif a.split("=")[0] == "--settings":  # a file, relative to the session's folder
                 try:
-                    v += " " + ("[not opened]" if L.SECRET_REF.search(v) else two_keys((Path(f"/proc/{int(pid)}/cwd") / v).read_text()))
+                    v += " " + ("[not opened]" if L.SECRET_REF.search(v) else two_keys((Path(f"/proc/{int(pid)}/cwd") / v).read_text(), keys))
                 except (OSError, ValueError):
                     v += " [unreadable]"
             out.append(f"launch flag: {a.split('=')[0]} {v}".rstrip())
@@ -2002,8 +1975,9 @@ def diagnose(n):
                            f"$ git diff --stat {base}  (review base)\n{stat}"])
     put("git.txt", git, "git status, log and diff stat of the worktree" if git else f"the worktree {wt}")
 
+    prov = P.for_repo(root)
     ts, parsed = [], []
-    for x in transcripts(s, wt):  # oldest first: a restarted ticket has one per session
+    for x in transcripts(s, wt, prov):  # oldest first: a restarted ticket has one per session
         try:
             parsed.append(L.transcript_calls(x))
             ts.append(x)
@@ -2011,7 +1985,7 @@ def diagnose(n):
             index.append(f"- unreadable: {x}")
     t = ts[-1] if ts else None
     lines, calls, hooks, _ = parsed[-1] if parsed else ([], [], [], set())
-    modes = {m for p in parsed for ln in p[0] for m in re.findall(r'"permissionMode"\s*:\s*"(\w[\w-]*)"', ln)}
+    modes = {m for p in parsed for m in prov.transcript_modes(p[0])}
     put("transcript.jsonl", "\n".join(lines[-200:]) if t else None, f"the last 200 lines of {t}" if t else "a transcript")
     put("commands.txt", "\n\n".join(f"exit {c['exit']}: {c['command']}" for c in calls[-20:]) if calls else None,
         "the last 20 Bash commands and their exit codes")
@@ -2035,17 +2009,17 @@ def diagnose(n):
     put("ci.txt", log, f"cw ci {n} --log ({ci})" if log is not None else f"CI logs: {ci}")
 
     codex = L.codex_companion()
-    versions = {tool: (out_of([tool, "--version"], root, 20).splitlines() or ["?"])[0] for tool in ("claude", "gh", "git")}
+    cli_name = prov.version_cmd()[0]
+    versions = {tool: (out_of([tool, "--version"], root, 20).splitlines() or ["?"])[0] for tool in (cli_name, "gh", "git")}
     versions.update({"python": sys.version.split()[0], "codex plugin": codex.parent.parent.name if codex else "not installed",
                      "coding-workflow plugin": L.running_version()})
-    env = [f"{k}: {v}" for k, v in versions.items()] + [""] + launch_overrides(s.get("pid"), modes)
+    skeys = prov.settings_keys()
+    env = [f"{k}: {v}" for k, v in versions.items()] + [""] + launch_overrides(s.get("pid"), modes, prov.launch_flag_names(), skeys)
     env.append("Remote policy and launch overrides of an ended session are not visible here.")
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    for f in [Path("/etc/claude-code/managed-settings.json"), home / "settings.json",
-              *(d / ".claude" / x for d in (Path(root), wt) for x in ("settings.json", "settings.local.json"))]:
+    for f in prov.settings_paths(root, wt):
         try:
             j = json.loads(f.read_text())
-            env.append(f"\n== {f}\n" + json.dumps({k: j[k] for k in ("sandbox", "permissions") if k in j}, indent=1))  # never `env`: it can hold keys
+            env.append(f"\n== {f}\n" + json.dumps({k: j[k] for k in skeys if k in j}, indent=1))  # never `env`: it can hold keys
         except (OSError, ValueError, TypeError) as e:
             env.append(f"\n== {f}: {'absent' if isinstance(e, FileNotFoundError) else 'unreadable'}")
     put("env.txt", "\n".join(env), "versions, and the sandbox and permission settings of each settings file")

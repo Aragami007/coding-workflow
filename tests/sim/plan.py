@@ -3,9 +3,10 @@
 Only faults the run must get through with no one there: a CI failure that the session fixes, a flaky CI run, a crashed
 session, a failed cw start, slow builds, a GitHub API outage, a ticket added by a second cw run, squash merges, deleted
 head branches, a plugin.json repo. (A conflict or a prompt needs you; scenarios conflict and afk cover those.)"""
-import random, sys
+import os, random, sys
 
 seed = int(sys.argv[1])
+provider = os.environ.get("SIM_PROVIDER", "claude")
 r = random.Random(seed)
 count = r.randint(10, 14)
 nums = [f"{i:03d}" for i in range(1, count + 1)]
@@ -30,7 +31,7 @@ plan = {
     "SIM_PJ": r.choice(["", "1"]),
     "FUZZ_OUTAGE": r.choice([0, 0, 10, 20]),
     "FUZZ_ADD": nums[-1],
-    "SIM_CODEX": pick(2),  # built and reviewed by Codex (the fake companion)
+    "SIM_CODEX": "" if provider == "antigravity" else pick(2),  # built and reviewed by Codex (Claude-only)
     "CW_CODEX_WAIT": 2,
     "SIM_CODEX_SECS": r.choice([1, 3, 5]),
 }

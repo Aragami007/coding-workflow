@@ -29,8 +29,8 @@ for f in files:
         errs.append("title must be '# NNN: <title>'")
     if not re.search(r"^Blocked by: (none|#\d+(, #\d+)*)$", t, re.MULTILINE):
         errs.append("bad 'Blocked by:' line")
-    if not re.search(r"^Builder: (claude|codex)$", t, re.MULTILINE):
-        errs.append("Builder must be claude or codex")
+    if not re.search(r"^Builder: (claude|codex|antigravity)$", t, re.MULTILINE):
+        errs.append("Builder must be claude, codex, or antigravity")
     e = re.search(r"^Effort:\s*(\S*)", t, re.MULTILINE)
     if e and e.group(1) not in EFFORTS:
         errs.append(f"Effort must be one of {'|'.join(EFFORTS)}, got '{e.group(1)}'")
