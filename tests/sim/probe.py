@@ -66,7 +66,8 @@ def main():
             if prev is not None:
                 was = {w["name"].rstrip("!") for w in prev["windows"]}
                 new = [w["name"].rstrip("!") for w in s["windows"] if w["name"].rstrip("!").isdigit() and w["name"].rstrip("!") not in was]
-                if new and len(running(prev)) >= m:
+                # over the limit only if the others ran at the limit both before and after: a phase change lands between samples
+                if new and len(running(prev)) >= m and len(set(running(s)) - set(new)) >= m:
                     out += new
             prev = s
         print(" ".join(out))
@@ -89,6 +90,17 @@ def main():
             if w["dead"] == "1" or "Press Enter to close" in text or "close this window" in text:
                 bad.append(f"{w['session']}:{w['name']}")
         print(" ".join(bad))
+    elif cmd == "gh-rate":  # GitHub API calls per hour at the real intervals, from this run's calls per caller (sim clock scaled back)
+        scale = {"run": 30 / float(os.environ.get("CW_RUN_POLL", 1)), "watch": 5 / float(os.environ.get("CW_WATCH_POLL", 0.5)),  # same per-pass calls
+                 "ci": 20 / float(os.environ.get("CW_CI_POLL", 1))}
+        rows = [x.split() for x in (SIM / "gh.log").read_text().splitlines() if x.strip()]
+        dur = max(float(rows[-1][0]) - float(rows[0][0]), 1) if rows else 1
+        calls = {}
+        for x in rows:
+            calls[x[1].strip("[]")] = calls.get(x[1].strip("[]"), 0) + 1
+        print(round(sum(v / dur * 3600 / scale.get(k, 10) for k, v in calls.items())))  # event-driven calls: the sim is ~10x faster
+    elif cmd == "phases":
+        print(json.dumps(phases()))
     elif cmd == "windows":
         print(" ".join(f"{w['session']}:{w['name']}" for w in windows()))
     elif cmd == "live-sessions":  # tickets whose session process is alive

@@ -49,9 +49,9 @@ elif a[:2] == ["label", "create"]:
     json.dump(have + [a[2]], open(D + "/labels", "w"))
 elif a[:2] == ["pr", "list"]:
     st = opt("--state") or "open"
-    tip = subprocess.run(["git", "rev-parse", "refs/heads/" + str(opt("--head"))], capture_output=True, text=True).stdout.strip()
-    print(json.dumps([dict(p, headRefOid=tip, mergeStateStatus=merge_state(p) if p["state"] == "OPEN" else "UNKNOWN") for p in prs
-                      if p["headRefName"] == opt("--head") and (st == "all" or p["state"] == st.upper()) and (not opt("--base") or p["baseRefName"] == opt("--base"))]))
+    tip = lambda h: subprocess.run(["git", "rev-parse", "refs/heads/" + h], capture_output=True, text=True).stdout.strip()
+    print(json.dumps([dict(p, headRefOid=tip(p["headRefName"]), mergeStateStatus=merge_state(p) if p["state"] == "OPEN" else "UNKNOWN") for p in reversed(prs)  # newest first, as gh lists them
+                      if (not opt("--head") or p["headRefName"] == opt("--head")) and (st == "all" or p["state"] == st.upper()) and (not opt("--base") or p["baseRefName"] == opt("--base"))]))
 elif a[:2] == ["pr", "create"]:
     n = len(prs) + 1
     prs.append({"number": n, "state": "OPEN", "headRefName": opt("--head"), "title": opt("--title"), "baseRefName": opt("--base"), "reviewDecision": "",

@@ -300,10 +300,41 @@ def advisor_calls(path):
     return len(ids)
 
 
-def pr_of(root, n):
+PR_FIELDS = "number,state,reviewDecision,labels,url,headRefOid"
+PR_INDEX_LIMIT = 200
+_pr_index = {}  # root -> (monotonic time, {head: newest PR} or None)
+
+
+def pr_index(root, ttl=None):
+    """Every PR's newest per head branch, from one gh call, kept `ttl` seconds in this process: cw watch and cw run poll every
+    ticket, and a call per ticket per poll spent the API rate limit (sim-run). None when gh fails or a PR lacks its head."""
+    ttl = float(os.environ.get("CW_PR_TTL", 10)) if ttl is None else ttl  # under cw run's 30 s pass: each pass reads afresh
+    hit = _pr_index.get(root)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    idx = None
     try:
-        rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all",
-                      "--json", "number,state,reviewDecision,labels,url,headRefOid", "--limit", "1"], root)
+        rc, out = sh(["gh", "pr", "list", "--state", "all", "--json", PR_FIELDS + ",headRefName,baseRefName", "--limit", str(PR_INDEX_LIMIT)], root)
+        prs = json.loads(out) if rc == 0 else None
+        if isinstance(prs, list) and all(isinstance(p, dict) and p.get("headRefName") for p in prs):
+            idx = {"_complete": len(prs) < PR_INDEX_LIMIT}  # a full page may have cut off an older PR
+            for p in prs:  # newest first
+                idx.setdefault(p["headRefName"], p)
+    except (OSError, ValueError):
+        idx = None
+    _pr_index[root] = (time.monotonic(), idx)
+    return idx
+
+
+def pr_of(root, n):
+    idx = pr_index(root)
+    if idx is not None:
+        if f"ticket/{n}" in idx:
+            return idx[f"ticket/{n}"]
+        if idx["_complete"]:
+            return None
+    try:
+        rc, out = sh(["gh", "pr", "list", "--head", f"ticket/{n}", "--state", "all", "--json", PR_FIELDS, "--limit", "1"], root)
         return json.loads(out)[0] if rc == 0 else None
     except (OSError, ValueError, IndexError):
         return None  # no gh, no remote or no PR: treated as not merged
@@ -443,7 +474,11 @@ def _unmerged_ref(main_root, b, offline=False):
     if not ref:
         return None
     tip = _rev(main_root, ref)
-    if any(_merged_into(main_root, tip, m) for m in ("origin/main", "main")):
+    # git can tell only for a tip that is b's own commit: a stacked branch with no commit yet points at its blocker's tip,
+    # which that blocker's merge brought into main (sim-run). A tip one of b's blockers' branches holds is left to gh.
+    pats = [f"refs/{w}ticket/{x.zfill(3)}" for x in blockers_of(main_root, b, ticket_text(main_root, b) or "") for w in ("heads/", "remotes/origin/")]
+    others = sh(["git", "for-each-ref", "--contains", tip, "--format=%(refname)", *pats], main_root)[1].split() if tip and pats else []
+    if not others and any(_merged_into(main_root, tip, m) for m in ("origin/main", "main")):
         return None
     if offline:  # no gh: a squash merge is known only from the state file
         return None if load(main_root, b).get("merged") or load(main_root, b).get("phase") == "merged" else ref
@@ -622,7 +657,15 @@ def fingerprint_base(root, n):
     """The commit a ticket's fingerprint and review are taken against: merge-base(origin/<base>, HEAD), as CI computes it
     (origin/main for a PR into main, origin/ticket/MMM for a stacked PR). Without that remote ref: the review base."""
     t = ticket_of(root)
-    rc, out = sh(["git", "merge-base", f"origin/{base_branch(t[2] if t else root, n)}", "HEAD"], root)
+    main_root = t[2] if t else root
+    b = base_branch(main_root, n)
+    if b == "main":  # a blocker counted merged (gh) that shares commits with this branch which origin/main lacks: fetch, or the
+        # base moves with the next fetch of any process. The shared part, not the blocker's tip: it may have moved on after the fork
+        tips = [_rev(root, f"{w}ticket/{x.zfill(3)}") for x in blockers_of(main_root, n, ticket_text(main_root, n) or "") for w in ("origin/", "")]
+        shared = [sh(["git", "merge-base", x, "HEAD"], root)[1] for x in tips if x]
+        if any(m and not _is_ancestor(root, m, "origin/main") for m in shared):
+            fetch(root, "main")  # still missing after it: a squash merge, which cw restack handles (sim-run)
+    rc, out = sh(["git", "merge-base", f"origin/{b}", "HEAD"], root)
     return out if rc == 0 and out else review_base(root, n)
 
 
@@ -894,11 +937,36 @@ def gh_auth(root):
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
+TRANSIENT = re.compile(r"HTTP 5\d\d|\b50[234]\b|timed? ?out|timeout|connection (?:reset|refused)|could not resolve|"
+                       r"temporarily unavailable|unexpected EOF|TLS handshake|no such host|network is unreachable|"
+                       r"rate limit|HTTP 429|too many requests", re.I)
+
+
+def transient(text):
+    """Does this gh error look like GitHub or the network being down for a while (not a token or usage problem)?"""
+    return bool(TRANSIENT.search(text or ""))
+
+
+def gh_wait():
+    """Seconds a passing GitHub or network error is waited out before cw gives up (CW_GH_WAIT; default 120)."""
+    return float(os.environ.get("CW_GH_WAIT", 120))
+
+
 def need_gh(root):
-    """Exit with GH_AUTH_HELP when gh cannot authenticate (before anything is pushed or created)."""
-    ok, out = gh_auth(root)
-    if not ok:
-        sys.exit("cw: " + GH_AUTH_HELP + ("\n" + out.splitlines()[-1] if out else ""))
+    """Exit with GH_AUTH_HELP when gh cannot authenticate (before anything is pushed or created). A passing GitHub or network
+    error is retried for gh_wait() seconds, then reported as such: it is not a missing token (sim-run)."""
+    end, delay = time.time() + gh_wait(), 1.0
+    while True:
+        ok, out = gh_auth(root)
+        if ok:
+            return
+        last = out.splitlines()[-1] if out else ""
+        if not transient(out):
+            sys.exit("cw: " + GH_AUTH_HELP + ("\n" + last if last else ""))
+        if time.time() >= end:
+            sys.exit(f"cw: GitHub is unreachable ({last}); nothing was pushed or created. Retry later.")
+        time.sleep(min(delay, max(0.0, end - time.time())))
+        delay = min(delay * 2, 15)
 
 
 def push(root, branch, sha=None):
