@@ -9,6 +9,7 @@ P=$(cd "$(dirname "$0")/.." && pwd)
 [ "$(id -u)" = 0 ] && echo "note: running as root; tests/sim-run.sh is meant for a non-root user" >&2
 for t in tmux git script python3; do command -v "$t" >/dev/null || { echo "FAIL sim: $t not on PATH"; exit 1; }; done
 REALGIT=$(command -v git); fails=0
+SIM_PROVIDER=${SIM_PROVIDER:-claude}
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=1; keep=1; }
 probe() { python3 "$P/tests/sim/probe.py" "$@"; }
@@ -22,7 +23,7 @@ merged_all() { has merged "$1"; }
 loop_ended() { ! tmux list-windows -t "$SESS" -F '#W' 2>/dev/null | grep -qx cw-run || tmux capture-pane -p -t "$SESS:cw-run" | grep -q "cw run ended"; }
 
 ticket() { # NNN "Blocked by" title; Builder: codex for the tickets in $SIM_CODEX
-  local who=claude; case " ${SIM_CODEX:-} " in *" $1 "*) who=codex ;; esac
+  local who=$SIM_PROVIDER; case " ${SIM_CODEX:-} " in *" $1 "*) who=codex ;; esac
   printf '# %s: %s\nBlocked by: %s\nBuilder: '"$who"'\nSpec: docs/specs/sim.md\n## Data shape\nx\n## Delivers\nx\n## May edit\n- src/\n## Must not touch\nx\n## Check\nx\n' \
     "$1" "$3" "$2" > "docs/tickets/$1-sim.md"
 }
@@ -35,7 +36,12 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   unset TMUX TMUX_PANE CLAUDE_CODE_DISABLE_ADVISOR_TOOL DISABLE_TELEMETRY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
   mkdir -p "$SIM/bin" "$HOME" "$TMUX_TMPDIR" "$CW_CONFIG_DIR"; chmod 700 "$TMUX_TMPDIR"
   printf '#!/bin/sh\nexec python3 %q/tests/sim/ghsim.py "$@"\n' "$P" > "$SIM/bin/gh"
-  printf '#!/bin/sh\nexec python3 %q/tests/sim/claude.py "$@"\n' "$P" > "$SIM/bin/claude"
+  if [ "$SIM_PROVIDER" = antigravity ]; then
+    printf '#!/bin/sh\nexec python3 %q/tests/sim/agy.py "$@"\n' "$P" > "$SIM/bin/agy"
+    printf '#!/bin/sh\necho "ERROR: claude invoked under SIM_PROVIDER=antigravity" >&2\nexit 99\n' > "$SIM/bin/claude"
+  else
+    printf '#!/bin/sh\nexec python3 %q/tests/sim/claude.py "$@"\n' "$P" > "$SIM/bin/claude"
+  fi
   printf '#!/bin/sh\necho "$*" >> "$SIM_DIR/notes"\n' > "$SIM/bin/notify-send"   # every desktop notification, for the verdicts
   printf '#!/bin/sh\nshift\nexec python3 %q/tests/sim/codex.py "$@"\n' "$P" > "$SIM/bin/node"   # node <companion> ...: the fake Codex
   mkdir -p "$HOME/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts"; : > "$HOME/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs"
@@ -46,6 +52,11 @@ setup() { # a fresh world: fake bin, bare origin, the pilot clone, the fake GitH
   git init -q --bare "$SIM_ORIGIN"
   git init -q "$SIM_REPO" && cd "$SIM_REPO" || exit 1
   mkdir -p docs/tickets docs/specs src .github/workflows; echo "# sim" > docs/specs/sim.md; echo "# cw-pilot" > README.md
+  if [ "$SIM_PROVIDER" = antigravity ]; then
+    mkdir -p .code
+    printf '{"provider": "antigravity"}\n' > .code/config.json
+    cp "$P/templates/antigravity-settings.json" .code/antigravity-settings.json
+  fi
   printf 'on: pull_request\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps: [{run: ./check}]\n' > .github/workflows/check.yml
   if [ -n "${SIM_DAG:-}" ]; then   # fuzz: NNN:#AAA,#BBB ...
     for t in $SIM_DAG; do ticket "${t%%:*}" "$(echo "${t#*:}" | sed 's/,/, /g')" "fuzz ${t%%:*}"; done
@@ -135,7 +146,7 @@ sc_full() { # the done criterion: started once at --max 3, with 006 added mid-ru
     [ -z "$over" ] && ok "1: 5 tickets --max 3 (plus 006): all merged, no start at the limit (max building $mx, CI fixes included)" || bad "1: --max 3: started $over while 3 ran"
     [ $handed = 0 ] && ok "2: a second cw run added 006 to the running loop; it merged" || bad "2: the second cw run did not hand 006 to the loop: $(tr -d '\r' < "$SIM/second.tty" | tail -2)"
     local w1 rel s1; rel=$(cat "$SIM/lock-released"); w1=$(probe first 001 window)
-    s1=$(sed -n '1s/^\([0-9:]*\) .*/\1/p' "$SIM/claude-001.log")
+    s1=$(sed -n '1s/^\([0-9:]*\) .*/\1/p' "$SIM/${SIM_PROVIDER}-001.log")
     if [ ! -e "$SIM_REPO/.git/coding-workflow/state/001.runfail" ] && python3 -c "import sys; sys.exit(not ($w1 < $rel))"; then
       ok "3: starts that met a locked ref retried and went on (lock held 2.5 s while 001-003 started)"
     else bad "3: ref-lock collision: window 001 at $w1, lock released $rel, runfail $(ls "$SIM_REPO/.git/coding-workflow/state/"*.runfail 2>/dev/null)"; fi
@@ -265,7 +276,7 @@ sc_ci() { # 002's first CI run is flaky (rerun passes); 003's CI fails on every 
   start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null
   local why=""
   if until_ 300 merged_all "001 002 004" && until_ 60 pinged "003 blocked-ci"; then
-    grep -q "flaky: reran" "$SIM/claude-002.log" || why="$why 002 did not rerun;"
+    grep -q "flaky: reran" "$SIM/${SIM_PROVIDER}-002.log" || why="$why 002 did not rerun;"
     [ "$(git --git-dir="$SIM_ORIGIN" log main --format=%s -- src/t002.py | grep -c 'CI fix')" = 0 ] || why="$why 002 was fixed, not rerun;"
     [ "$(state 003 phase)" = blocked-ci ] || why="$why 003 is $(state 003 phase);"
     [ -z "$why" ] && ok "14: flaky CI (002) passed on a rerun; 003 failing on 3 commits stopped at blocked-ci and pinged; 001 002 004 merged" || bad "14: ci:$why"
@@ -340,6 +351,19 @@ sc_watchdies() { # cw watch dies mid-run (a crash, or you closed its window): th
 
 sc_codex() { # 001 and 004 are built by Codex (cw codex: a job that outlasts one call exits 3 and is waited on again) and
              # reviewed by Codex (the builder's own vendor); 004's first review fails and goes back to Codex
+  if [ "$SIM_PROVIDER" = antigravity ]; then
+    export SIM_CODEX="001"; setup
+    local o rc
+    o=$(cd "$SIM_REPO" && python3 "$P/scripts/cw" start 001 2>&1); rc=$?
+    unset SIM_CODEX
+    if [ $rc != 0 ] && echo "$o" | grep -qi "Builder 'codex' is not supported by provider 'antigravity'"; then
+      ok "19: antigravity refuses Builder: codex early (Codex is Claude-only)"
+    else
+      bad "19: antigravity codex check (rc=$rc): $o"
+    fi
+    teardown codex
+    return
+  fi
   export SIM_CODEX="001 004" CW_CODEX_WAIT=2 SIM_CODEX_SECS=5; setup
   echo "004" > "$SIM/review-fail"
   start_run 001 002 003 004 005 --max 3; tmux detach-client -s "$SESS" 2>/dev/null

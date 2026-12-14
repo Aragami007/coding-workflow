@@ -147,8 +147,7 @@ def clean(closed):
 
 def states(root):
     d = L.state_dir(root)
-    return [json.loads(f.read_text()) for f in sorted(d.glob("[0-9]*.json"))
-            if not f.name.endswith(".cmd.log")] if d else []
+    return [json.loads(f.read_text()) for f in sorted(d.glob("[0-9]*.json")) if f.stem.isdigit()] if d else []
 
 
 def live(s):

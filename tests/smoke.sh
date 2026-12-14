@@ -2657,6 +2657,13 @@ import json, pathlib, sys
 d = json.loads(pathlib.Path(sys.argv[1]).read_text().splitlines()[-1])
 assert "--effort" not in d["argv"] and "gemini-4-hydrogen-medium" in d["argv"], d["argv"]
 PY
+# per-session Antigravity settings and stray 001.*.json files never crash states() (KeyError: 'ticket')
+printf '{"not":"a ticket"}\n' > "$AG/.git/coding-workflow/state/001.extra.json"
+o=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" status show 2>&1); rc=$?
+o2=$(cd "$AG" && PATH="$T/agbin:$PATH" python3 "$P/scripts/cw" sync 2>&1); rc2=$?
+[ $rc = 0 ] && [ $rc2 = 0 ] && [ -f "$AG/.git/coding-workflow/state/agy/001.json" ] && [ ! -f "$AG/.git/coding-workflow/state/001.agy-settings.json" ] \
+  && ok "states() ignores agy settings and non-ticket 001.*.json files" || bad "states collision (rc=$rc/$rc2): $o | $o2"
+rm -f "$AG/.git/coding-workflow/state/001.extra.json"
 # claude repo refuses Builder: antigravity
 CL2="$T/cl2"; mkdir -p "$CL2/docs/tickets" "$CL2/docs/specs"; git init -q -b main "$CL2"; git -C "$CL2" config user.email t@t; git -C "$CL2" config user.name t
 echo "# s" > "$CL2/docs/specs/s.md"; cp "$AG/docs/tickets/001-agy.md" "$CL2/docs/tickets/"; git -C "$CL2" add -A; git -C "$CL2" commit -qm init

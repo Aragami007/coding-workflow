@@ -72,7 +72,9 @@ def session_cmd(n, root, wt, builder, effort, flags, resume, env):
     if git_rule not in allow:
         allow.append(git_rule)
     perms["allow"] = allow
-    settings_path = sdir / f"{n}.agy-settings.json"
+    agy_dir = sdir / "agy"
+    agy_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = agy_dir / f"{n}.json"
     settings_path.write_text(json.dumps(settings, indent=2) + "\n")
     effort_args = [] if _TIER_SUFFIX.search(model) else ["--effort", effort]
     prompt = " ".join([f"/build {n}", *flags, *(["--resume-ci"] if resume else [])])
@@ -343,10 +345,11 @@ def transcript_modes(lines):
 def settings_paths(root, wt):
     home = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
     sd = _git_common_dir(root) / "coding-workflow" / "state"
+    agy_dir = sd / "agy"
     return [
         home,
         Path(root) / ".code" / "antigravity-settings.json",
-        *(sd.glob("*.agy-settings.json") if sd.is_dir() else ()),
+        *(agy_dir.glob("*.json") if agy_dir.is_dir() else ()),
     ]
 
 
