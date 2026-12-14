@@ -2,6 +2,14 @@
 import contextlib, fcntl, hashlib, json, sys, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 
+_HERE = str(Path(__file__).resolve().parent)
+if (Path(_HERE) / "providers").is_dir() and _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+try:
+    import providers as _providers
+except ImportError:
+    _providers = None
+
 EFFORTS = ("low", "medium", "high", "xhigh")
 TICKET_RE = re.compile(r"(?:^|/)\.worktrees/ticket-(\d+)(?:/|$)")
 
@@ -37,8 +45,11 @@ def version_only(old, new):
     return o != n and {**o, "version": 0} == {**n, "version": 0}
 
 
-def newest_installed():
+def newest_installed(root=None):
     """(version, path) of the newest installed plugin version, or None. CW_PLUGIN_CACHE overrides the cache for tests."""
+    if _providers:
+        prov = _providers.for_repo(root) if root else _providers.get("claude")
+        return prov.newest_installed(ver_key)
     cache = Path(os.environ.get("CW_PLUGIN_CACHE") or Path.home() / ".claude/plugins/cache/coding-workflow/code")
     found = [d for d in cache.glob("[0-9]*.[0-9]*.[0-9]*") if (d / "scripts/cw").is_file()]
     return max(((d.name, d) for d in found), key=lambda x: ver_key(x[0]), default=None)
@@ -284,20 +295,9 @@ def now():
 
 def advisor_calls(path):
     """Count advisor calls in a transcript: distinct server_tool_use blocks named advisor. See docs/spikes.md."""
-    ids = set()
-    try:
-        for line in open(path):
-            if '"server_tool_use"' not in line:
-                continue
-            try:
-                content = json.loads(line).get("message", {}).get("content", [])
-            except ValueError:
-                continue
-            ids |= {b.get("id") for b in content if isinstance(b, dict)
-                    and b.get("type") == "server_tool_use" and b.get("name") == "advisor"}
-    except (OSError, TypeError):
-        return 0
-    return len(ids)
+    if _providers:
+        return _providers.get("claude").advisor_calls(path)
+    return 0
 
 
 PR_FIELDS = "number,state,reviewDecision,labels,url,headRefOid"
@@ -771,23 +771,9 @@ USAGE_KEYS = (("input", "input_tokens"), ("output", "output_tokens"),
 def usage_total(s):
     """Token counts over the ticket's transcripts, or None when none can be read.
     A message id counts once across all transcripts (last line wins). Unreadable files and half-written lines are skipped."""
-    seen, readable = {}, False
-    for path in transcripts_of(s):
-        try:
-            with open(path, "rb") as f:
-                for raw in f:
-                    if b'"usage"' not in raw:
-                        continue
-                    try:
-                        m = json.loads(raw.decode()).get("message", {})
-                        if m.get("id") and isinstance(m.get("usage"), dict):
-                            seen[m["id"]] = m["usage"]
-                    except (ValueError, AttributeError):  # includes UnicodeDecodeError
-                        continue
-            readable = True
-        except (OSError, TypeError):
-            continue
-    return {k: sum(u.get(f) or 0 for u in seen.values()) for k, f in USAGE_KEYS} if readable else None
+    if _providers:
+        return _providers.get("claude").usage_total(transcripts_of(s))
+    return None
 
 
 LIMITS = {"Timeout": (1, 240), "Budget": (100_000, 20_000_000)}  # minutes, tokens; lint-tickets.py has a standalone copy
@@ -859,49 +845,10 @@ def mask(text):
 
 
 def transcript_calls(path):
-    """(lines, Bash calls, hook messages, secret ids) of one transcript. A call is {id, command, out, exit}; exit is the number
-    of its `[exit N]` line, or a failed call's `Exit code N` line; without one (the hook leaves some calls unwrapped), 'error' for a failed call, 0 for another
-    and '?' with no result. A call that names .env or secrets/
-    loses its command, and the lines with its input or result are replaced, so their content never leaves the transcript."""
-    lines, calls, hooks, secret = [], {}, [], set()
-    for raw in open(path, errors="replace").read().splitlines():
-        try:
-            d = json.loads(raw)
-            content = (d.get("message") or {}).get("content")
-        except (ValueError, AttributeError):
-            d, content = {}, None
-        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
-        for b in blocks:
-            if b.get("type") == "tool_use":
-                inp = b.get("input") or {}
-                if SECRET_REF.search(json.dumps(inp)) or SECRET_DIR.search(f"{inp.get('command', '')} {inp.get('path', '')}"):
-                    secret.add(b.get("id"))
-                if b.get("name") == "Bash":
-                    command = "[withheld: names .env or secrets/]" if b.get("id") in secret else str((b.get("input") or {}).get("command", ""))
-                    calls[b.get("id")] = {"id": b.get("id"), "command": command, "out": "", "exit": "?"}
-        if any(b.get("id" if b.get("type") == "tool_use" else "tool_use_id") in secret for b in blocks):
-            lines.append('{"withheld": "a call that names .env or secrets/, or its result"}')
-            for b in blocks:
-                if c := calls.get(b.get("tool_use_id")):
-                    c["exit"] = "?"
-            continue
-        lines.append(raw)
-        for b in blocks:
-            if b.get("type") != "tool_result":
-                continue
-            out = b.get("content")
-            out = "\n".join(str(x.get("text", "")) for x in out if isinstance(x, dict)) if isinstance(out, list) else str(out or "")
-            if "hook error" in out or "hook feedback" in out:
-                hooks.append(out)
-            if c := calls.get(b.get("tool_use_id")):
-                m = re.findall(r"^\[exit (\d+)\]$", out, re.M)
-                if not m and b.get("is_error"):  # only a failed call's first such line is the tool's own; a command can print one
-                    m = re.findall(r"^Exit code (\d+)$", out, re.M)[:1]
-                c.update(out=out, exit=m[-1] if m else "error" if b.get("is_error") else "0")
-        text = content if isinstance(content, str) else ""
-        if "hook feedback" in text or "hook" in str((d.get("attachment") or {}).get("type", "")):
-            hooks.append(text or json.dumps(d["attachment"]))
-    return lines, list(calls.values()), hooks, secret
+    """(lines, Bash calls, hook messages, secret ids) of one transcript."""
+    if _providers:
+        return _providers.get("claude").transcript_calls(path)
+    return [], [], [], set()
 
 
 def tickets(root):
@@ -1016,9 +963,10 @@ def sync_issues(root):
     """Create or update one GitHub issue per ticket file. Returns one line per ticket."""
     have = {x["name"] for x in gh_json(["label", "list", "--json", "name", "--limit", "200"], root, [])}
     lines = []
+    default_builder = _providers.for_repo(root).DEFAULT_BUILDER if _providers else "claude"
     for f in tickets(root):
         n, text = f.name.split("-", 1)[0], f.read_text()
-        builder = (re.search(r"^Builder:\s*(\w+)", text, re.M) or [None, "claude"])[1]
+        builder = (re.search(r"^Builder:\s*(\w+)", text, re.M) or [None, default_builder])[1]
         labels = ["ticket", f"builder:{builder}"]
         for lab in labels:
             if lab not in have:
@@ -1067,11 +1015,12 @@ def next_step(root):
 def _next_step(root):
     """The single next step, from files and gh. Order is fixed; first match wins."""
     root = Path(root)
+    skill = _providers.for_repo(root).skill_ref if _providers else (lambda s: f"/code:{s}")
     if not list((root / "docs" / "specs").glob("*.md")):
-        return "Next: `/code:grill-with-docs`, then `/code:to-spec`."
+        return f"Next: `{skill('grill-with-docs')}`, then `{skill('to-spec')}`."
     ts = tickets(root)
     if not ts:
-        return "Next: `/code:tickets` in a new session."
+        return f"Next: `{skill('tickets')}` in a new session."
     docs = [p for p in gh_json(["pr", "list", "--state", "open", "--json", "number,headRefName"], root, [])
             if p.get("headRefName", "").startswith("tickets/")]
     if docs:
@@ -1094,5 +1043,5 @@ def _next_step(root):
     if any(merged(n) and wt(n) for n in prs):
         return "Next: `cw clean`."
     if all(merged(n) for n in prs):
-        return "Next: `/code:retro`."
+        return f"Next: `{skill('retro')}`."
     return "Next: tickets are in progress; watch them with `cw watch`."

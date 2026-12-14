@@ -947,7 +947,7 @@ expect "pre-bash passes a pipe that does not end in tail or head" 0 pb 'head -c 
 expect "main checkout allows | tail" 0 pm 'pytest -q | tail -5'
 # 014: cw doctor and cw next compare the running plugin version with the newest installed one
 for v in 0.2.0-rc5 0.2.0-rc10; do
-  mkdir -p "$T/dc/$v/scripts" "$T/dc/$v/.claude-plugin"; cp "$P/scripts/cw" "$P/scripts/cwlib.py" "$T/dc/$v/scripts/"; echo "{\"version\":\"$v\"}" > "$T/dc/$v/.claude-plugin/plugin.json"
+  mkdir -p "$T/dc/$v/scripts" "$T/dc/$v/.claude-plugin"; cp -r "$P/scripts/cw" "$P/scripts/cwlib.py" "$P/scripts/providers" "$T/dc/$v/scripts/"; echo "{\"version\":\"$v\"}" > "$T/dc/$v/.claude-plugin/plugin.json"
 done
 cwv() { (cd "$T/r9" && CW_PLUGIN_CACHE="$T/dc" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$T/dc/$1/scripts/cw" "${@:2}" 2>&1); }
 o=$(cwv 0.2.0-rc5 doctor); rc=$?
@@ -955,7 +955,7 @@ o=$(cwv 0.2.0-rc5 doctor); rc=$?
 o=$(cwv 0.2.0-rc10 doctor)
 echo "$o" | grep -q '^ok .*version' && ok "cw doctor passes the version line from the newest version" || bad "doctor newest: $o"
 echo "$o" | grep -qi 'shim' && echo "$o" | grep -qi 'codex' && echo "$o" | grep -q 'gh auth' && echo "$o" | grep -qi 'branch protection' && ok "cw doctor prints the shim, codex, gh and branch protection lines" || bad "doctor lines: $o"
-mkdir -p "$T/dc2/0.2.0/scripts" "$T/dc2/0.2.0/.claude-plugin"; cp "$P/scripts/cw" "$P/scripts/cwlib.py" "$T/dc2/0.2.0/scripts/"; echo '{"version":"0.2.0"}' > "$T/dc2/0.2.0/.claude-plugin/plugin.json"
+mkdir -p "$T/dc2/0.2.0/scripts" "$T/dc2/0.2.0/.claude-plugin"; cp -r "$P/scripts/cw" "$P/scripts/cwlib.py" "$P/scripts/providers" "$T/dc2/0.2.0/scripts/"; echo '{"version":"0.2.0"}' > "$T/dc2/0.2.0/.claude-plugin/plugin.json"
 o=$(cd "$T/r9" && CW_PLUGIN_CACHE="$T/none" PATH="$T/ghbin:$PATH" GHSTUB="$GH" python3 "$T/dc2/0.2.0/scripts/cw" doctor 2>&1)
 echo "$o" | grep -q '^FAIL.*version.*none' && ok "cw doctor fails the version line when no version is installed" || bad "doctor empty cache: $o"
 cwv 0.2.0-rc5 next | grep -q 'cw doctor' && ok "cw next says to run cw doctor when cw is older" || bad "next old: $(cwv 0.2.0-rc5 next)"

@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Repo setup for the code workflow. Adds files only; never overwrites; rerun is a no-op.
 --refresh also adds missing settings entries and overwrites .code/ files that differ from the plugin's copy."""
-import json, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 from pathlib import Path
 
-T = Path(__file__).resolve().parent.parent / "templates"
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
+import providers as P
+
+T = here.parent / "templates"
 root = Path.cwd()
 added = []
 refresh = "--refresh" in sys.argv[1:]
 args = [a for a in sys.argv[1:] if a != "--refresh"]
+prov = P.for_repo(root)
 
 
 updated = []
@@ -41,12 +46,10 @@ code = [p for p in root.rglob("*") if p.is_file() and ".git" not in p.parts and 
 mode = "existing" if code else "new"
 
 put(T / "AGENTS.md", "AGENTS.md")
-put(T / "CLAUDE.md", "CLAUDE.md")
 put(T / "CODING_STANDARDS.md", "CODING_STANDARDS.md")
 put(T / ".worktreeinclude", ".worktreeinclude")
 put(T / "ci" / "check.yml", ".github/workflows/check.yml")
 put(T / "ci" / "automerge.yml", ".github/workflows/automerge.yml")
-here = Path(__file__).resolve().parent
 # The plugin's own repo runs its gates from scripts/ in ci.yml: a gates.yml and .code/ copies there would duplicate the
 # gate jobs and go stale whenever scripts/ changes (a stale .code/cwlib.py would disagree with cw on fingerprints).
 plugin_repo = (root / ".claude-plugin" / "plugin.json").exists() and (root / "scripts" / "check-version.sh").exists()
@@ -90,29 +93,7 @@ if add:
     gi.write_text(txt + ("\n" if txt and not txt.endswith("\n") else "") + "\n".join(add) + "\n")
     added.append(".gitignore (+" + ",".join(add) + ")")
 
-# settings: add what the template has and the repo lacks; never remove or overwrite
-def merge(dst, src, path=""):  # returns one label per entry added
-    out = []
-    for k, v in src.items():
-        if isinstance(v, dict):
-            out += merge(dst.setdefault(k, {}), v, f"{path}{k}.")
-        elif isinstance(v, list):
-            cur_l = dst.setdefault(k, [])
-            for x in v:
-                if x not in cur_l:
-                    cur_l.append(x); out.append(f"{path}{k}: {x}")
-        elif k not in dst:
-            dst[k] = v; out.append(f"{path}{k}={json.dumps(v)}")
-    return out
-
-
-sp = root / ".claude" / "settings.json"
-cur = json.loads(sp.read_text()) if sp.exists() else {}
-entries = merge(cur, json.loads((T / "settings.json").read_text()))
-if entries:
-    sp.parent.mkdir(exist_ok=True)
-    sp.write_text(json.dumps(cur, indent=2) + "\n")
-    added.append(".claude/settings.json (merged)")
+entries = prov.setup_install(root, T, refresh, put, sh, added)
 
 if refresh:  # one line per entry; silent when the repo is current
     for a in added:
@@ -126,10 +107,4 @@ if refresh:  # one line per entry; silent when the repo is current
 
 print(f"mode: {mode}")
 print("added: " + (", ".join(added) if added else "nothing (already set up)"))
-rc, out = sh("codex", "--version")
-print("codex installed:", "yes " + out.strip() if rc == 0 else "NO (npm i -g @openai/codex)")
-if rc == 0:
-    rc, out = sh("codex", "login", "status")
-    print("codex login:", "ok" if rc == 0 else "NOT logged in (codex login)")
-rc, out = sh("claude", "plugin", "list")
-print("codex plugin:", "present" if "codex" in out else "missing (/plugin install codex@openai-codex)")
+prov.setup_summary(sh)
